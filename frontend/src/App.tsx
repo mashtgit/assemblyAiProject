@@ -18,12 +18,14 @@ export default function App() {
   return (
     <AuthProvider>
       <Routes>
-        {/* Публичная зона: footer есть, авторизованных уводим в dashboard */}
-        <Route element={<RequireAnonymous />}>
-          <Route element={<PublicLayout />}>
-            <Route path="/" element={<Home />} />
-            <Route path="/docs" element={<DocsOverview />} />
-            <Route path="/docs/getting-started" element={<DocsGettingStarted />} />
+        {/* Публичная зона: главная и доки доступны всем, включая авторизованных */}
+        <Route element={<PublicLayout />}>
+          <Route path="/" element={<Home />} />
+          <Route path="/docs" element={<DocsOverview />} />
+          <Route path="/docs/getting-started" element={<DocsGettingStarted />} />
+
+          {/* /login — только для гостей, авторизованных уводим в dashboard */}
+          <Route element={<RequireAnonymous />}>
             <Route path="/login" element={<Login />} />
           </Route>
         </Route>

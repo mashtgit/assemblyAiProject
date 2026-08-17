@@ -19,7 +19,10 @@ const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, { config }
     options: {
       httpOnly: true,
       secure: config.frontendUrl.startsWith("https://"),
-      sameSite: "lax" as const,
+      // Фронт и бэкенд на разных доменах (Pages ↔ Railway) — cookie обязана
+      // ходить на cross-site fetch. Lax не отправляется на fetch, только
+      // top-level навигацию. None + Secure = единственный рабочий вариант.
+      sameSite: "none" as const,
       path: "/",
       maxAge: config.sessionTtlSeconds,
     },

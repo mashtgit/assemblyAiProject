@@ -1,7 +1,7 @@
 # CallCenter AI — мультитенантный SaaS для голосовых ИИ-агентов
 
 ## Идея
-Платформа для колл-центров: подключаете свой Twilio-аккаунт → создаёте кампании обзвона → голосовые агенты на AssemblyAI принимают входящие и совершают исходящие звонки.
+Платформа для колл-центров: AssemblyAI Voice Agent API + подключаете свой Twilio-аккаунт → создаёте кампании обзвона → голосовые агенты на AssemblyAI принимают входящие и совершают исходящие звонки.
 
 ## Цель
 Дать бизнесу «колл-центр в коробке» без DevOps: сам Twilio, сам агент, своя аналитика. Мультиаренда — каждый клиент изолирован.
@@ -74,18 +74,6 @@ assemblyai/
 
 ---
 
-## Особенности и подводные камни
-
-| Проблема | Решение / Статус |
-|---|---|
-| **Cookie cross-site** (Pages ↔ Railway) | `SameSite=None; Secure` в `auth.routes.ts` (фикс `2e9382a`) |
-| **Prisma миграция P3018** (rolled back) | Миграция уже применена в БД; pre-deploy просто `migrate deploy` |
-| **VITE_API_URL забыт при сборке** | Добавлен `frontend/.env` (в .gitignore) + Production env в Pages |
-| **DATABASE_URL в Railway** | Только через reference `${{ Postgres.DATABASE_URL }}` — ручное копирование ломает encoding |
-| **migration.sql UTF-16** | PowerShell `>` пишет UTF-16 с null-байтами → переписывать в UTF-8 (`4bd6cd7`) |
-
----
-
 ## Локальная разработка
 
 ```bash
@@ -111,6 +99,7 @@ npm run dev                   # :5173 (proxy /api -> localhost:3000)
 - ✅ Dashboard — навигация, guards, logout (не тестирован на проде)
 - ✅ Railway backend — деплоится, миграции применяются
 - ✅ Cloudflare Pages — фронтенд задеплоен, авто-деплой настроен (GitHub инцидент 17.08 — временно degraded)
+- ⏳ **Открыто**: logout на проде; ротация `GOOGLE_CLIENT_SECRET` (засветился в логах)
 - 🔄 **Следующее**: Twilio Connect OAuth + номер + первый звонок через AssemblyAI Voice Agent
 
 ---

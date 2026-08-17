@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "skills": {
+    "assemblyai": {
+      "source": "AssemblyAI/assemblyai-skill",
+      "sourceType": "github",
+      "skillPath": "skills/assemblyai/SKILL.md",
+      "computedHash": "2970a2a1a53bf339cc39443e809d559d400dd2d8f7c3c8f7ce1c4511d9e64327"
+    }
+  }
+}

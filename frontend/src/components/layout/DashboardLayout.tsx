@@ -1,0 +1,73 @@
+import {
+  BarChart3,
+  Headset,
+  LogOut,
+  Phone,
+  Settings,
+} from "lucide-react";
+import { NavLink, Outlet } from "react-router-dom";
+import { useAuth } from "../../lib/auth";
+
+const NAV = [
+  { to: "/dashboard", label: "Обзор", icon: BarChart3 },
+  { to: "/dashboard/campaigns", label: "Кампании", icon: Headset },
+  { to: "/dashboard/numbers", label: "Номера", icon: Phone },
+  { to: "/dashboard/analytics", label: "Статистика", icon: BarChart3 },
+  { to: "/dashboard/settings", label: "Настройки", icon: Settings },
+];
+
+export default function DashboardLayout() {
+  const { user, logout } = useAuth();
+
+  return (
+    <div className="min-h-screen flex bg-surface">
+      <aside className="w-60 shrink-0 bg-ink text-white flex flex-col">
+        <div className="h-16 flex items-center gap-2 px-4 border-b border-white/10 font-semibold">
+          <Headset className="w-6 h-6 text-primary" />
+          CallCenter AI
+        </div>
+        <nav className="flex-1 py-4 px-3 space-y-1">
+          {NAV.map(({ to, label, icon: Icon }) => (
+            <NavLink
+              key={to}
+              to={to}
+              end={to === "/dashboard"}
+              className={({ isActive }) =>
+                `flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-colors ${
+                  isActive ? "bg-white/10 text-white" : "text-slate-400 hover:text-white hover:bg-white/5"
+                }`
+              }
+            >
+              <Icon className="w-4 h-4" />
+              {label}
+            </NavLink>
+          ))}
+        </nav>
+        <div className="p-4 border-t border-white/10 flex items-center gap-3">
+          {user?.avatarUrl ? (
+            <img src={user.avatarUrl} alt="" className="w-8 h-8 rounded-full" />
+          ) : (
+            <div className="w-8 h-8 rounded-full bg-primary grid place-items-center text-xs font-bold">
+              {user?.email?.[0]?.toUpperCase()}
+            </div>
+          )}
+          <div className="flex-1 min-w-0">
+            <p className="text-sm truncate">{user?.name ?? "Пользователь"}</p>
+            <p className="text-xs text-slate-400 truncate">{user?.email}</p>
+          </div>
+          <button
+            onClick={logout}
+            title="Выйти"
+            className="text-slate-400 hover:text-white cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+          </button>
+        </div>
+      </aside>
+
+      <main className="flex-1 p-8 overflow-auto">
+        <Outlet />
+      </main>
+    </div>
+  );
+}

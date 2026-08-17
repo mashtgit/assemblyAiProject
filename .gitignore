@@ -1,0 +1,17 @@
+# Secrets
+.env
+*.env.local
+
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+backend/dist/
+
+# Prisma
+backend/prisma/*.db
+
+# OS / editor
+.DS_Store
+Thumbs.db

@@ -1,0 +1,19 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// Модель User — чистый Google OAuth, пароля нет.
+model User {
+  id        String   @id @default(cuid())
+  email     String   @unique
+  googleId  String   @unique // sub из Google OAuth
+  name      String?
+  avatarUrl String?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}

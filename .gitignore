@@ -12,6 +12,9 @@ backend/dist/
 # Prisma
 backend/prisma/*.db
 
+# graphify knowledge graph (generated)
+graphify-out/
+
 # OS / editor
 .DS_Store
 Thumbs.db

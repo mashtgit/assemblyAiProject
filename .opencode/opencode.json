@@ -1,0 +1,16 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugin": [
+    ".opencode/plugins/graphify.js"
+  ],
+  "mcp": {
+    "graphify-mcp": {
+      "type": "local",
+      "command": [
+        "C:\\Users\\gel\\.local\\bin\\graphify-mcp.exe",
+        "C:\\Users\\gel\\Documents\\assemblyai\\graphify-out\\graph.json"
+      ],
+      "enabled": true
+    }
+  }
+}

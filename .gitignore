@@ -18,3 +18,10 @@ graphify-out/
 # OS / editor
 .DS_Store
 Thumbs.db
+
+# coding cli
+.kilo/
+.agents/
+
+# other
+skills-faq/

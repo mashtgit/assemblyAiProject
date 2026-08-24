@@ -6,6 +6,7 @@ import { Button } from "../../theme";
 export default function PublicLayout() {
   const { status, user } = useAuth();
   const authed = status === "authenticated";
+  const isLoading = status === "loading";
 
   return (
     <div className="min-h-screen flex flex-col">
@@ -19,7 +20,9 @@ export default function PublicLayout() {
             <Link to="/docs" className="px-3 py-2 text-sm text-slate-600 hover:text-ink">
               Документация
             </Link>
-            {authed && user ? (
+            {isLoading ? (
+              <span className="w-20 h-8 animate-pulse bg-slate-200 rounded-lg" aria-hidden />
+            ) : authed && user ? (
               <>
                 <span className="hidden sm:block text-sm text-slate-500">{user.email}</span>
                 <Link to="/dashboard">

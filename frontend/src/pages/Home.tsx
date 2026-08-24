@@ -47,6 +47,7 @@ const FEATURES = [
 export default function Home() {
   const { status } = useAuth();
   const authed = status === "authenticated";
+  const isLoading = status === "loading";
 
   return (
     <>
@@ -65,7 +66,9 @@ export default function Home() {
             примет входящие и обзвонит список, пока вы спите.
           </p>
           <div className="flex flex-col sm:flex-row gap-4 justify-center">
-            {authed ? (
+            {isLoading ? (
+              <span className="inline-flex h-11 w-44 animate-pulse bg-white/10 rounded-lg" aria-hidden />
+            ) : authed ? (
               <Link to="/dashboard">
                 <Button size="lg" variant="primary">
                   Перейти в дашборд <ArrowRight className="w-4 h-4" />
@@ -111,7 +114,9 @@ export default function Home() {
           <p className="text-slate-500 max-w-xl mx-auto mb-10">
             Создайте аккаунт, подключите Twilio и запустите первую кампанию сегодня.
           </p>
-          {authed ? (
+          {isLoading ? (
+            <span className="inline-flex h-11 w-44 animate-pulse bg-slate-200 rounded-lg mx-auto" aria-hidden />
+          ) : authed ? (
             <Link to="/dashboard">
               <Button size="lg">Открыть дашборд</Button>
             </Link>

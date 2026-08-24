@@ -76,21 +76,50 @@ assemblyai/
 
 ## Локальная разработка
 
-```bash
-# Backend
-cd backend
-cp .env.example .env          # заполнить локальные ключи
-# DATABASE_URL -> postgresql://localhost:5432/callmax (нужен туннель к Railway Postgres или локальная БД)
-npx prisma migrate dev
-npm run dev                   # :3000
+**Принцип dev/prod:** `.env` файлы — только для локали (`gitignored`, не деплоятся). Прод-переменные задаются в платформах: Railway (backend) и Cloudflare Pages (frontend). Код не ветвится на `if dev` — разница только в env.
 
-# Frontend
-cd frontend
-cp .env.example .env          # VITE_API_URL=http://localhost:3000
-npm run dev                   # :5173 (proxy /api -> localhost:3000)
+|  | DEV (локально) | PROD (деплой) |
+|---|---|---|
+| **Frontend `VITE_API_URL`** | `""` (пусто) → через `vite.config.ts` proxy на `http://localhost:3000` (без CORS) | `https://backend-callmax-env.up.railway.app` в Cloudflare Pages → Settings → Environment variables |
+| **Backend `DATABASE_URL`** | `altaria.proxy.rlwy.net:52182` — публичный TCP proxy Railway (без Docker/WSL, без `railway run`) | `${{ Postgres.DATABASE_URL }}` reference (`postgres.railway.internal`) в Railway |
+| **Backend `FRONTEND_URL`** | `http://localhost:5173` | `https://callmax.pages.dev` |
+| **Google redirect** | `http://localhost:3000/auth/google/callback` | `https://backend-callmax-env.up.railway.app/auth/google/callback` |
+
+```bash
+# 1. Зависимости (из корня)
+npm --prefix backend install
+npm --prefix frontend install
+
+# 2. Env — скопируйте шаблоны (в репо только .env.example)
+Copy-Item backend/.env.example backend/.env   # заполните GOOGLE_* если пусто, SESSION_SECRET уже сгенерирован
+Copy-Item frontend/.env.example frontend/.env # оставьте VITE_API_URL="" для proxy-режима
+# Для DATABASE_URL (без Docker/WSL): proxy уже создан
+#   railway tcp-proxy list --service Postgres --json  # проверьте endpoint
+#   Скопируйте URL в backend/.env: postgresql://postgres:<PASSWORD>@altaria.proxy.rlwy.net:52182/railway
+
+# 3. Backend — без Docker/WSL (через публичный TCP proxy, без `railway run`)
+# ВАЖНО: Prisma ищет schema.prisma относительно текущей папки.
+cd backend
+npx prisma migrate dev                 # использует DATABASE_URL из backend/.env (proxy)
+npm run dev                            # :3000
+cd ..
+
+# Альтернатива без proxy (через railway run, internal host):
+# cd backend; railway run npx prisma migrate dev
+# cd backend; railway run npm run dev   # DATABASE_URL=postgres.railway.internal туннелируется
+
+# Альтернатива: локальный Postgres — в backend/.env раскомментируйте
+# DATABASE_URL=postgresql://postgres:postgres@localhost:5432/callmax
+# cd backend; npm run dev
+
+# 4. Frontend — отдельным терминалом
+cd frontend; npm run dev               # :5173 (proxy /auth/* -> localhost:3000)
+# или из корня: npm --prefix frontend run dev
 ```
 
-**Важно:** Railway Postgres доступен только внутри Railway (`postgres.railway.internal:5432`). Локально нужен Cloudflare Tunnel / ngrok или локальная Postgres.
+**Как работает proxy (dev-only):**
+- **Frontend** `vite.config.ts` → `server.proxy` проксирует только `/auth/*` и `/api/*` на `http://localhost:3000`. В проде (`vite build` на Cloudflare Pages) прокси не участвует — фронт ходит по абсолютному `VITE_API_URL`. Поэтому dev-настройки не засоряют production build.
+- **Backend** `DATABASE_URL` для локали — публичный TCP proxy `altaria.proxy.rlwy.net:52182` (создан `railway tcp-proxy create --service Postgres --port 5432`). В проде — internal `postgres.railway.internal` через `DATABASE_URL=${{ Postgres.DATABASE_URL }}`. Код не ветвится, разница только в env.
 
 ---
 

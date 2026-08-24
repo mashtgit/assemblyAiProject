@@ -6,9 +6,17 @@ export default defineConfig({
   plugins: [react(), tailwindcss()],
   server: {
     port: 5173,
-    // Прокси API на локальный backend (в проде фронт и бэк живут на разных хостах,
-    // в браузере будет абсолютный URL из VITE_API_URL).
+    // DEV-only: прокси на локальный backend (работает только при `vite dev`).
+    // В проде (Cloudflare Pages) фронт и бэк на разных хостах — используется
+    // абсолютный VITE_API_URL из env Pages, прокси не участвует.
+    // Поэтому этот блок не влияет на production build.
     proxy: {
+      // Основной путь фронта: fetch("/auth/me") -> http://localhost:3000/auth/me
+      "/auth": {
+        target: "http://localhost:3000",
+        changeOrigin: true,
+      },
+      // Совместимость: если фронт будет звать "/api/auth/..." (legacy), убираем префикс.
       "/api": {
         target: "http://localhost:3000",
         changeOrigin: true,

@@ -1,10 +1,10 @@
-import { Headset } from "lucide-react";
+import { Headset, LogOut } from "lucide-react";
 import { Link, Outlet } from "react-router-dom";
 import { useAuth } from "../../lib/auth";
 import { Button } from "../../theme";
 
 export default function PublicLayout() {
-  const { status, user } = useAuth();
+  const { status, user, logout } = useAuth();
   const authed = status === "authenticated";
   const isLoading = status === "loading";
 
@@ -28,6 +28,14 @@ export default function PublicLayout() {
                 <Link to="/dashboard">
                   <Button size="sm">Dashboard</Button>
                 </Link>
+                <button
+                  onClick={logout}
+                  title="Выйти"
+                  aria-label="Выйти"
+                  className="p-2 text-slate-400 hover:text-ink rounded-lg hover:bg-slate-100 transition-colors cursor-pointer"
+                >
+                  <LogOut className="w-4 h-4" />
+                </button>
               </>
             ) : (
               <Link to="/login">

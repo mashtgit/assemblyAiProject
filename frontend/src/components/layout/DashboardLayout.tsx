@@ -66,9 +66,11 @@ export default function DashboardLayout() {
           <button
             onClick={logout}
             title="Выйти"
-            className="text-slate-400 hover:text-white cursor-pointer"
+            aria-label="Выйти"
+            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 border border-white/10 hover:border-white/20 transition-colors cursor-pointer text-sm"
           >
             <LogOut className="w-4 h-4" />
+            <span>Выйти</span>
           </button>
         </div>
       </aside>

@@ -39,6 +39,13 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     return { agents: list };
   });
 
+  app.get("/api/agents/:id", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const agent = await prisma.agent.findFirst({ where: { id, userId: req.userId! }, include: { defaultNumber: true, reserveNumber: true, externalLlmModel: { select: { id: true, name: true, modelId: true, baseUrl: true } } } });
+    if (!agent) return reply.code(404).send({ error: "not found" });
+    return { agent };
+  });
+
   app.post("/api/agents", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
     const b = req.body as Record<string, unknown>;
     const name = String(b.name ?? "").trim();
@@ -198,10 +205,9 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     if (existing.assemblyAgentId) {
       const needsSync = ["systemPrompt","greeting","voice","llmMode","llmGatewayModelId","externalLlmModelId"].some((k) => k in updates);
       if (needsSync) {
-        const fresh = await prisma.agent.findUnique({ where: { id }, include: { externalLlmModel: true } });
+        const fresh = await prisma.agent.findUnique({ where: { id }, include: { externalLlmModel: true, defaultNumber: true, reserveNumber: true } });
         if (fresh) {
           const llm = buildLlm(fresh as never, fresh.externalLlmModel as never, config);
-          // fire-and-forget, but await to surface errors
           try {
             await updateAssemblyAgent(config, existing.assemblyAgentId, {
               systemPrompt: fresh.systemPrompt,
@@ -209,9 +215,26 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
               voice: fresh.voice,
               llm,
             });
+            // store snapshot without api_key
+            const snapshot = {
+              name: fresh.name,
+              system_prompt: fresh.systemPrompt,
+              greeting: fresh.greeting,
+              voice: fresh.voice,
+              llm: llm.map((e) => ({ base_url: e.base_url, model: e.model })),
+              input: { format: { encoding: "audio/pcmu" } },
+              output: { format: { encoding: "audio/pcmu" } },
+              defaultNumber: fresh.defaultNumber?.phoneNumber ?? null,
+              reserveNumber: fresh.reserveNumber?.phoneNumber ?? null,
+              maxConcurrentCalls: fresh.maxConcurrentCalls,
+              fallbackStrategy: fresh.fallbackStrategy,
+              callRecord: fresh.callRecord,
+              assemblyAgentId: existing.assemblyAgentId,
+              updatedAt: new Date().toISOString(),
+            };
+            await prisma.agent.update({ where: { id }, data: { publishedConfig: snapshot as never, publishedAt: new Date() } });
           } catch (err) {
             req.log.warn(err, "sync to AssemblyAI failed on PUT");
-            // don't fail the DB update — surface warning
             return reply.code(200).send({ agent: updated, warning: "DB updated but AssemblyAI sync failed: " + String((err as Error).message) });
           }
         }
@@ -239,6 +262,23 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
 
     const llm = buildLlm(agent as never, agent.externalLlmModel as never, config);
 
+    // build snapshot without api_key for DB
+    const snapshot = {
+      name: agent.name,
+      system_prompt: agent.systemPrompt,
+      greeting: agent.greeting,
+      voice: agent.voice,
+      llm: llm.map((e) => ({ base_url: e.base_url, model: e.model })),
+      input: { format: { encoding: "audio/pcmu" } },
+      output: { format: { encoding: "audio/pcmu" } },
+      defaultNumber: (await prisma.phoneNumber.findUnique({ where: { id: agent.defaultNumberId ?? undefined } }))?.phoneNumber ?? null,
+      reserveNumber: (await prisma.phoneNumber.findUnique({ where: { id: agent.reserveNumberId ?? undefined } }))?.phoneNumber ?? null,
+      maxConcurrentCalls: agent.maxConcurrentCalls,
+      fallbackStrategy: agent.fallbackStrategy,
+      callRecord: agent.callRecord,
+      publishedAt: new Date().toISOString(),
+    };
+
     try {
       if (!agent.assemblyAgentId) {
         const { id: aaiId } = await createAssemblyAgent(config, {
@@ -248,7 +288,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
           voice: agent.voice,
           llm,
         });
-        const updated = await prisma.agent.update({ where: { id }, data: { assemblyAgentId: aaiId, status: "active" } });
+        const updated = await prisma.agent.update({ where: { id }, data: { assemblyAgentId: aaiId, status: "active", publishedConfig: { ...snapshot, assemblyAgentId: aaiId } as never, publishedAt: new Date() } });
         return { agent: updated, assemblyAgentId: aaiId };
       } else {
         await updateAssemblyAgent(config, agent.assemblyAgentId, {
@@ -258,7 +298,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
           voice: agent.voice,
           llm,
         });
-        const updated = await prisma.agent.update({ where: { id }, data: { status: "active" } });
+        const updated = await prisma.agent.update({ where: { id }, data: { status: "active", publishedConfig: { ...snapshot, assemblyAgentId: agent.assemblyAgentId } as never, publishedAt: new Date() } });
         return { agent: updated, assemblyAgentId: agent.assemblyAgentId };
       }
     } catch (err) {

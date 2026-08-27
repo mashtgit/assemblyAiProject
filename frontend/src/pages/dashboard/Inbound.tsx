@@ -12,6 +12,7 @@ export default function Inbound() {
   const [models, setModels] = useState<{ id: string; name: string; modelId: string }[]>([]);
   const [err, setErr] = useState("");
   const [loading, setLoading] = useState(true);
+  const [viewJson, setViewJson] = useState<{ name: string; json: unknown } | null>(null);
 
   // form state
   const [name, setName] = useState("");
@@ -84,6 +85,48 @@ export default function Inbound() {
     try { await api.deleteAgent(id); await load(); } catch (e) { setErr(String((e as Error).message)); }
   }
 
+  async function openConfig(a: Agent) {
+    setErr("");
+    try {
+      const r = await api.getAgent(a.id);
+      const full = r.agent as Agent & { publishedConfig?: unknown; publishedAt?: string };
+      const cfg = full.publishedConfig;
+      if (cfg) {
+        setViewJson({ name: a.name, json: cfg });
+        return;
+      }
+      // draft: show current DB config even before publish (no assemblyAgentId yet)
+      const draft = {
+        name: full.name,
+        system_prompt: full.systemPrompt,
+        greeting: full.greeting,
+        voice: full.voice,
+        llmMode: full.llmMode,
+        llmGatewayModelId: full.llmGatewayModelId,
+        externalLlmModelId: full.externalLlmModelId,
+        input: { format: { encoding: "audio/pcmu" } },
+        output: { format: { encoding: "audio/pcmu" } },
+        defaultNumber: full.defaultNumber?.phoneNumber ?? null,
+        reserveNumber: full.reserveNumber?.phoneNumber ?? null,
+        maxConcurrentCalls: full.maxConcurrentCalls,
+        fallbackStrategy: full.fallbackStrategy,
+        callRecord: full.callRecord,
+        status: full.status,
+        note: "draft — ещё не опубликован в AssemblyAI",
+      };
+      setViewJson({ name: a.name + " (draft)", json: draft });
+    } catch (e) { setErr(String((e as Error).message)); }
+  }
+
+  function downloadJson() {
+    if (!viewJson) return;
+    const blob = new Blob([JSON.stringify(viewJson.json, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const el = document.createElement("a");
+    el.href = url; el.download = `${viewJson.name.replace(/\s+/g, "_")}_agent_${new Date().toISOString().slice(0,10)}.json`;
+    el.click(); URL.revokeObjectURL(url);
+  }
+
   if (loading) return <div className="p-6 text-slate-400">Загрузка...</div>;
 
   return (
@@ -121,6 +164,9 @@ export default function Inbound() {
                     <td className="px-4 py-2 font-mono text-xs">{a.defaultNumber?.phoneNumber ?? "—"}</td>
                     <td className="px-4 py-2 font-mono text-xs">{a.reserveNumber?.phoneNumber ?? "—"}</td>
                     <td className="px-4 py-2 text-right space-x-1">
+                      <Button size="sm" variant="ghost" onClick={() => openConfig(a)} title={(a as unknown as { publishedConfig?: unknown }).publishedConfig ? "Показать export JSON" : "Ещё не опубликован"}>
+                        JSON
+                      </Button>
                       {a.status !== "active" && <Button size="sm" variant="secondary" onClick={() => publish(a.id)}>Publish</Button>}
                       <Button size="sm" variant="ghost" onClick={() => del(a.id)}>Удалить</Button>
                     </td>
@@ -198,6 +244,21 @@ export default function Inbound() {
             <Button size="sm" onClick={create} disabled={!name.trim() || !greeting.trim() || !prompt.trim()}>Save (draft)</Button>
           </div>
           <p className="text-xs text-slate-400">После Save нажми Publish в таблице чтобы создать в AssemblyAI (POST /v1/agents). Нужен ASSEMBLYAI_API_KEY на сервере.</p>
+        </div>
+      )}
+      {viewJson && (
+        <div className="fixed inset-0 bg-black/40 grid place-items-center p-4 z-50" onClick={() => setViewJson(null)}>
+          <div className="bg-white rounded-xl max-w-2xl w-full max-h-[80vh] flex flex-col" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-center justify-between p-4 border-b">
+              <h3 className="font-semibold">Config: {viewJson.name}</h3>
+              <div className="flex gap-2">
+                <Button size="sm" variant="secondary" onClick={downloadJson}>Скачать JSON</Button>
+                <Button size="sm" variant="ghost" onClick={() => setViewJson(null)}>Закрыть</Button>
+              </div>
+            </div>
+            <pre className="p-4 overflow-auto text-xs bg-slate-50 flex-1">{JSON.stringify(viewJson.json, null, 2)}</pre>
+            <p className="px-4 py-2 text-xs text-slate-400 border-t">Хранится в БД Agent.publishedConfig (без api_key) + дубликат в AssemblyAI stored agent. До Publish — пусто.</p>
+          </div>
         </div>
       )}
     </div>

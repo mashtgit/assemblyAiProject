@@ -56,6 +56,7 @@ export const api = {
 
   // Agents
   getAgents: () => request<{ agents: Agent[] }>("/api/agents"),
+  getAgent: (id: string) => request<{ agent: Agent & { publishedConfig?: unknown; publishedAt?: string } }>(`/api/agents/${id}`),
   createAgent: (data: Record<string, unknown>) =>
     request<{ agent: Agent }>("/api/agents", {
       method: "POST",

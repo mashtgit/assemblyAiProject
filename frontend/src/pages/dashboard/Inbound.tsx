@@ -156,9 +156,8 @@ export default function Inbound() {
             <label className="block text-sm font-medium mb-1">Voice</label>
             <select
               defaultValue="alba"
-              disabled
-              title="скоро (этап 2)"
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-sm disabled:opacity-60"
+              title="Просмотр доступен — сохранение в этапе 2"
+              className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm"
             >
               {VOICES.map((v) => (
                 <option key={v} value={v}>
@@ -166,28 +165,28 @@ export default function Inbound() {
                 </option>
               ))}
             </select>
-            {/* ponytail: load live voices in stage 2 via GET /v1/voices */}
+            <p className="text-xs text-slate-400 mt-1">16 голосов, live в этапе 2</p>
           </div>
 
           <div className="min-w-[220px] flex-1">
             <label className="block text-sm font-medium mb-1">LLM</label>
             <select
               defaultValue="managed"
-              disabled
-              title="скоро (этап 2)"
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-sm disabled:opacity-60"
+              title="Просмотр доступен — сохранение в этапе 2"
+              className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm"
             >
               <optgroup label="Managed">
                 <option value="managed">default (AssemblyAI managed)</option>
               </optgroup>
-              <optgroup label="LLM Gateway">
+              <optgroup label="LLM Gateway (AssemblyAI)">
                 <option value="claude-sonnet-4-6">claude-sonnet-4-6</option>
                 <option value="gpt-5-mini">gpt-5-mini</option>
                 <option value="gemini-2.5-pro">gemini-2.5-pro</option>
                 <option value="gpt-5.2">gpt-5.2</option>
                 <option value="claude-opus-4-6">claude-opus-4-6</option>
+                <option value="qwen3-32b">qwen3-32b</option>
               </optgroup>
-              <optgroup label="Your models">
+              <optgroup label="Your models (/dashboard/models)">
                 {MOCK_MODELS.map((m) => (
                   <option key={m.name} value={m.modelId}>
                     {m.name} ({m.modelId})
@@ -195,6 +194,7 @@ export default function Inbound() {
                 ))}
               </optgroup>
             </select>
+            <p className="text-xs text-slate-400 mt-1">Gateway-модели доступны для выбора, сохранение — этап 2</p>
             <Button size="sm" variant="ghost" disabled title="скоро (этап 2)" className="mt-1">
               add your llm model
             </Button>

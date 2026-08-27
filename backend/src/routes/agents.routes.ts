@@ -270,27 +270,28 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     if (!agent || agent.userId !== req.userId) return reply.code(404).send({ error: "not found" });
     if (!config.assemblyAiApiKey) return reply.code(400).send({ error: "ASSEMBLYAI_API_KEY not configured on server" });
 
-    const llm = buildLlm(agent as never, agent.externalLlmModel as never, config);
-
-    // build snapshot without api_key for DB
-    const snapshot = {
-      name: agent.name,
-      system_prompt: agent.systemPrompt,
-      greeting: agent.greeting,
-      voice: agent.voice,
-      llm: llm.map((e) => ({ base_url: e.base_url, model: e.model })),
-      input: { format: { encoding: "audio/pcmu" } },
-      output: { format: { encoding: "audio/pcmu" } },
-      defaultNumber: (await prisma.phoneNumber.findUnique({ where: { id: agent.defaultNumberId ?? undefined } }))?.phoneNumber ?? null,
-      reserveNumber: (await prisma.phoneNumber.findUnique({ where: { id: agent.reserveNumberId ?? undefined } }))?.phoneNumber ?? null,
-      maxConcurrentCalls: agent.maxConcurrentCalls,
-      fallbackStrategy: agent.fallbackStrategy,
-      callRecord: agent.callRecord,
-      maxDurationSeconds: agent.maxDurationSeconds,
-      publishedAt: new Date().toISOString(),
-    };
-
     try {
+      const llm = buildLlm(agent as never, agent.externalLlmModel as never, config);
+
+      // build snapshot without api_key for DB
+      const defaultPn = agent.defaultNumberId ? await prisma.phoneNumber.findUnique({ where: { id: agent.defaultNumberId } }) : null;
+      const reservePn = agent.reserveNumberId ? await prisma.phoneNumber.findUnique({ where: { id: agent.reserveNumberId } }) : null;
+      const snapshot = {
+        name: agent.name,
+        system_prompt: agent.systemPrompt,
+        greeting: agent.greeting,
+        voice: agent.voice,
+        llm: llm.map((e) => ({ base_url: e.base_url, model: e.model })),
+        input: { format: { encoding: "audio/pcmu" } },
+        output: { format: { encoding: "audio/pcmu" } },
+        defaultNumber: defaultPn?.phoneNumber ?? null,
+        reserveNumber: reservePn?.phoneNumber ?? null,
+        maxConcurrentCalls: agent.maxConcurrentCalls,
+        fallbackStrategy: agent.fallbackStrategy,
+        callRecord: agent.callRecord,
+        maxDurationSeconds: agent.maxDurationSeconds,
+        publishedAt: new Date().toISOString(),
+      };
       if (!agent.assemblyAgentId) {
         const { id: aaiId } = await createAssemblyAgent(config, {
           name: agent.name,

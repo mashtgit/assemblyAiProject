@@ -9,7 +9,17 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     credentials: "include",
     ...init,
   });
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  if (!res.ok) {
+    let msg = `HTTP ${res.status}`;
+    try {
+      const body = await res.clone().json() as { error?: string; message?: string };
+      if (body.error) msg += `: ${body.error}`;
+      else if (body.message) msg += `: ${body.message}`;
+    } catch {
+      try { const t = await res.clone().text(); if (t) msg += `: ${t.slice(0, 200)}`; } catch {}
+    }
+    throw new Error(msg);
+  }
   if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;
 }

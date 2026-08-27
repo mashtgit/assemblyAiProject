@@ -98,9 +98,9 @@ export const twilioRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     const { id } = req.params as { id: string };
     const pn = await prisma.phoneNumber.findFirst({ where: { id, userId: req.userId! } });
     if (!pn) return reply.code(404).send({ error: "not found" });
-    // ponytail: check agent references — setNull will detach, but warn if default/reserve
-    const used = await prisma.agent.findFirst({ where: { userId: req.userId!, OR: [{ defaultNumberId: id }, { reserveNumberId: id }] } });
-    if (used) return reply.code(400).send({ error: "number is used by agent, detach first" });
+    // auto-detach from agents (was blocking with 400, now detach to allow one-click delete)
+    await prisma.agent.updateMany({ where: { userId: req.userId!, defaultNumberId: id }, data: { defaultNumberId: null } });
+    await prisma.agent.updateMany({ where: { userId: req.userId!, reserveNumberId: id }, data: { reserveNumberId: null } });
     await prisma.phoneNumber.delete({ where: { id } });
     return { ok: true };
   });

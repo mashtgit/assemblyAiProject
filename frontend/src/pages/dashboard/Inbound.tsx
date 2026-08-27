@@ -194,8 +194,8 @@ export default function Inbound() {
           </div>
           <div className="min-w-[280px] flex-1 basis-[360px]">
             <label className="block text-sm font-medium mb-1">System prompt</label>
-            <textarea placeholder="You are a friendly... Если клиент согласился на встречу — попрощайся и вызови end_call. Keep replies under 2 sentences" rows={2} value={prompt} onChange={(e) => setPrompt(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm" />
-            <p className="text-xs text-slate-400 mt-1">Встроен tool <code>end_call</code> — агент сам вызовет его из systemPrompt (например, «если согласился — заверши звонок»)</p>
+            <textarea placeholder="You are a helpful agent. Keep replies under 2 sentences. Call end_call when conversation should end per your instructions." rows={2} value={prompt} onChange={(e) => setPrompt(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm" />
+            <p className="text-xs text-slate-400 mt-1">Встроен чистый tool <code>end_call</code> — без зашитой логики. Агент вызовет его когда <b>твоя</b> инструкция скажет завершить (например, &quot;если не интересует продукт — заверши&quot; или &quot;попрощайся после планов и заверши&quot;)</p>
           </div>
           <div className="min-w-[180px] flex-1">
             <label className="block text-sm font-medium mb-1">Voice</label>

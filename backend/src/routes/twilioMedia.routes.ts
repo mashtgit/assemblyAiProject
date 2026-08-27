@@ -28,15 +28,24 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     const from = String(body?.From ?? "");
     const to = String(body?.To ?? "");
 
-    // Find phoneNumber by To
-    const pn = to ? await prisma.phoneNumber.findFirst({ where: { phoneNumber: to } }) : null;
+    // Find phoneNumber by To (inbound) or From (outbound test)
+    let pn = to ? await prisma.phoneNumber.findFirst({ where: { phoneNumber: to } }) : null;
     let agent = null as Awaited<ReturnType<typeof prisma.agent.findFirst>> | null;
     if (pn) {
-      // find agent that uses this number as defaultNumber
       agent = await prisma.agent.findFirst({ where: { defaultNumberId: pn.id, status: "active", assemblyAgentId: { not: null } } });
-      // fallback: any active agent of the owner of the number
       if (!agent) {
         agent = await prisma.agent.findFirst({ where: { userId: pn.userId, status: "active", assemblyAgentId: { not: null } }, orderBy: { updatedAt: "desc" } });
+      }
+    }
+    // fallback for outbound test: lookup by From if To not matched (e.g., From=+14143..., To=+995...)
+    if (!agent && from) {
+      const pnFrom = await prisma.phoneNumber.findFirst({ where: { phoneNumber: from } });
+      if (pnFrom) {
+        pn = pnFrom;
+        agent = await prisma.agent.findFirst({ where: { defaultNumberId: pnFrom.id, status: "active", assemblyAgentId: { not: null } } });
+        if (!agent) {
+          agent = await prisma.agent.findFirst({ where: { userId: pnFrom.userId, status: "active", assemblyAgentId: { not: null } }, orderBy: { updatedAt: "desc" } });
+        }
       }
     }
 

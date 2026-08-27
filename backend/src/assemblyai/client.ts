@@ -46,7 +46,7 @@ export async function createAssemblyAgent(
   const body: Record<string, unknown> = {
     name: params.name,
     system_prompt: params.systemPrompt,
-    voice: params.voice,
+    voice: { voice_id: params.voice },
     greeting: params.greeting || undefined,
     llm: params.llm,
     tools: params.tools ?? [END_CALL_TOOL],
@@ -81,7 +81,7 @@ export async function updateAssemblyAgent(
   if (params.name !== undefined) body.name = params.name;
   if (params.systemPrompt !== undefined) body.system_prompt = params.systemPrompt;
   if (params.greeting !== undefined) body.greeting = params.greeting;
-  if (params.voice !== undefined) body.voice = params.voice;
+  if (params.voice !== undefined) body.voice = { voice_id: params.voice };
   if (params.llm !== undefined) body.llm = params.llm;
   if (params.tools !== undefined) body.tools = params.tools;
 

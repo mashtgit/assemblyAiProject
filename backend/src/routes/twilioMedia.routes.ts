@@ -1,0 +1,309 @@
+import type { FastifyPluginAsync } from "fastify";
+import type { Config } from "../config.js";
+import { prisma } from "../db/client.js";
+import { authGuard } from "../auth/middleware.js";
+import WebSocket from "ws";
+
+// Twilio Media Streams ↔ AssemblyAI Voice Agent bridge (Media Streams, not SIP)
+// ponytail: zero transcoding — Twilio pcmu 8k <-> AssemblyAI audio/pcmu 8k base64 relay
+
+function twimlResponse(xml: string): string {
+  return `<?xml version="1.0" encoding="UTF-8"?><Response>${xml}</Response>`;
+}
+
+function wssUrlFromHttp(httpUrl: string, path: string): string {
+  const u = new URL(httpUrl);
+  u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
+  u.pathname = path;
+  u.search = "";
+  return u.toString();
+}
+
+export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (app, { config }) => {
+  // Twilio webhook — incoming call. Twilio POSTs x-www-form-urlencoded with CallSid, From, To, etc.
+  // Return TwiML: <Connect><Stream> or <Dial> on busy.
+  app.post("/twilio/voice", async (req, reply) => {
+    const body = req.body as Record<string, string> | undefined;
+    const callSid = String(body?.CallSid ?? body?.call_sid ?? "");
+    const from = String(body?.From ?? "");
+    const to = String(body?.To ?? "");
+
+    // Find phoneNumber by To
+    const pn = to ? await prisma.phoneNumber.findFirst({ where: { phoneNumber: to } }) : null;
+    let agent = null as Awaited<ReturnType<typeof prisma.agent.findFirst>> | null;
+    if (pn) {
+      // find agent that uses this number as defaultNumber
+      agent = await prisma.agent.findFirst({ where: { defaultNumberId: pn.id, status: "active", assemblyAgentId: { not: null } } });
+      // fallback: any active agent of the owner of the number
+      if (!agent) {
+        agent = await prisma.agent.findFirst({ where: { userId: pn.userId, status: "active", assemblyAgentId: { not: null } }, orderBy: { updatedAt: "desc" } });
+      }
+    }
+
+    // If no agent or no assemblyAgentId -> say not configured
+    if (!agent?.assemblyAgentId) {
+      reply.type("text/xml");
+      return twimlResponse(`<Say>Agent not configured. Please contact support.</Say><Hangup/>`);
+    }
+
+    // Busy check: activeCalls >= maxConcurrentCalls
+    const activeCalls = await prisma.call.count({ where: { agentId: agent.id, status: "in-progress" } });
+    if (activeCalls >= agent.maxConcurrentCalls) {
+      // fallbackStrategy
+      if (agent.fallbackStrategy === "forward" && agent.reserveNumberId) {
+        const reserve = await prisma.phoneNumber.findUnique({ where: { id: agent.reserveNumberId } });
+        if (reserve) {
+          // create Call record as busy-forwarded
+          await prisma.call.create({
+            data: {
+              userId: agent.userId,
+              agentId: agent.id,
+              phoneNumberId: pn?.id ?? null,
+              twilioCallSid: callSid || null,
+              direction: "inbound",
+              status: "busy-forwarded",
+              from: from || "unknown",
+              to: to || pn?.phoneNumber || "",
+            },
+          });
+          reply.type("text/xml");
+          return twimlResponse(`<Dial>${reserve.phoneNumber}</Dial>`);
+        }
+      }
+      // default busy handling
+      reply.type("text/xml");
+      return twimlResponse(`<Say>All agents are busy, please try again later.</Say><Hangup/>`);
+    }
+
+    // Not busy — create Call in-progress and return Stream
+    const call = await prisma.call.create({
+      data: {
+        userId: agent.userId,
+        agentId: agent.id,
+        phoneNumberId: pn?.id ?? null,
+        twilioCallSid: callSid || null,
+        direction: "inbound",
+        status: "in-progress",
+        from: from || "unknown",
+        to: to || pn?.phoneNumber || "",
+      },
+    });
+
+    const streamUrl = `${wssUrlFromHttp(config.publicBaseUrl, "/media-stream")}?callId=${encodeURIComponent(call.id)}&agentId=${encodeURIComponent(agent.id)}`;
+    app.log.info({ callSid, agentId: agent.id, streamUrl }, "TwiML Stream");
+    reply.type("text/xml");
+    // Media Streams bidirectional: <Connect><Stream>
+    return twimlResponse(`<Connect><Stream url="${streamUrl}" /></Connect>`);
+  });
+
+  // WebSocket endpoint for Twilio Media Streams (bidirectional)
+  // Fastify websocket plugin must be registered before this (in server.ts)
+  app.get("/media-stream", { websocket: true }, (socket, req) => {
+    // query: callId, agentId
+    const url = new URL(req.url, `http://${req.headers.host}`);
+    const callId = url.searchParams.get("callId") ?? "";
+    const agentId = url.searchParams.get("agentId") ?? "";
+    if (!callId || !agentId) {
+      socket.close(1008, "missing callId/agentId");
+      return;
+    }
+
+    // Load agent async, then connect to AssemblyAI
+    (async () => {
+      const agent = await prisma.agent.findUnique({ where: { id: agentId } });
+      if (!agent?.assemblyAgentId) {
+        socket.close(1008, "agent not found");
+        return;
+      }
+      if (!config.assemblyAiApiKey) {
+        socket.close(1011, "ASSEMBLYAI_API_KEY missing");
+        return;
+      }
+
+      const aaiUrl = `wss://${config.aaiEndpointHost}/v1/ws`;
+      const aaiWs = new WebSocket(aaiUrl, {
+        headers: { Authorization: `Bearer ${config.assemblyAiApiKey}` },
+      });
+
+      let aaiReady = false;
+      let twilioStreamSid: string | null = null;
+      let callSidFromTwilio: string | null = null;
+      const pendingQueue: string[] = [];
+
+      // Helper to send to AAI when ready
+      function sendToAai(obj: unknown) {
+        const s = JSON.stringify(obj);
+        if (aaiReady) aaiWs.send(s);
+        else pendingQueue.push(s);
+      }
+
+      aaiWs.on("open", () => {
+        // ponytail: session.update must be wrapped in {type:"session.update", session:{...}}
+        // Use agent's stored config: system_prompt, greeting, voice, llm already stored server-side via agent_id
+        // But also need to set telephony formats to pcmu
+        const sessionUpdate = {
+          type: "session.update",
+          session: {
+            agent_id: agent.assemblyAgentId!,
+            // Override input/output to pcmu for telephony — mutable at start
+            input: { format: { encoding: "audio/pcmu" } },
+            output: { format: { encoding: "audio/pcmu" } },
+          },
+        };
+        aaiWs.send(JSON.stringify(sessionUpdate));
+      });
+
+      aaiWs.on("message", (data) => {
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(data.toString()) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+        const t = String(msg.type ?? "");
+        if (t === "session.ready") {
+          aaiReady = true;
+          // flush queue
+          for (const s of pendingQueue) aaiWs.send(s);
+          pendingQueue.length = 0;
+          app.log.info({ callId, sessionId: msg.session_id }, "AAI session.ready");
+        } else if (t === "reply.audio") {
+          // forward to Twilio: { event: "media", media: { payload: base64 } }
+          const b64 = String((msg as { data?: string }).data ?? (msg as { audio?: string }).audio ?? "");
+          if (b64 && twilioStreamSid) {
+            socket.send(
+              JSON.stringify({
+                event: "media",
+                streamSid: twilioStreamSid,
+                media: { payload: b64 },
+              })
+            );
+          }
+        } else if (t === "input.speech.started") {
+          // barge-in: clear Twilio playback
+          if (twilioStreamSid) {
+            socket.send(JSON.stringify({ event: "clear", streamSid: twilioStreamSid }));
+          }
+        } else if (t === "session.ended") {
+          app.log.info({ callId, msg }, "AAI session.ended");
+          // update Call to completed
+          prisma.call
+            .update({ where: { id: callId }, data: { status: "completed", assemblySessionId: String(msg.session_id ?? "") } })
+            .catch(() => {});
+          try {
+            socket.close();
+          } catch {}
+          try {
+            aaiWs.close();
+          } catch {}
+        } else if (t === "session.error") {
+          app.log.error({ callId, msg }, "AAI session.error");
+        }
+        // other events: transcript.user, transcript.agent, reply.done etc — not needed for audio relay, but could log
+      });
+
+      aaiWs.on("close", () => {
+        app.log.info({ callId }, "AAI ws closed");
+        try {
+          socket.close();
+        } catch {}
+        // mark call completed if not already
+        prisma.call
+          .updateMany({ where: { id: callId, status: "in-progress" }, data: { status: "completed" } })
+          .catch(() => {});
+      });
+
+      aaiWs.on("error", (err) => {
+        app.log.error(err, "AAI ws error");
+        try {
+          socket.close();
+        } catch {}
+      });
+
+      // Twilio socket handlers
+      socket.on("message", (raw) => {
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(raw.toString()) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+        const ev = String(msg.event ?? "");
+        if (ev === "start") {
+          const start = msg.start as { streamSid?: string; callSid?: string } | undefined;
+          twilioStreamSid = String(start?.streamSid ?? "");
+          callSidFromTwilio = String(start?.callSid ?? "");
+          app.log.info({ callId, twilioStreamSid, callSidFromTwilio }, "Twilio start");
+          if (callSidFromTwilio && callId) {
+            prisma.call.update({ where: { id: callId }, data: { twilioCallSid: callSidFromTwilio } }).catch(() => {});
+          }
+        } else if (ev === "media") {
+          const media = msg.media as { payload?: string } | undefined;
+          const payload = String(media?.payload ?? "");
+          if (payload) {
+            // relay to AAI as input.audio {audio: payload}
+            sendToAai({ type: "input.audio", audio: payload });
+          }
+        } else if (ev === "stop") {
+          app.log.info({ callId }, "Twilio stop");
+          // graceful end
+          sendToAai({ type: "session.end" });
+          // also close after short delay to allow session.ended
+          setTimeout(() => {
+            try {
+              aaiWs.close();
+            } catch {}
+            try {
+              socket.close();
+            } catch {}
+          }, 800);
+          prisma.call
+            .updateMany({ where: { id: callId, status: "in-progress" }, data: { status: "completed" } })
+            .catch(() => {});
+        } else if (ev === "mark") {
+          // no-op
+        }
+      });
+
+      socket.on("close", () => {
+        app.log.info({ callId }, "Twilio ws closed");
+        try {
+          // send session.end if AAI still open
+          if (aaiWs.readyState === WebSocket.OPEN) {
+            aaiWs.send(JSON.stringify({ type: "session.end" }));
+            setTimeout(() => {
+              try {
+                aaiWs.close();
+              } catch {}
+            }, 500);
+          }
+        } catch {}
+        prisma.call
+          .updateMany({ where: { id: callId, status: "in-progress" }, data: { status: "completed" } })
+          .catch(() => {});
+      });
+
+      socket.on("error", (err) => {
+        app.log.error(err, "Twilio ws error");
+        try {
+          aaiWs.close();
+        } catch {}
+      });
+    })().catch((err) => {
+      app.log.error(err, "media-stream setup failed");
+      try {
+        socket.close();
+      } catch {}
+    });
+  });
+
+  // Simple calls list for dashboard (inbound analytics placeholder)
+  app.get("/api/calls", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req) => {
+    const url = new URL(req.url, `http://${req.headers.host}`);
+    const agentId = url.searchParams.get("agentId");
+    const where: Record<string, unknown> = { userId: req.userId! };
+    if (agentId) where.agentId = agentId;
+    const calls = await prisma.call.findMany({ where: where as never, orderBy: { createdAt: "desc" }, take: 50, include: { agent: { select: { name: true } } } });
+    return { calls };
+  });
+};

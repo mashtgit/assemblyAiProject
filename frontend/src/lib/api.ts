@@ -18,4 +18,90 @@ export const api = {
   me: () => request<{ user: User }>("/auth/me"),
   logout: () => request<void>("/auth/logout", { method: "POST" }),
   googleLoginUrl: () => `${API_BASE}/auth/google`,
+
+  // Twilio
+  getTwilioAccount: () => request<{ account: { accountSid: string; last4: string | null; label?: string | null } | null }>("/api/twilio-account"),
+  saveTwilioAccount: (data: { accountSid: string; authToken: string; label?: string }) =>
+    request<{ account: { accountSid: string; last4: string | null } }>("/api/twilio-account", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(data),
+    }),
+  deleteTwilioAccount: () => request<{ ok: true }>("/api/twilio-account", { method: "DELETE" }),
+
+  getPhoneNumbers: () => request<{ phoneNumbers: { id: string; phoneNumber: string; friendlyName: string | null; status: string }[] }>("/api/phone-numbers"),
+  addPhoneNumbers: (phoneNumbers: string) =>
+    request<{ phoneNumbers: { id: string; phoneNumber: string }[] }>("/api/phone-numbers", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ phoneNumbers }),
+    }),
+  deletePhoneNumber: (id: string) => request<{ ok: true }>(`/api/phone-numbers/${id}`, { method: "DELETE" }),
+
+  // LLM models
+  getLlmModels: () => request<{ models: { id: string; name: string; modelId: string; baseUrl: string; apiKeyLast4: string | null; hasKey: boolean }[] }>("/api/llm-models"),
+  createLlmModel: (data: { name: string; modelId: string; baseUrl: string; apiKey: string }) =>
+    request<{ model: { id: string; name: string } }>("/api/llm-models", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(data),
+    }),
+  updateLlmModel: (id: string, data: Record<string, string>) =>
+    request<{ model: unknown }>(`/api/llm-models/${id}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(data),
+    }),
+  deleteLlmModel: (id: string) => request<{ ok: true }>(`/api/llm-models/${id}`, { method: "DELETE" }),
+
+  // Agents
+  getAgents: () => request<{ agents: Agent[] }>("/api/agents"),
+  createAgent: (data: Record<string, unknown>) =>
+    request<{ agent: Agent }>("/api/agents", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(data),
+    }),
+  updateAgent: (id: string, data: Record<string, unknown>) =>
+    request<{ agent: Agent }>(`/api/agents/${id}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(data),
+    }),
+  deleteAgent: (id: string) => request<{ ok: true }>(`/api/agents/${id}`, { method: "DELETE" }),
+  publishAgent: (id: string) =>
+    request<{ agent: Agent; assemblyAgentId: string }>(`/api/agents/${id}/publish`, { method: "POST" }),
+
+  getCalls: (agentId?: string) => request<{ calls: CallRow[] }>(`/api/calls${agentId ? `?agentId=${agentId}` : ""}`),
+};
+
+// ponytail: minimal types for stage2
+export type Agent = {
+  id: string;
+  name: string;
+  voice: string;
+  status: string;
+  greeting: string;
+  systemPrompt: string;
+  llmMode: string;
+  llmGatewayModelId: string | null;
+  externalLlmModelId: string | null;
+  defaultNumberId: string | null;
+  reserveNumberId: string | null;
+  maxConcurrentCalls: number;
+  fallbackStrategy: string;
+  callRecord: boolean;
+  assemblyAgentId: string | null;
+  defaultNumber?: { phoneNumber: string } | null;
+  reserveNumber?: { phoneNumber: string } | null;
+};
+
+export type CallRow = {
+  id: string;
+  from: string;
+  to: string;
+  status: string;
+  direction: string;
+  createdAt: string;
+  agent?: { name: string } | null;
 };

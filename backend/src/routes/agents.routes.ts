@@ -1,0 +1,269 @@
+import type { FastifyPluginAsync } from "fastify";
+import type { Config } from "../config.js";
+import { prisma } from "../db/client.js";
+import { authGuard } from "../auth/middleware.js";
+import { decrypt } from "../utils/crypto.js";
+import { createAssemblyAgent, updateAssemblyAgent } from "../assemblyai/client.js";
+
+const VOICES = new Set([
+  "alba","eve","george","jane","jean","mary","michael","anna","charles","paul","vera","giovanni","lola","juergen","rafael","estelle",
+]);
+
+const FALLBACKS = new Set(["forward","agent_pool","queue","voicemail"]);
+const LLM_MODES = new Set(["managed","gateway","custom"]);
+
+function buildLlm(
+  agent: { llmMode: string; llmGatewayModelId: string | null; externalLlmModelId: string | null },
+  external: { baseUrl: string; modelId: string; apiKeyEnc: string } | null,
+  config: Config
+): { base_url: string; model: string; api_key: string }[] {
+  if (agent.llmMode === "managed") return [];
+  if (agent.llmMode === "gateway" && agent.llmGatewayModelId) {
+    // ponytail: use gateway endpoint, api_key = ASSEMBLYAI_API_KEY
+    return [{ base_url: "https://llm-gateway.assemblyai.com/v1", model: agent.llmGatewayModelId, api_key: config.assemblyAiApiKey }];
+  }
+  if (agent.llmMode === "custom" && external) {
+    const key = decrypt(external.apiKeyEnc, config.sessionSecret);
+    return [{ base_url: external.baseUrl, model: external.modelId, api_key: key }];
+  }
+  return [];
+}
+
+export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, { config }) => {
+  app.get("/api/agents", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req) => {
+    const list = await prisma.agent.findMany({
+      where: { userId: req.userId! },
+      orderBy: { createdAt: "desc" },
+      include: { defaultNumber: true, reserveNumber: true, externalLlmModel: { select: { id: true, name: true, modelId: true } } },
+    });
+    return { agents: list };
+  });
+
+  app.post("/api/agents", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
+    const b = req.body as Record<string, unknown>;
+    const name = String(b.name ?? "").trim();
+    const systemPrompt = String(b.systemPrompt ?? "").trim();
+    const greeting = String(b.greeting ?? "").trim();
+    const voice = String(b.voice ?? "alba").trim();
+    const llmMode = String(b.llmMode ?? "managed").trim();
+    const llmGatewayModelId = b.llmGatewayModelId ? String(b.llmGatewayModelId).trim() : null;
+    const externalLlmModelId = b.externalLlmModelId ? String(b.externalLlmModelId).trim() : null;
+    const defaultNumberId = b.defaultNumberId ? String(b.defaultNumberId).trim() : null;
+    const reserveNumberId = b.reserveNumberId ? String(b.reserveNumberId).trim() : null;
+    const maxConcurrentCalls = Number(b.maxConcurrentCalls ?? 1);
+    const fallbackStrategy = String(b.fallbackStrategy ?? "forward").trim();
+    const callRecord = Boolean(b.callRecord);
+
+    if (!name) return reply.code(400).send({ error: "name required" });
+    if (!systemPrompt) return reply.code(400).send({ error: "systemPrompt required" });
+    if (!greeting) return reply.code(400).send({ error: "greeting required" });
+    if (!VOICES.has(voice)) return reply.code(400).send({ error: `voice must be one of ${[...VOICES].join(", ")}` });
+    if (!LLM_MODES.has(llmMode)) return reply.code(400).send({ error: "llmMode invalid" });
+    if (llmMode === "gateway" && !llmGatewayModelId) return reply.code(400).send({ error: "llmGatewayModelId required for gateway" });
+    if (llmMode === "custom") {
+      if (!externalLlmModelId) return reply.code(400).send({ error: "externalLlmModelId required for custom" });
+      const ex = await prisma.externalLlmModel.findFirst({ where: { id: externalLlmModelId, userId: req.userId! } });
+      if (!ex) return reply.code(400).send({ error: "externalLlmModel not found" });
+    }
+    if (!FALLBACKS.has(fallbackStrategy)) return reply.code(400).send({ error: "fallbackStrategy invalid" });
+    if (!Number.isInteger(maxConcurrentCalls) || maxConcurrentCalls < 1 || maxConcurrentCalls > 10) return reply.code(400).send({ error: "maxConcurrentCalls 1-10" });
+
+    if (defaultNumberId) {
+      const pn = await prisma.phoneNumber.findFirst({ where: { id: defaultNumberId, userId: req.userId! } });
+      if (!pn) return reply.code(400).send({ error: "defaultNumber not found" });
+    }
+    if (reserveNumberId) {
+      const pn = await prisma.phoneNumber.findFirst({ where: { id: reserveNumberId, userId: req.userId! } });
+      if (!pn) return reply.code(400).send({ error: "reserveNumber not found" });
+    }
+
+    const agent = await prisma.agent.create({
+      data: {
+        userId: req.userId!,
+        name,
+        systemPrompt,
+        greeting,
+        voice,
+        llmMode,
+        llmGatewayModelId: llmMode === "gateway" ? llmGatewayModelId : null,
+        externalLlmModelId: llmMode === "custom" ? externalLlmModelId : null,
+        defaultNumberId,
+        reserveNumberId,
+        maxConcurrentCalls,
+        fallbackStrategy,
+        callRecord,
+        status: "draft",
+      },
+    });
+    return { agent };
+  });
+
+  app.put("/api/agents/:id", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = await prisma.agent.findFirst({ where: { id, userId: req.userId! } });
+    if (!existing) return reply.code(404).send({ error: "not found" });
+
+    const b = req.body as Record<string, unknown>;
+    // allow partial updates — reuse validation but optional
+    const updates: Record<string, unknown> = {};
+
+    if (b.name !== undefined) {
+      const v = String(b.name).trim();
+      if (!v) return reply.code(400).send({ error: "name empty" });
+      updates.name = v;
+    }
+    if (b.systemPrompt !== undefined) {
+      const v = String(b.systemPrompt).trim();
+      if (!v) return reply.code(400).send({ error: "systemPrompt empty" });
+      updates.systemPrompt = v;
+    }
+    if (b.greeting !== undefined) {
+      const v = String(b.greeting).trim();
+      if (!v) return reply.code(400).send({ error: "greeting empty" });
+      updates.greeting = v;
+    }
+    if (b.voice !== undefined) {
+      const v = String(b.voice).trim();
+      if (!VOICES.has(v)) return reply.code(400).send({ error: "voice invalid" });
+      updates.voice = v;
+    }
+    if (b.llmMode !== undefined) {
+      const v = String(b.llmMode).trim();
+      if (!LLM_MODES.has(v)) return reply.code(400).send({ error: "llmMode invalid" });
+      updates.llmMode = v;
+      // clear dependent fields if mode changed
+      if (v === "managed") { updates.llmGatewayModelId = null; updates.externalLlmModelId = null; }
+      if (v === "gateway") {
+        const gid = b.llmGatewayModelId ? String(b.llmGatewayModelId).trim() : null;
+        if (!gid) return reply.code(400).send({ error: "llmGatewayModelId required" });
+        updates.llmGatewayModelId = gid;
+        updates.externalLlmModelId = null;
+      }
+      if (v === "custom") {
+        const eid = b.externalLlmModelId ? String(b.externalLlmModelId).trim() : null;
+        if (!eid) return reply.code(400).send({ error: "externalLlmModelId required" });
+        const ex = await prisma.externalLlmModel.findFirst({ where: { id: eid, userId: req.userId! } });
+        if (!ex) return reply.code(400).send({ error: "external model not found" });
+        updates.externalLlmModelId = eid;
+        updates.llmGatewayModelId = null;
+      }
+    } else {
+      // mode not changed but sub-fields might be updated
+      if (b.llmGatewayModelId !== undefined && existing.llmMode === "gateway") updates.llmGatewayModelId = String(b.llmGatewayModelId).trim() || null;
+      if (b.externalLlmModelId !== undefined && existing.llmMode === "custom") {
+        const eid = String(b.externalLlmModelId).trim() || null;
+        if (eid) {
+          const ex = await prisma.externalLlmModel.findFirst({ where: { id: eid, userId: req.userId! } });
+          if (!ex) return reply.code(400).send({ error: "external model not found" });
+        }
+        updates.externalLlmModelId = eid;
+      }
+    }
+    if (b.defaultNumberId !== undefined) {
+      const v = b.defaultNumberId ? String(b.defaultNumberId).trim() : null;
+      if (v) {
+        const pn = await prisma.phoneNumber.findFirst({ where: { id: v, userId: req.userId! } });
+        if (!pn) return reply.code(400).send({ error: "defaultNumber not found" });
+      }
+      updates.defaultNumberId = v;
+    }
+    if (b.reserveNumberId !== undefined) {
+      const v = b.reserveNumberId ? String(b.reserveNumberId).trim() : null;
+      if (v) {
+        const pn = await prisma.phoneNumber.findFirst({ where: { id: v, userId: req.userId! } });
+        if (!pn) return reply.code(400).send({ error: "reserveNumber not found" });
+      }
+      updates.reserveNumberId = v;
+    }
+    if (b.maxConcurrentCalls !== undefined) {
+      const v = Number(b.maxConcurrentCalls);
+      if (!Number.isInteger(v) || v < 1 || v > 10) return reply.code(400).send({ error: "maxConcurrentCalls 1-10" });
+      updates.maxConcurrentCalls = v;
+    }
+    if (b.fallbackStrategy !== undefined) {
+      const v = String(b.fallbackStrategy).trim();
+      if (!FALLBACKS.has(v)) return reply.code(400).send({ error: "fallbackStrategy invalid" });
+      updates.fallbackStrategy = v;
+    }
+    if (b.callRecord !== undefined) updates.callRecord = Boolean(b.callRecord);
+    if (b.status !== undefined) {
+      const v = String(b.status).trim();
+      if (!["draft","active","archived"].includes(v)) return reply.code(400).send({ error: "status invalid" });
+      updates.status = v;
+    }
+
+    const updated = await prisma.agent.update({ where: { id }, data: updates });
+
+    // ponytail: if agent already published (assemblyAgentId) and systemPrompt/voice/llm changed, sync to AssemblyAI in background
+    if (existing.assemblyAgentId) {
+      const needsSync = ["systemPrompt","greeting","voice","llmMode","llmGatewayModelId","externalLlmModelId"].some((k) => k in updates);
+      if (needsSync) {
+        const fresh = await prisma.agent.findUnique({ where: { id }, include: { externalLlmModel: true } });
+        if (fresh) {
+          const llm = buildLlm(fresh as never, fresh.externalLlmModel as never, config);
+          // fire-and-forget, but await to surface errors
+          try {
+            await updateAssemblyAgent(config, existing.assemblyAgentId, {
+              systemPrompt: fresh.systemPrompt,
+              greeting: fresh.greeting,
+              voice: fresh.voice,
+              llm,
+            });
+          } catch (err) {
+            req.log.warn(err, "sync to AssemblyAI failed on PUT");
+            // don't fail the DB update — surface warning
+            return reply.code(200).send({ agent: updated, warning: "DB updated but AssemblyAI sync failed: " + String((err as Error).message) });
+          }
+        }
+      }
+    }
+
+    return { agent: updated };
+  });
+
+  app.delete("/api/agents/:id", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const existing = await prisma.agent.findFirst({ where: { id, userId: req.userId! } });
+    if (!existing) return reply.code(404).send({ error: "not found" });
+    // Note: we don't delete AssemblyAI agent here — keep for audit. To delete, add ?deleteRemote=true
+    await prisma.agent.delete({ where: { id } });
+    return { ok: true };
+  });
+
+  // Publish -> create or update AssemblyAI stored agent, bind numbers
+  app.post("/api/agents/:id/publish", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const agent = await prisma.agent.findUnique({ where: { id }, include: { externalLlmModel: true } });
+    if (!agent || agent.userId !== req.userId) return reply.code(404).send({ error: "not found" });
+    if (!config.assemblyAiApiKey) return reply.code(400).send({ error: "ASSEMBLYAI_API_KEY not configured on server" });
+
+    const llm = buildLlm(agent as never, agent.externalLlmModel as never, config);
+
+    try {
+      if (!agent.assemblyAgentId) {
+        const { id: aaiId } = await createAssemblyAgent(config, {
+          name: agent.name,
+          systemPrompt: agent.systemPrompt,
+          greeting: agent.greeting,
+          voice: agent.voice,
+          llm,
+        });
+        const updated = await prisma.agent.update({ where: { id }, data: { assemblyAgentId: aaiId, status: "active" } });
+        return { agent: updated, assemblyAgentId: aaiId };
+      } else {
+        await updateAssemblyAgent(config, agent.assemblyAgentId, {
+          name: agent.name,
+          systemPrompt: agent.systemPrompt,
+          greeting: agent.greeting,
+          voice: agent.voice,
+          llm,
+        });
+        const updated = await prisma.agent.update({ where: { id }, data: { status: "active" } });
+        return { agent: updated, assemblyAgentId: agent.assemblyAgentId };
+      }
+    } catch (err) {
+      req.log.error(err, "publish failed");
+      return reply.code(502).send({ error: String((err as Error).message) });
+    }
+  });
+};

@@ -1,64 +1,98 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Button } from "../../theme";
+import { api, type Agent } from "../../lib/api";
 
-const VOICES = [
-  "alba",
-  "eve",
-  "george",
-  "jane",
-  "jean",
-  "mary",
-  "michael",
-  "anna",
-  "charles",
-  "paul",
-  "vera",
-  "giovanni",
-  "lola",
-  "juergen",
-  "rafael",
-  "estelle",
-] as const;
-
-const MOCK_NUMBERS = ["+15551111111", "+15552222222", "+15553333333"];
-const MOCK_MODELS = [{ name: "My GPT-5 mini", modelId: "gpt-5-mini" }];
-
-const MOCK_AGENTS = [
-  {
-    name: "Support Agent",
-    voice: "alba",
-    status: "draft",
-    greeting: "Hi, this is Riley from Acme...",
-    llm: "default",
-    defaultNumber: "+15551111111",
-    reserveNumber: "+15553333333",
-    maxConcurrentCalls: 1,
-    callRecord: true,
-  },
-  {
-    name: "Sales Agent",
-    voice: "anna",
-    status: "active",
-    greeting: "Hello! How can I help you today?",
-    llm: "claude-sonnet-4-6",
-    defaultNumber: "+15552222222",
-    reserveNumber: "—",
-    maxConcurrentCalls: 1,
-    callRecord: false,
-  },
-];
+const VOICES = ["alba","eve","george","jane","jean","mary","michael","anna","charles","paul","vera","giovanni","lola","juergen","rafael","estelle"] as const;
+const GATEWAY_MODELS = ["claude-sonnet-4-6","gpt-5-mini","gemini-2.5-pro","gpt-5.2","claude-opus-4-6","qwen3-32b"];
 
 export default function Inbound() {
   const [showForm, setShowForm] = useState(false);
+  const [agents, setAgents] = useState<Agent[]>([]);
+  const [phones, setPhones] = useState<{ id: string; phoneNumber: string }[]>([]);
+  const [models, setModels] = useState<{ id: string; name: string; modelId: string }[]>([]);
+  const [err, setErr] = useState("");
+  const [loading, setLoading] = useState(true);
+
+  // form state
+  const [name, setName] = useState("");
+  const [greeting, setGreeting] = useState("");
+  const [prompt, setPrompt] = useState("");
+  const [voice, setVoice] = useState("alba");
+  const [llmValue, setLlmValue] = useState("managed"); // managed | gatewayId | customId (id)
+  const [defaultNumberId, setDefaultNumberId] = useState("");
+  const [reserveNumberId, setReserveNumberId] = useState("");
+  const [maxConcurrent, setMaxConcurrent] = useState(1);
+  const [fallback, setFallback] = useState("forward");
+  const [callRecord, setCallRecord] = useState(false);
+
+  async function load() {
+    try {
+      const [a, p, m] = await Promise.all([api.getAgents(), api.getPhoneNumbers(), api.getLlmModels()]);
+      setAgents(a.agents);
+      setPhones(p.phoneNumbers);
+      setModels(m.models.map((x) => ({ id: x.id, name: x.name, modelId: x.modelId })));
+    } catch (e) {
+      setErr(String((e as Error).message));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  useEffect(() => { load(); }, []);
+
+  function resolveLlm() {
+    if (llmValue === "managed") return { llmMode: "managed" as const };
+    if (GATEWAY_MODELS.includes(llmValue)) return { llmMode: "gateway" as const, llmGatewayModelId: llmValue };
+    // custom model id
+    const found = models.find((x) => x.id === llmValue);
+    if (found) return { llmMode: "custom" as const, externalLlmModelId: llmValue };
+    return { llmMode: "managed" as const };
+  }
+
+  async function create() {
+    setErr("");
+    const llm = resolveLlm();
+    try {
+      await api.createAgent({
+        name: name.trim(),
+        greeting: greeting.trim(),
+        systemPrompt: prompt.trim(),
+        voice,
+        ...llm,
+        defaultNumberId: defaultNumberId || null,
+        reserveNumberId: reserveNumberId || null,
+        maxConcurrentCalls: maxConcurrent,
+        fallbackStrategy: fallback,
+        callRecord,
+      });
+      setName(""); setGreeting(""); setPrompt(""); setDefaultNumberId(""); setReserveNumberId("");
+      setShowForm(false);
+      await load();
+    } catch (e) { setErr(String((e as Error).message)); }
+  }
+
+  async function publish(id: string) {
+    setErr("");
+    try {
+      await api.publishAgent(id);
+      await load();
+    } catch (e) { setErr(String((e as Error).message)); }
+  }
+
+  async function del(id: string) {
+    setErr("");
+    try { await api.deleteAgent(id); await load(); } catch (e) { setErr(String((e as Error).message)); }
+  }
+
+  if (loading) return <div className="p-6 text-slate-400">Загрузка...</div>;
 
   return (
     <div>
       <div className="flex items-center justify-between mb-6">
         <h1 className="text-2xl font-bold">Inbound</h1>
-        <Button size="sm" onClick={() => setShowForm((v) => !v)}>
-          {showForm ? "Закрыть" : "create agent"}
-        </Button>
+        <Button size="sm" onClick={() => setShowForm((v) => !v)}>{showForm ? "Закрыть" : "create agent"}</Button>
       </div>
+      {err && <div className="mb-4 p-3 rounded-lg bg-red-50 text-red-700 text-sm">{err}</div>}
 
       {!showForm ? (
         <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
@@ -69,44 +103,26 @@ export default function Inbound() {
                   <th className="text-left px-4 py-2 font-medium">Name</th>
                   <th className="text-left px-4 py-2 font-medium">Voice</th>
                   <th className="text-left px-4 py-2 font-medium">Status</th>
-                  <th className="text-left px-4 py-2 font-medium">Greeting</th>
                   <th className="text-left px-4 py-2 font-medium">LLM</th>
                   <th className="text-left px-4 py-2 font-medium">Default #</th>
                   <th className="text-left px-4 py-2 font-medium">Reserve #</th>
-                  <th className="text-left px-4 py-2 font-medium">Conc.</th>
-                  <th className="text-left px-4 py-2 font-medium">Record</th>
                   <th className="px-4 py-2" />
                 </tr>
               </thead>
               <tbody>
-                {MOCK_AGENTS.map((a) => (
-                  <tr key={a.name} className="border-t border-slate-100">
+                {agents.length === 0 ? (
+                  <tr><td colSpan={7} className="px-4 py-6 text-center text-slate-400">Агентов пока нет. Нажми create agent.</td></tr>
+                ) : agents.map((a) => (
+                  <tr key={a.id} className="border-t border-slate-100">
                     <td className="px-4 py-2 font-medium">{a.name}</td>
-                    <td className="px-4 py-2">
-                      <span className="inline-flex px-2 py-0.5 rounded bg-slate-100 text-xs">{a.voice}</span>
-                    </td>
-                    <td className="px-4 py-2">
-                      <span
-                        className={`inline-flex px-2 py-0.5 rounded-full text-xs ${a.status === "active" ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}
-                      >
-                        {a.status}
-                      </span>
-                    </td>
-                    <td className="px-4 py-2 max-w-[180px] truncate" title={a.greeting}>
-                      {a.greeting}
-                    </td>
-                    <td className="px-4 py-2 text-xs">{a.llm}</td>
-                    <td className="px-4 py-2 font-mono text-xs">{a.defaultNumber}</td>
-                    <td className="px-4 py-2 font-mono text-xs">{a.reserveNumber}</td>
-                    <td className="px-4 py-2 text-center">{a.maxConcurrentCalls}</td>
-                    <td className="px-4 py-2 text-center">{a.callRecord ? "on" : "off"}</td>
+                    <td className="px-4 py-2"><span className="inline-flex px-2 py-0.5 rounded bg-slate-100 text-xs">{a.voice}</span></td>
+                    <td className="px-4 py-2"><span className={`inline-flex px-2 py-0.5 rounded-full text-xs ${a.status === "active" ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>{a.status}{a.assemblyAgentId ? " • aai" : ""}</span></td>
+                    <td className="px-4 py-2 text-xs">{a.llmMode === "managed" ? "default" : a.llmMode === "gateway" ? a.llmGatewayModelId : models.find((m) => m.id === a.externalLlmModelId)?.name ?? "custom"}</td>
+                    <td className="px-4 py-2 font-mono text-xs">{a.defaultNumber?.phoneNumber ?? "—"}</td>
+                    <td className="px-4 py-2 font-mono text-xs">{a.reserveNumber?.phoneNumber ?? "—"}</td>
                     <td className="px-4 py-2 text-right space-x-1">
-                      <Button size="sm" variant="ghost" disabled title="скоро (этап 2)">
-                        Изменить
-                      </Button>
-                      <Button size="sm" variant="ghost" disabled title="скоро (этап 2)">
-                        Удалить
-                      </Button>
+                      {a.status !== "active" && <Button size="sm" variant="secondary" onClick={() => publish(a.id)}>Publish</Button>}
+                      <Button size="sm" variant="ghost" onClick={() => del(a.id)}>Удалить</Button>
                     </td>
                   </tr>
                 ))}
@@ -115,172 +131,73 @@ export default function Inbound() {
           </div>
         </div>
       ) : (
-        // ponytail: no handler in stage 1 — horizontal form mock only
         <div className="flex flex-wrap gap-4 p-5 border rounded-xl bg-white">
           <div className="min-w-[220px] flex-1">
             <label className="block text-sm font-medium mb-1">Agent name</label>
-            <input
-              placeholder="Support Agent"
-              defaultValue=""
-              disabled
-              title="скоро (этап 2)"
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-sm disabled:opacity-60"
-            />
+            <input placeholder="Support Agent" value={name} onChange={(e) => setName(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm" />
           </div>
-
           <div className="min-w-[280px] flex-1 basis-[320px]">
             <label className="block text-sm font-medium mb-1">Greeting (точные слова для TTS)</label>
-            <textarea
-              placeholder="Hi, this is Riley from Acme..."
-              rows={2}
-              defaultValue=""
-              disabled
-              title="скоро (этап 2)"
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-sm disabled:opacity-60"
-            />
+            <textarea placeholder="Hi, this is Riley from Acme..." rows={2} value={greeting} onChange={(e) => setGreeting(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm" />
           </div>
-
           <div className="min-w-[280px] flex-1 basis-[360px]">
             <label className="block text-sm font-medium mb-1">System prompt</label>
-            <textarea
-              placeholder="You are a friendly... Keep replies under 2 sentences"
-              rows={2}
-              defaultValue=""
-              disabled
-              title="скоро (этап 2)"
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-sm disabled:opacity-60"
-            />
+            <textarea placeholder="You are a friendly... Keep replies under 2 sentences" rows={2} value={prompt} onChange={(e) => setPrompt(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm" />
           </div>
-
           <div className="min-w-[180px] flex-1">
             <label className="block text-sm font-medium mb-1">Voice</label>
-            <select
-              defaultValue="alba"
-              title="Просмотр доступен — сохранение в этапе 2"
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm"
-            >
-              {VOICES.map((v) => (
-                <option key={v} value={v}>
-                  {v}
-                </option>
-              ))}
+            <select value={voice} onChange={(e) => setVoice(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm">
+              {VOICES.map((v) => <option key={v} value={v}>{v}</option>)}
             </select>
-            <p className="text-xs text-slate-400 mt-1">16 голосов, live в этапе 2</p>
           </div>
-
           <div className="min-w-[220px] flex-1">
             <label className="block text-sm font-medium mb-1">LLM</label>
-            <select
-              defaultValue="managed"
-              title="Просмотр доступен — сохранение в этапе 2"
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm"
-            >
-              <optgroup label="Managed">
-                <option value="managed">default (AssemblyAI managed)</option>
-              </optgroup>
+            <select value={llmValue} onChange={(e) => setLlmValue(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm">
+              <optgroup label="Managed"><option value="managed">default (AssemblyAI managed)</option></optgroup>
               <optgroup label="LLM Gateway (AssemblyAI)">
-                <option value="claude-sonnet-4-6">claude-sonnet-4-6</option>
-                <option value="gpt-5-mini">gpt-5-mini</option>
-                <option value="gemini-2.5-pro">gemini-2.5-pro</option>
-                <option value="gpt-5.2">gpt-5.2</option>
-                <option value="claude-opus-4-6">claude-opus-4-6</option>
-                <option value="qwen3-32b">qwen3-32b</option>
+                {GATEWAY_MODELS.map((m) => <option key={m} value={m}>{m}</option>)}
               </optgroup>
-              <optgroup label="Your models (/dashboard/models)">
-                {MOCK_MODELS.map((m) => (
-                  <option key={m.name} value={m.modelId}>
-                    {m.name} ({m.modelId})
-                  </option>
-                ))}
-              </optgroup>
+              {models.length > 0 && <optgroup label="Your models (/dashboard/models)">
+                {models.map((m) => <option key={m.id} value={m.id}>{m.name} ({m.modelId})</option>)}
+              </optgroup>}
             </select>
-            <p className="text-xs text-slate-400 mt-1">Gateway-модели доступны для выбора, сохранение — этап 2</p>
-            <Button size="sm" variant="ghost" disabled title="скоро (этап 2)" className="mt-1">
-              add your llm model
-            </Button>
+            {models.length === 0 && <p className="text-xs text-slate-400 mt-1">Добавь свою модель в <a href="/dashboard/models" className="underline">Models</a></p>}
           </div>
-
           <div className="min-w-[180px] flex-1">
             <label className="block text-sm font-medium mb-1">Default number</label>
-            <select
-              defaultValue=""
-              disabled
-              title="скоро (этап 2)"
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-sm disabled:opacity-60"
-            >
+            <select value={defaultNumberId} onChange={(e) => setDefaultNumberId(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm">
               <option value="">—</option>
-              {MOCK_NUMBERS.map((n) => (
-                <option key={n} value={n}>
-                  {n}
-                </option>
-              ))}
+              {phones.map((n) => <option key={n.id} value={n.id}>{n.phoneNumber}</option>)}
             </select>
           </div>
-
           <div className="min-w-[180px] flex-1">
             <label className="block text-sm font-medium mb-1">Reserve number</label>
-            <select
-              defaultValue=""
-              disabled
-              title="скоро (этап 2)"
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-sm disabled:opacity-60"
-            >
+            <select value={reserveNumberId} onChange={(e) => setReserveNumberId(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm">
               <option value="">—</option>
-              {MOCK_NUMBERS.map((n) => (
-                <option key={n} value={n}>
-                  {n}
-                </option>
-              ))}
+              {phones.map((n) => <option key={n.id} value={n.id}>{n.phoneNumber}</option>)}
             </select>
           </div>
-
           <div className="w-[140px]">
             <label className="block text-sm font-medium mb-1">Max concurrent</label>
-            <input
-              type="number"
-              defaultValue={1}
-              min={1}
-              max={10}
-              disabled
-              title="скоро (этап 2)"
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-sm disabled:opacity-60"
-            />
+            <input type="number" value={maxConcurrent} min={1} max={10} onChange={(e) => setMaxConcurrent(Number(e.target.value))} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm" />
           </div>
-
           <div className="min-w-[180px] flex-1">
             <label className="block text-sm font-medium mb-1">Fallback when busy</label>
-            <select
-              defaultValue="forward"
-              disabled
-              title="скоро (этап 2)"
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-slate-50 text-sm disabled:opacity-60"
-            >
+            <select value={fallback} onChange={(e) => setFallback(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm">
               <option value="forward">forward</option>
-              <option value="agent_pool" disabled>
-                agent_pool (этап 2)
-              </option>
-              <option value="queue" disabled>
-                queue (этап 2)
-              </option>
-              <option value="voicemail" disabled>
-                voicemail (этап 2)
-              </option>
+              <option value="agent_pool">agent_pool</option>
+              <option value="queue">queue</option>
+              <option value="voicemail">voicemail</option>
             </select>
           </div>
-
           <div className="w-full flex items-center gap-2">
-            <input type="checkbox" disabled title="скоро (этап 2)" defaultChecked={false} />
-            <span className="text-sm">Запись звонка (OGG/Opus, pre-signed без Auth, ffmpeg -&gt; m4a для Safari)</span>
+            <input type="checkbox" checked={callRecord} onChange={(e) => setCallRecord(e.target.checked)} />
+            <span className="text-sm">Запись звонка (OGG/Opus)</span>
           </div>
-
           <div className="w-full flex gap-2 pt-2">
-            <Button size="sm" disabled title="скоро (этап 2)">
-              Save (draft)
-            </Button>
-            <Button size="sm" disabled title="POST /v1/agents + PUT /v1/phone-numbers/{number}/agent — этап 2">
-              Start / Publish
-            </Button>
+            <Button size="sm" onClick={create} disabled={!name.trim() || !greeting.trim() || !prompt.trim()}>Save (draft)</Button>
           </div>
+          <p className="text-xs text-slate-400">После Save нажми Publish в таблице чтобы создать в AssemblyAI (POST /v1/agents). Нужен ASSEMBLYAI_API_KEY на сервере.</p>
         </div>
       )}
     </div>

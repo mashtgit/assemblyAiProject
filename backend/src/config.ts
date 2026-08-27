@@ -9,14 +9,19 @@ export interface Config {
     clientSecret: string;
     redirectUri: string;
   };
-  // Зарезервировано для следующих срезов (Voice Agent API, US-регион).
   aaiEndpointHost: string;
+  assemblyAiApiKey: string; // optional at runtime, required for Voice Agent publish/call
+  publicBaseUrl: string; // e.g. https://backend-callmax-env.up.railway.app (for TwiML Stream url)
 }
 
 function required(name: string): string {
   const v = process.env[name];
   if (!v) throw new Error(`Missing required env var: ${name}`);
   return v;
+}
+
+function optional(name: string, fallback = ""): string {
+  return process.env[name] ?? fallback;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -32,5 +37,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       redirectUri: required("GOOGLE_REDIRECT_URI"),
     },
     aaiEndpointHost: env.AAI_ENDPOINT_HOST ?? "agents.assemblyai.com",
+    assemblyAiApiKey: env.ASSEMBLYAI_API_KEY ?? env.AAI_API_KEY ?? "",
+    publicBaseUrl: env.PUBLIC_BASE_URL ?? env.BACKEND_URL ?? `https://backend-callmax-env.up.railway.app`,
   };
 }

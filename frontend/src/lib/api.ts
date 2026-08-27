@@ -90,9 +90,12 @@ export type Agent = {
   defaultNumberId: string | null;
   reserveNumberId: string | null;
   maxConcurrentCalls: number;
+  maxDurationSeconds: number;
   fallbackStrategy: string;
   callRecord: boolean;
   assemblyAgentId: string | null;
+  publishedConfig?: unknown;
+  publishedAt?: string | null;
   defaultNumber?: { phoneNumber: string } | null;
   reserveNumber?: { phoneNumber: string } | null;
 };

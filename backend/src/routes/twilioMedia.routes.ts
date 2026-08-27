@@ -129,12 +129,17 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       let twilioStreamSid: string | null = null;
       let callSidFromTwilio: string | null = null;
       const pendingQueue: string[] = [];
+      let maxDurationTimer: NodeJS.Timeout | null = null;
 
       // Helper to send to AAI when ready
       function sendToAai(obj: unknown) {
         const s = JSON.stringify(obj);
         if (aaiReady) aaiWs.send(s);
         else pendingQueue.push(s);
+      }
+
+      function clearMaxDurationTimer() {
+        if (maxDurationTimer) { clearTimeout(maxDurationTimer); maxDurationTimer = null; }
       }
 
       aaiWs.on("open", () => {
@@ -163,10 +168,40 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
         const t = String(msg.type ?? "");
         if (t === "session.ready") {
           aaiReady = true;
-          // flush queue
           for (const s of pendingQueue) aaiWs.send(s);
           pendingQueue.length = 0;
-          app.log.info({ callId, sessionId: msg.session_id }, "AAI session.ready");
+          app.log.info({ callId, sessionId: msg.session_id, maxDurationSeconds: (agent as { maxDurationSeconds?: number }).maxDurationSeconds }, "AAI session.ready");
+          // auto end after maxDurationSeconds (60-10800, default 180)
+          const maxDur = Number((agent as { maxDurationSeconds?: number }).maxDurationSeconds ?? 180);
+          if (maxDur >= 60 && maxDur <= 10800) {
+            clearMaxDurationTimer();
+            maxDurationTimer = setTimeout(() => {
+              app.log.info({ callId, maxDur }, "maxDuration reached -> session.end");
+              sendToAai({ type: "session.end" });
+              // also clear Twilio after short delay
+              setTimeout(() => {
+                try { socket.send(JSON.stringify({ event: "clear", streamSid: twilioStreamSid })); } catch {}
+                prisma.call.updateMany({ where: { id: callId, status: "in-progress" }, data: { status: "completed" } }).catch(() => {});
+              }, 300);
+            }, maxDur * 1000);
+          }
+        } else if (t === "tool.call") {
+          const name = String((msg as { name?: string }).name ?? "");
+          const callIdTool = String((msg as { call_id?: string }).call_id ?? (msg as { callId?: string }).callId ?? "");
+          const args = (msg as { arguments?: unknown }).arguments ?? {};
+          app.log.info({ callId, name, args }, "AAI tool.call");
+          if (name === "end_call") {
+            clearMaxDurationTimer();
+            // acknowledge tool then end session — per docs tool.result needs call_id + JSON string
+            if (callIdTool) {
+              sendToAai({ type: "tool.result", call_id: callIdTool, result: JSON.stringify({ status: "ok" }) });
+            }
+            sendToAai({ type: "session.end" });
+            prisma.call.updateMany({ where: { id: callId, status: "in-progress" }, data: { status: "completed" } }).catch(() => {});
+          } else {
+            // unknown tool — reply with error to avoid hanging
+            if (callIdTool) sendToAai({ type: "tool.result", call_id: callIdTool, result: JSON.stringify({ error: "unknown tool" }), is_error: true } as unknown);
+          }
         } else if (t === "reply.audio") {
           // forward to Twilio: { event: "media", media: { payload: base64 } }
           const b64 = String((msg as { data?: string }).data ?? (msg as { audio?: string }).audio ?? "");
@@ -185,8 +220,8 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
             socket.send(JSON.stringify({ event: "clear", streamSid: twilioStreamSid }));
           }
         } else if (t === "session.ended") {
+          clearMaxDurationTimer();
           app.log.info({ callId, msg }, "AAI session.ended");
-          // update Call to completed
           prisma.call
             .update({ where: { id: callId }, data: { status: "completed", assemblySessionId: String(msg.session_id ?? "") } })
             .catch(() => {});
@@ -203,11 +238,11 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       });
 
       aaiWs.on("close", () => {
+        clearMaxDurationTimer();
         app.log.info({ callId }, "AAI ws closed");
         try {
           socket.close();
         } catch {}
-        // mark call completed if not already
         prisma.call
           .updateMany({ where: { id: callId, status: "in-progress" }, data: { status: "completed" } })
           .catch(() => {});
@@ -266,9 +301,9 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       });
 
       socket.on("close", () => {
+        clearMaxDurationTimer();
         app.log.info({ callId }, "Twilio ws closed");
         try {
-          // send session.end if AAI still open
           if (aaiWs.readyState === WebSocket.OPEN) {
             aaiWs.send(JSON.stringify({ type: "session.end" }));
             setTimeout(() => {

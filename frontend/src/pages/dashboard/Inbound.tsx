@@ -23,6 +23,7 @@ export default function Inbound() {
   const [defaultNumberId, setDefaultNumberId] = useState("");
   const [reserveNumberId, setReserveNumberId] = useState("");
   const [maxConcurrent, setMaxConcurrent] = useState(1);
+  const [maxDuration, setMaxDuration] = useState(180);
   const [fallback, setFallback] = useState("forward");
   const [callRecord, setCallRecord] = useState(false);
 
@@ -53,6 +54,7 @@ export default function Inbound() {
   async function create() {
     setErr("");
     const llm = resolveLlm();
+    if (maxDuration < 60 || maxDuration > 10800) { setErr("maxDuration 60-10800 сек"); return; }
     try {
       await api.createAgent({
         name: name.trim(),
@@ -63,6 +65,7 @@ export default function Inbound() {
         defaultNumberId: defaultNumberId || null,
         reserveNumberId: reserveNumberId || null,
         maxConcurrentCalls: maxConcurrent,
+        maxDurationSeconds: maxDuration,
         fallbackStrategy: fallback,
         callRecord,
       });
@@ -109,6 +112,7 @@ export default function Inbound() {
         defaultNumber: full.defaultNumber?.phoneNumber ?? null,
         reserveNumber: full.reserveNumber?.phoneNumber ?? null,
         maxConcurrentCalls: full.maxConcurrentCalls,
+        maxDurationSeconds: (full as unknown as { maxDurationSeconds?: number }).maxDurationSeconds ?? 180,
         fallbackStrategy: full.fallbackStrategy,
         callRecord: full.callRecord,
         status: full.status,
@@ -149,12 +153,13 @@ export default function Inbound() {
                   <th className="text-left px-4 py-2 font-medium">LLM</th>
                   <th className="text-left px-4 py-2 font-medium">Default #</th>
                   <th className="text-left px-4 py-2 font-medium">Reserve #</th>
+                  <th className="text-left px-4 py-2 font-medium">Max с</th>
                   <th className="px-4 py-2" />
                 </tr>
               </thead>
               <tbody>
                 {agents.length === 0 ? (
-                  <tr><td colSpan={7} className="px-4 py-6 text-center text-slate-400">Агентов пока нет. Нажми create agent.</td></tr>
+                  <tr><td colSpan={8} className="px-4 py-6 text-center text-slate-400">Агентов пока нет. Нажми create agent.</td></tr>
                 ) : agents.map((a) => (
                   <tr key={a.id} className="border-t border-slate-100">
                     <td className="px-4 py-2 font-medium">{a.name}</td>
@@ -163,6 +168,7 @@ export default function Inbound() {
                     <td className="px-4 py-2 text-xs">{a.llmMode === "managed" ? "default" : a.llmMode === "gateway" ? a.llmGatewayModelId : models.find((m) => m.id === a.externalLlmModelId)?.name ?? "custom"}</td>
                     <td className="px-4 py-2 font-mono text-xs">{a.defaultNumber?.phoneNumber ?? "—"}</td>
                     <td className="px-4 py-2 font-mono text-xs">{a.reserveNumber?.phoneNumber ?? "—"}</td>
+                    <td className="px-4 py-2 text-center text-xs">{a.maxDurationSeconds ?? 180}с</td>
                     <td className="px-4 py-2 text-right space-x-1">
                       <Button size="sm" variant="ghost" onClick={() => openConfig(a)} title={(a as unknown as { publishedConfig?: unknown }).publishedConfig ? "Показать export JSON" : "Ещё не опубликован"}>
                         JSON
@@ -188,7 +194,8 @@ export default function Inbound() {
           </div>
           <div className="min-w-[280px] flex-1 basis-[360px]">
             <label className="block text-sm font-medium mb-1">System prompt</label>
-            <textarea placeholder="You are a friendly... Keep replies under 2 sentences" rows={2} value={prompt} onChange={(e) => setPrompt(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm" />
+            <textarea placeholder="You are a friendly... Если клиент согласился на встречу — попрощайся и вызови end_call. Keep replies under 2 sentences" rows={2} value={prompt} onChange={(e) => setPrompt(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm" />
+            <p className="text-xs text-slate-400 mt-1">Встроен tool <code>end_call</code> — агент сам вызовет его из systemPrompt (например, «если согласился — заверши звонок»)</p>
           </div>
           <div className="min-w-[180px] flex-1">
             <label className="block text-sm font-medium mb-1">Voice</label>
@@ -226,6 +233,11 @@ export default function Inbound() {
           <div className="w-[140px]">
             <label className="block text-sm font-medium mb-1">Max concurrent</label>
             <input type="number" value={maxConcurrent} min={1} max={10} onChange={(e) => setMaxConcurrent(Number(e.target.value))} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm" />
+          </div>
+          <div className="w-[160px]">
+            <label className="block text-sm font-medium mb-1">Max duration (сек)</label>
+            <input type="number" value={maxDuration} min={60} max={10800} onChange={(e) => setMaxDuration(Number(e.target.value))} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm" />
+            <p className="text-xs text-slate-400 mt-1">60–10800, авто session.end</p>
           </div>
           <div className="min-w-[180px] flex-1">
             <label className="block text-sm font-medium mb-1">Fallback when busy</label>

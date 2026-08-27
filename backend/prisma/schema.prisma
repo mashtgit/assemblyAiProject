@@ -88,6 +88,7 @@ model Agent {
   maxConcurrentCalls Int               @default(1)
   fallbackStrategy   String            @default("forward") // forward | agent_pool | queue | voicemail
   callRecord         Boolean           @default(false)
+  maxDurationSeconds Int               @default(180) // 60-10800, auto session.end via bridge timer
   status             String            @default("draft") // draft | active | archived
   assemblyAgentId    String?           @unique
   publishedConfig    Json? // snapshot of last POST/PUT /v1/agents payload (without api_key)

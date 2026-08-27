@@ -17,6 +17,20 @@ async function aaiFetch(
   return fetch(url, { ...init, headers });
 }
 
+export const END_CALL_TOOL = {
+  type: "function" as const,
+  name: "end_call",
+  description: "End the call when conversation should end. Use when user says goodbye, agreement reached, or systemPrompt says to end (e.g., 'если клиент согласился на встречу - попрощайся и заверши звонок'). Call this to hang up.",
+  parameters: {
+    type: "object" as const,
+    properties: {
+      reason: { type: "string", description: "Reason for ending call" },
+    },
+  },
+  execution_mode: "interactive" as const,
+  timeout_seconds: 30,
+};
+
 export async function createAssemblyAgent(
   config: Config,
   params: {
@@ -25,6 +39,7 @@ export async function createAssemblyAgent(
     greeting: string;
     voice: string;
     llm: LlmEntry[];
+    tools?: unknown[];
   }
 ): Promise<{ id: string; raw: unknown }> {
   if (!config.assemblyAiApiKey) throw new Error("ASSEMBLYAI_API_KEY missing");
@@ -34,6 +49,7 @@ export async function createAssemblyAgent(
     voice: params.voice,
     greeting: params.greeting || undefined,
     llm: params.llm,
+    tools: params.tools ?? [END_CALL_TOOL],
   };
   // telephony defaults: input/output pcmu is handled at WS session.update, not stored agent unless needed
   const res = await aaiFetch(config.aaiEndpointHost, "/v1/agents", config.assemblyAiApiKey, {
@@ -57,6 +73,7 @@ export async function updateAssemblyAgent(
     greeting: string;
     voice: string;
     llm: LlmEntry[];
+    tools?: unknown[];
   }>
 ): Promise<unknown> {
   if (!config.assemblyAiApiKey) throw new Error("ASSEMBLYAI_API_KEY missing");
@@ -66,6 +83,7 @@ export async function updateAssemblyAgent(
   if (params.greeting !== undefined) body.greeting = params.greeting;
   if (params.voice !== undefined) body.voice = params.voice;
   if (params.llm !== undefined) body.llm = params.llm;
+  if (params.tools !== undefined) body.tools = params.tools;
 
   const res = await aaiFetch(config.aaiEndpointHost, `/v1/agents/${agentId}`, config.assemblyAiApiKey, {
     method: "PUT",

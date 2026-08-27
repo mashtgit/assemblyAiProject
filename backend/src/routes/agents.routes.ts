@@ -3,7 +3,7 @@ import type { Config } from "../config.js";
 import { prisma } from "../db/client.js";
 import { authGuard } from "../auth/middleware.js";
 import { decrypt } from "../utils/crypto.js";
-import { createAssemblyAgent, updateAssemblyAgent } from "../assemblyai/client.js";
+import { createAssemblyAgent, END_CALL_TOOL, updateAssemblyAgent } from "../assemblyai/client.js";
 
 const VOICES = new Set([
   "alba","eve","george","jane","jean","mary","michael","anna","charles","paul","vera","giovanni","lola","juergen","rafael","estelle",
@@ -60,6 +60,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     const maxConcurrentCalls = Number(b.maxConcurrentCalls ?? 1);
     const fallbackStrategy = String(b.fallbackStrategy ?? "forward").trim();
     const callRecord = Boolean(b.callRecord);
+    const maxDurationSeconds = Number(b.maxDurationSeconds ?? 180);
 
     if (!name) return reply.code(400).send({ error: "name required" });
     if (!systemPrompt) return reply.code(400).send({ error: "systemPrompt required" });
@@ -74,6 +75,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     }
     if (!FALLBACKS.has(fallbackStrategy)) return reply.code(400).send({ error: "fallbackStrategy invalid" });
     if (!Number.isInteger(maxConcurrentCalls) || maxConcurrentCalls < 1 || maxConcurrentCalls > 10) return reply.code(400).send({ error: "maxConcurrentCalls 1-10" });
+    if (!Number.isInteger(maxDurationSeconds) || maxDurationSeconds < 60 || maxDurationSeconds > 10800) return reply.code(400).send({ error: "maxDurationSeconds 60-10800" });
 
     if (defaultNumberId) {
       const pn = await prisma.phoneNumber.findFirst({ where: { id: defaultNumberId, userId: req.userId! } });
@@ -99,6 +101,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
         maxConcurrentCalls,
         fallbackStrategy,
         callRecord,
+        maxDurationSeconds,
         status: "draft",
       },
     });
@@ -193,6 +196,11 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       updates.fallbackStrategy = v;
     }
     if (b.callRecord !== undefined) updates.callRecord = Boolean(b.callRecord);
+    if (b.maxDurationSeconds !== undefined) {
+      const v = Number(b.maxDurationSeconds);
+      if (!Number.isInteger(v) || v < 60 || v > 10800) return reply.code(400).send({ error: "maxDurationSeconds 60-10800" });
+      updates.maxDurationSeconds = v;
+    }
     if (b.status !== undefined) {
       const v = String(b.status).trim();
       if (!["draft","active","archived"].includes(v)) return reply.code(400).send({ error: "status invalid" });
@@ -214,6 +222,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
               greeting: fresh.greeting,
               voice: fresh.voice,
               llm,
+              tools: [END_CALL_TOOL],
             });
             // store snapshot without api_key
             const snapshot = {
@@ -229,6 +238,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
               maxConcurrentCalls: fresh.maxConcurrentCalls,
               fallbackStrategy: fresh.fallbackStrategy,
               callRecord: fresh.callRecord,
+              maxDurationSeconds: fresh.maxDurationSeconds,
               assemblyAgentId: existing.assemblyAgentId,
               updatedAt: new Date().toISOString(),
             };
@@ -276,6 +286,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       maxConcurrentCalls: agent.maxConcurrentCalls,
       fallbackStrategy: agent.fallbackStrategy,
       callRecord: agent.callRecord,
+      maxDurationSeconds: agent.maxDurationSeconds,
       publishedAt: new Date().toISOString(),
     };
 
@@ -287,6 +298,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
           greeting: agent.greeting,
           voice: agent.voice,
           llm,
+          tools: [END_CALL_TOOL],
         });
         const updated = await prisma.agent.update({ where: { id }, data: { assemblyAgentId: aaiId, status: "active", publishedConfig: { ...snapshot, assemblyAgentId: aaiId } as never, publishedAt: new Date() } });
         return { agent: updated, assemblyAgentId: aaiId };
@@ -297,6 +309,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
           greeting: agent.greeting,
           voice: agent.voice,
           llm,
+          tools: [END_CALL_TOOL],
         });
         const updated = await prisma.agent.update({ where: { id }, data: { status: "active", publishedConfig: { ...snapshot, assemblyAgentId: agent.assemblyAgentId } as never, publishedAt: new Date() } });
         return { agent: updated, assemblyAgentId: agent.assemblyAgentId };

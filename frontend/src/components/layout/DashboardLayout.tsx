@@ -1,9 +1,12 @@
 import {
   BarChart3,
+  Cpu,
   Headset,
   Home,
   LogOut,
   Phone,
+  PhoneIncoming,
+  PhoneOutgoing,
   Settings,
 } from "lucide-react";
 import { Link, NavLink, Outlet } from "react-router-dom";
@@ -11,8 +14,10 @@ import { useAuth } from "../../lib/auth";
 
 const NAV = [
   { to: "/dashboard", label: "Обзор", icon: BarChart3 },
-  { to: "/dashboard/campaigns", label: "Кампании", icon: Headset },
   { to: "/dashboard/numbers", label: "Номера", icon: Phone },
+  { to: "/dashboard/models", label: "Models", icon: Cpu },
+  { to: "/dashboard/inbound", label: "Inbound", icon: PhoneIncoming },
+  { to: "/dashboard/outbound", label: "Outbound", icon: PhoneOutgoing },
   { to: "/dashboard/analytics", label: "Статистика", icon: BarChart3 },
   { to: "/dashboard/settings", label: "Настройки", icon: Settings },
 ];

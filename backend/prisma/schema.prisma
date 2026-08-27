@@ -9,11 +9,123 @@ datasource db {
 
 // Модель User — чистый Google OAuth, пароля нет.
 model User {
-  id        String   @id @default(cuid())
-  email     String   @unique
-  googleId  String   @unique // sub из Google OAuth
-  name      String?
-  avatarUrl String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id                String             @id @default(cuid())
+  email             String             @unique
+  googleId          String             @unique // sub из Google OAuth
+  name              String?
+  avatarUrl         String?
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+  twilioAccount     TwilioAccount?
+  phoneNumbers      PhoneNumber[]
+  externalLlmModels ExternalLlmModel[]
+  agents            Agent[]
+  calls             Call[]
+}
+
+model TwilioAccount {
+  id             String        @id @default(cuid())
+  userId         String        @unique
+  accountSid     String
+  authTokenEnc   String // ponytail: plain text in stage 1, AES-GCM with SESSION_SECRET in stage 2
+  authTokenLast4 String?
+  label          String?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  user           User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  phoneNumbers   PhoneNumber[]
+}
+
+model PhoneNumber {
+  id               String         @id @default(cuid())
+  userId           String
+  twilioAccountId  String?
+  phoneNumber      String // E.164 +1555...
+  twilioSid        String?        @unique // PNxxx
+  friendlyName     String?
+  status           String         @default("active") // active | pending | released
+  createdAt        DateTime       @default(now())
+  updatedAt        DateTime       @updatedAt
+  user             User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  twilioAccount    TwilioAccount? @relation(fields: [twilioAccountId], references: [id], onDelete: SetNull)
+  defaultForAgents Agent[]        @relation("AgentDefaultNumber")
+  reserveForAgents Agent[]        @relation("AgentReserveNumber")
+
+  @@unique([userId, phoneNumber])
+  @@index([userId])
+}
+
+model ExternalLlmModel {
+  id          String   @id @default(cuid())
+  userId      String
+  name        String // "My GPT-4o"
+  modelId     String // "gpt-5-mini"
+  baseUrl     String // "https://api.openai.com/v1"
+  apiKeyEnc   String // ponytail: plain in stage 1, encrypted in stage 2
+  apiKeyLast4 String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  agents      Agent[]
+
+  @@unique([userId, name])
+  @@index([userId])
+}
+
+model Agent {
+  id                 String            @id @default(cuid())
+  userId             String
+  name               String
+  direction          String            @default("inbound") // inbound | outbound
+  voice              String            @default("alba")
+  systemPrompt       String            @db.Text
+  greeting           String            @db.Text
+  llmMode            String            @default("managed") // managed | gateway | custom
+  llmGatewayModelId  String?
+  externalLlmModelId String?
+  defaultNumberId    String?
+  reserveNumberId    String?
+  maxConcurrentCalls Int               @default(1)
+  fallbackStrategy   String            @default("forward") // forward | agent_pool | queue | voicemail
+  callRecord         Boolean           @default(false)
+  status             String            @default("draft") // draft | active | archived
+  assemblyAgentId    String?           @unique
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+  user               User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  externalLlmModel   ExternalLlmModel? @relation(fields: [externalLlmModelId], references: [id], onDelete: SetNull)
+  defaultNumber      PhoneNumber?      @relation("AgentDefaultNumber", fields: [defaultNumberId], references: [id], onDelete: SetNull)
+  reserveNumber      PhoneNumber?      @relation("AgentReserveNumber", fields: [reserveNumberId], references: [id], onDelete: SetNull)
+  calls              Call[]
+
+  @@index([userId])
+  @@index([status])
+}
+
+model Call {
+  id                String   @id @default(cuid())
+  userId            String
+  agentId           String?
+  phoneNumberId     String?
+  twilioCallSid     String?  @unique // CAxxx
+  assemblySessionId String?
+  direction         String // inbound | outbound
+  status            String // queued | ringing | in-progress | completed | failed | no-answer | busy-forwarded
+  from              String
+  to                String
+  durationSeconds   Int?
+  transcriptText    String?  @db.Text
+  timelineJson      Json?
+  audioUrlTransient String?  @db.Text
+  recordingR2Key    String?
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  agent             Agent?   @relation(fields: [agentId], references: [id], onDelete: SetNull)
+
+  @@index([userId])
+  @@index([agentId])
+  @@index([phoneNumberId])
+  @@index([status])
+  @@index([createdAt])
 }

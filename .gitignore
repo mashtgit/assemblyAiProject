@@ -23,5 +23,8 @@ Thumbs.db
 .kilo/
 .agents/
 
+# voice-agent reference (example only, not part of app)
+backend/voice-agent-example/
+
 # other
 skills-faq/

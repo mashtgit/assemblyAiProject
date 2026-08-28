@@ -46,30 +46,9 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     const fromLookup = fromNorm;
     const toLookup = toNorm;
     app.log.info({ body, callSid, from: fromLookup, to: toLookup, headers: req.headers }, "twilio voice incoming");
-    twilioHits.push({ ts: new Date().toISOString(), body, to: toLookup, from: fromLookup, callSid });
+    const hit: Record<string, unknown> = { ts: new Date().toISOString(), body, to: toLookup, from: fromLookup, callSid, toRaw, fromRaw };
+    twilioHits.push(hit as never);
     if (twilioHits.length > 50) twilioHits.shift();
-    // debug: always create a hit record if we can resolve user
-    try {
-      const dbgPn = toLookup ? await prisma.phoneNumber.findFirst({ where: { phoneNumber: toLookup } }) : null;
-      const dbgPnFrom = !dbgPn && fromLookup ? await prisma.phoneNumber.findFirst({ where: { phoneNumber: fromLookup } }) : null;
-      const dbgUserId = dbgPn?.userId ?? dbgPnFrom?.userId;
-      if (dbgUserId && callSid) {
-        const exists = await prisma.call.findFirst({ where: { twilioCallSid: callSid } });
-        if (!exists) {
-          await prisma.call.create({
-            data: {
-              userId: dbgUserId,
-              twilioCallSid: callSid,
-              direction: "inbound",
-              status: "webhook-hit",
-              from: fromLookup || "unknown",
-              to: toLookup || "unknown",
-              agentId: null,
-            },
-          });
-        }
-      }
-    } catch (e) { app.log.warn(e, "webhook-hit create failed"); }
 
     // Find phoneNumber by To (inbound) or From (outbound test)
     let pn = to ? await prisma.phoneNumber.findFirst({ where: { phoneNumber: to } }) : null;
@@ -92,6 +71,9 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       }
     }
 
+    (hit as Record<string,unknown>).pn = pn?.phoneNumber ?? null;
+    (hit as Record<string,unknown>).agentId = agent?.id ?? null;
+    (hit as Record<string,unknown>).assemblyId = agent?.assemblyAgentId ?? null;
     app.log.info({ to, from, pn: pn?.phoneNumber ?? null, agentId: agent?.id ?? null, assemblyId: agent?.assemblyAgentId ?? null }, "twilio voice lookup");
     // If no agent or no assemblyAgentId -> say not configured
     if (!agent?.assemblyAgentId) {

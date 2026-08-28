@@ -26,27 +26,25 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     return { hits: twilioHits.slice(-20).reverse() };
   });
   app.get("/debug/calls", async (req) => {
-    // simple auth via query ?userId=... for debugging, but allow without auth for now
     const all = await prisma.call.findMany({ orderBy: { createdAt: 'desc' }, take: 10 });
     return { calls: all };
   });
   // Twilio webhook — incoming call. Twilio POSTs x-www-form-urlencoded with CallSid, From, To, etc.
-  // Return TwiML: <Connect><Stream> or <Dial> on busy.
-  app.post("/twilio/voice", async (req, reply) => {
-    const body = req.body as Record<string, string> | undefined;
-    const callSid = String(body?.CallSid ?? body?.call_sid ?? "");
-    const fromRaw = String(body?.From ?? "");
-    const toRaw = String(body?.To ?? "");
-    // normalize E.164 (keep + and digits only)
+  // Also handle GET for debugging and for Twilio's fallback (some configs use GET)
+  async function handleTwilioVoice(req: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply) {
+    const body = (req.body as Record<string, string> | undefined) ?? {};
+    const query = req.query as Record<string, string> | undefined;
+    const callSid = String(body?.CallSid ?? body?.call_sid ?? (query as Record<string, string>)?.CallSid ?? (query as Record<string, string>)?.call_sid ?? "");
+    const fromRaw = String(body?.From ?? (body as Record<string, string>)?.from ?? query?.From ?? (query as Record<string, string>)?.from ?? "");
+    const toRaw = String(body?.To ?? (body as Record<string, string>)?.to ?? query?.To ?? (query as Record<string, string>)?.to ?? "");
     const from = fromRaw.replace(/[^+0-9]/g, "");
     const to = toRaw.replace(/[^+0-9]/g, "");
-    const fromNorm = from.startsWith("+") ? from : `+${from}`;
-    const toNorm = to.startsWith("+") ? to : `+${to}`;
-    // use normalized for lookup
+    const fromNorm = from.startsWith("+") ? from : from ? `+${from}` : "";
+    const toNorm = to.startsWith("+") ? to : to ? `+${to}` : "";
     const fromLookup = fromNorm;
     const toLookup = toNorm;
-    app.log.info({ body, callSid, from: fromLookup, to: toLookup, headers: req.headers }, "twilio voice incoming");
-    const hit: Record<string, unknown> = { ts: new Date().toISOString(), body, to: toLookup, from: fromLookup, callSid, toRaw, fromRaw };
+    app.log.info({ body, query, callSid, from: fromLookup, to: toLookup, headers: req.headers }, "twilio voice incoming");
+    const hit: Record<string, unknown> = { ts: new Date().toISOString(), body, query, to: toLookup, from: fromLookup, callSid, toRaw, fromRaw };
     twilioHits.push(hit as never);
     if (twilioHits.length > 50) twilioHits.shift();
 
@@ -147,7 +145,10 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     reply.type("text/xml");
     // Media Streams bidirectional: <Connect><Stream>
     return twimlResponse(`<Connect><Stream url="${streamUrl}" /></Connect>`);
-  });
+  }
+
+  app.get("/twilio/voice", handleTwilioVoice);
+  app.post("/twilio/voice", handleTwilioVoice);
 
   // WebSocket endpoint for Twilio Media Streams (bidirectional)
   // Fastify websocket plugin must be registered before this (in server.ts)

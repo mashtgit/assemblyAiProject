@@ -50,6 +50,8 @@ export async function createAssemblyAgent(
     greeting: params.greeting || undefined,
     llm: params.llm,
     tools: params.tools ?? [END_CALL_TOOL],
+    input: { type: "audio", format: { encoding: "audio/pcmu", sample_rate: 8000 } },
+    output: { type: "audio", format: { encoding: "audio/pcmu", sample_rate: 8000 } },
   };
   // telephony defaults: input/output pcmu is handled at WS session.update, not stored agent unless needed
   const res = await aaiFetch(config.aaiEndpointHost, "/v1/agents", config.assemblyAiApiKey, {

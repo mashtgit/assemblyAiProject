@@ -197,16 +197,11 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       }
 
       aaiWs.on("open", () => {
-        // ponytail: session.update must be wrapped in {type:"session.update", session:{...}}
-        // Use agent's stored config: system_prompt, greeting, voice, llm already stored server-side via agent_id
-        // But also need to set telephony formats to pcmu
+        // ponytail: stored agent already has pcmu formats (see createAssemblyAgent)
         const sessionUpdate = {
           type: "session.update",
           session: {
             agent_id: agent.assemblyAgentId!,
-            // Override input/output to pcmu for telephony — mutable at start
-            input: { format: { encoding: "audio/pcmu" } },
-            output: { format: { encoding: "audio/pcmu" } },
           },
         };
         aaiWs.send(JSON.stringify(sessionUpdate));

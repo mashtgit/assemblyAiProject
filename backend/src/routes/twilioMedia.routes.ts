@@ -156,6 +156,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     const url = new URL(req.url, `http://${req.headers.host}`);
     const callId = url.searchParams.get("callId") ?? "";
     const agentId = url.searchParams.get("agentId") ?? "";
+    app.log.info({ callId, agentId, url: req.url, headers: req.headers }, "media-stream WS incoming");
     if (!callId || !agentId) {
       socket.close(1008, "missing callId/agentId");
       return;

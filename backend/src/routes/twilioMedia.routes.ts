@@ -25,9 +25,39 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
   app.post("/twilio/voice", async (req, reply) => {
     const body = req.body as Record<string, string> | undefined;
     const callSid = String(body?.CallSid ?? body?.call_sid ?? "");
-    const from = String(body?.From ?? "");
-    const to = String(body?.To ?? "");
-    app.log.info({ body, callSid, from, to, headers: req.headers }, "twilio voice incoming");
+    const fromRaw = String(body?.From ?? "");
+    const toRaw = String(body?.To ?? "");
+    // normalize E.164 (keep + and digits only)
+    const from = fromRaw.replace(/[^+0-9]/g, "");
+    const to = toRaw.replace(/[^+0-9]/g, "");
+    const fromNorm = from.startsWith("+") ? from : `+${from}`;
+    const toNorm = to.startsWith("+") ? to : `+${to}`;
+    // use normalized for lookup
+    const fromLookup = fromNorm;
+    const toLookup = toNorm;
+    app.log.info({ body, callSid, from: fromLookup, to: toLookup, headers: req.headers }, "twilio voice incoming");
+    // debug: always create a hit record if we can resolve user
+    try {
+      const dbgPn = toLookup ? await prisma.phoneNumber.findFirst({ where: { phoneNumber: toLookup } }) : null;
+      const dbgPnFrom = !dbgPn && fromLookup ? await prisma.phoneNumber.findFirst({ where: { phoneNumber: fromLookup } }) : null;
+      const dbgUserId = dbgPn?.userId ?? dbgPnFrom?.userId;
+      if (dbgUserId && callSid) {
+        const exists = await prisma.call.findFirst({ where: { twilioCallSid: callSid } });
+        if (!exists) {
+          await prisma.call.create({
+            data: {
+              userId: dbgUserId,
+              twilioCallSid: callSid,
+              direction: "inbound",
+              status: "webhook-hit",
+              from: fromLookup || "unknown",
+              to: toLookup || "unknown",
+              agentId: null,
+            },
+          });
+        }
+      }
+    } catch (e) { app.log.warn(e, "webhook-hit create failed"); }
 
     // Find phoneNumber by To (inbound) or From (outbound test)
     let pn = to ? await prisma.phoneNumber.findFirst({ where: { phoneNumber: to } }) : null;

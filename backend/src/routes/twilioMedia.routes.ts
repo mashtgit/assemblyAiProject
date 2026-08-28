@@ -11,6 +11,8 @@ function twimlResponse(xml: string): string {
   return `<?xml version="1.0" encoding="UTF-8"?><Response>${xml}</Response>`;
 }
 
+const twilioHits: Array<{ ts: string; body: unknown; to: string; from: string; callSid: string }> = [];
+
 function wssUrlFromHttp(httpUrl: string, path: string): string {
   const u = new URL(httpUrl);
   u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
@@ -20,6 +22,14 @@ function wssUrlFromHttp(httpUrl: string, path: string): string {
 }
 
 export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (app, { config }) => {
+  app.get("/debug/twilio-hits", async () => {
+    return { hits: twilioHits.slice(-20).reverse() };
+  });
+  app.get("/debug/calls", async (req) => {
+    // simple auth via query ?userId=... for debugging, but allow without auth for now
+    const all = await prisma.call.findMany({ orderBy: { createdAt: 'desc' }, take: 10 });
+    return { calls: all };
+  });
   // Twilio webhook — incoming call. Twilio POSTs x-www-form-urlencoded with CallSid, From, To, etc.
   // Return TwiML: <Connect><Stream> or <Dial> on busy.
   app.post("/twilio/voice", async (req, reply) => {
@@ -36,6 +46,8 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     const fromLookup = fromNorm;
     const toLookup = toNorm;
     app.log.info({ body, callSid, from: fromLookup, to: toLookup, headers: req.headers }, "twilio voice incoming");
+    twilioHits.push({ ts: new Date().toISOString(), body, to: toLookup, from: fromLookup, callSid });
+    if (twilioHits.length > 50) twilioHits.shift();
     // debug: always create a hit record if we can resolve user
     try {
       const dbgPn = toLookup ? await prisma.phoneNumber.findFirst({ where: { phoneNumber: toLookup } }) : null;

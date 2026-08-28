@@ -27,6 +27,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     const callSid = String(body?.CallSid ?? body?.call_sid ?? "");
     const from = String(body?.From ?? "");
     const to = String(body?.To ?? "");
+    app.log.info({ body, callSid, from, to, headers: req.headers }, "twilio voice incoming");
 
     // Find phoneNumber by To (inbound) or From (outbound test)
     let pn = to ? await prisma.phoneNumber.findFirst({ where: { phoneNumber: to } }) : null;
@@ -49,8 +50,27 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       }
     }
 
+    app.log.info({ to, from, pn: pn?.phoneNumber ?? null, agentId: agent?.id ?? null, assemblyId: agent?.assemblyAgentId ?? null }, "twilio voice lookup");
     // If no agent or no assemblyAgentId -> say not configured
     if (!agent?.assemblyAgentId) {
+      app.log.warn({ to, from, pnId: pn?.id ?? null, agentFound: !!agent }, "twilio voice no agent");
+      const debugUserId = pn?.userId ?? agent?.userId;
+      if (debugUserId) {
+        try {
+          await prisma.call.create({
+            data: {
+              userId: debugUserId,
+              agentId: agent?.id ?? null,
+              phoneNumberId: pn?.id ?? null,
+              twilioCallSid: callSid || `debug-${Date.now()}`,
+              direction: "inbound",
+              status: "no-agent",
+              from: from || "unknown",
+              to: to || pn?.phoneNumber || "",
+            },
+          });
+        } catch {}
+      }
       reply.type("text/xml");
       return twimlResponse(`<Say>Agent not configured. Please contact support.</Say><Hangup/>`);
     }

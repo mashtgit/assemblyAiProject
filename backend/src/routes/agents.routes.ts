@@ -3,7 +3,7 @@ import type { Config } from "../config.js";
 import { prisma } from "../db/client.js";
 import { authGuard } from "../auth/middleware.js";
 import { decrypt } from "../utils/crypto.js";
-import { createAssemblyAgent, END_CALL_TOOL, updateAssemblyAgent } from "../assemblyai/client.js";
+import { createAssemblyAgent, END_CALL_TOOL, updateAssemblyAgent, deleteAssemblyAgent } from "../assemblyai/client.js";
 
 const VOICES = new Set([
   "alba","eve","george","jane","jean","mary","michael","anna","charles","paul","vera","giovanni","lola","juergen","rafael","estelle",
@@ -258,8 +258,18 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     const { id } = req.params as { id: string };
     const existing = await prisma.agent.findFirst({ where: { id, userId: req.userId! } });
     if (!existing) return reply.code(404).send({ error: "not found" });
-    // Note: we don't delete AssemblyAI agent here — keep for audit. To delete, add ?deleteRemote=true
+    const deleteRemote = (req.query as { deleteRemote?: string }).deleteRemote === "true";
+    let remoteWarning: string | undefined;
+    if (deleteRemote && existing.assemblyAgentId) {
+      try {
+        await deleteAssemblyAgent(config, existing.assemblyAgentId);
+      } catch (e) {
+        req.log.warn(`failed to delete AssemblyAI agent ${existing.assemblyAgentId}: ${(e as Error).message}`);
+        remoteWarning = (e as Error).message;
+      }
+    }
     await prisma.agent.delete({ where: { id } });
+    if (remoteWarning) return reply.code(207).send({ ok: true, warning: "local deleted; remote delete failed", remoteError: remoteWarning });
     return { ok: true };
   });
 

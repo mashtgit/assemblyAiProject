@@ -98,6 +98,18 @@ export async function updateAssemblyAgent(
   return res.json();
 }
 
+export async function deleteAssemblyAgent(config: Config, agentId: string): Promise<void> {
+  if (!config.assemblyAiApiKey) throw new Error("ASSEMBLYAI_API_KEY missing");
+  const res = await aaiFetch(config.aaiEndpointHost, `/v1/agents/${agentId}`, config.assemblyAiApiKey, {
+    method: "DELETE",
+  });
+  if (res.status === 404) return; // already gone — treat as success
+  if (!res.ok) {
+    const txt = await res.text();
+    throw new Error(`AssemblyAI delete agent failed ${res.status}: ${txt}`);
+  }
+}
+
 export async function getAssemblyAgent(config: Config, agentId: string): Promise<unknown> {
   if (!config.assemblyAiApiKey) throw new Error("ASSEMBLYAI_API_KEY missing");
   const res = await aaiFetch(config.aaiEndpointHost, `/v1/agents/${agentId}`, config.assemblyAiApiKey, {

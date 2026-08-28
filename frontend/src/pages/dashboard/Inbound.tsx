@@ -13,6 +13,8 @@ export default function Inbound() {
   const [err, setErr] = useState("");
   const [loading, setLoading] = useState(true);
   const [viewJson, setViewJson] = useState<{ name: string; json: unknown } | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [confirmDel, setConfirmDel] = useState<Agent | null>(null);
 
   // form state
   const [name, setName] = useState("");
@@ -29,15 +31,19 @@ export default function Inbound() {
 
   async function load() {
     try {
-      const [a, p, m] = await Promise.all([api.getAgents(), api.getPhoneNumbers(), api.getLlmModels()]);
+      const a = await api.getAgents();
       setAgents(a.agents);
-      setPhones(p.phoneNumbers);
-      setModels(m.models.map((x) => ({ id: x.id, name: x.name, modelId: x.modelId })));
     } catch (e) {
       setErr(String((e as Error).message));
-    } finally {
       setLoading(false);
+      return;
     }
+    setLoading(false);
+    // phones/models are secondary — a failure here must NOT block the list refresh (delete fix)
+    Promise.allSettled([api.getPhoneNumbers(), api.getLlmModels()]).then(([p, m]) => {
+      if (p.status === "fulfilled") setPhones(p.value.phoneNumbers);
+      if (m.status === "fulfilled") setModels(m.value.models.map((x) => ({ id: x.id, name: x.name, modelId: x.modelId })));
+    });
   }
 
   useEffect(() => { load(); }, []);
@@ -51,12 +57,43 @@ export default function Inbound() {
     return { llmMode: "managed" as const };
   }
 
-  async function create() {
+  function llmValueFromAgent(a: Agent): string {
+    if (a.llmMode === "gateway") return a.llmGatewayModelId ?? "managed";
+    if (a.llmMode === "custom") return a.externalLlmModelId ?? "managed";
+    return "managed";
+  }
+
+  function editAgent(a: Agent) {
+    setErr("");
+    setName(a.name);
+    setGreeting(a.greeting);
+    setPrompt(a.systemPrompt);
+    setVoice(a.voice);
+    setLlmValue(llmValueFromAgent(a));
+    setDefaultNumberId(a.defaultNumberId ?? "");
+    setReserveNumberId(a.reserveNumberId ?? "");
+    setMaxConcurrent(a.maxConcurrentCalls);
+    setMaxDuration(a.maxDurationSeconds);
+    setFallback(a.fallbackStrategy);
+    setCallRecord(a.callRecord);
+    setEditingId(a.id);
+    setShowForm(true);
+  }
+
+  function resetForm() {
+    setName(""); setGreeting(""); setPrompt("");
+    setDefaultNumberId(""); setReserveNumberId("");
+    setVoice("alba"); setLlmValue("managed");
+    setMaxConcurrent(1); setMaxDuration(180); setFallback("forward"); setCallRecord(false);
+    setEditingId(null);
+  }
+
+  async function save() {
     setErr("");
     const llm = resolveLlm();
     if (maxDuration < 60 || maxDuration > 10800) { setErr("maxDuration 60-10800 сек"); return; }
     try {
-      await api.createAgent({
+      const payload = {
         name: name.trim(),
         greeting: greeting.trim(),
         systemPrompt: prompt.trim(),
@@ -68,8 +105,13 @@ export default function Inbound() {
         maxDurationSeconds: maxDuration,
         fallbackStrategy: fallback,
         callRecord,
-      });
-      setName(""); setGreeting(""); setPrompt(""); setDefaultNumberId(""); setReserveNumberId("");
+      };
+      if (editingId) {
+        await api.updateAgent(editingId, payload);
+      } else {
+        await api.createAgent(payload);
+      }
+      resetForm();
       setShowForm(false);
       await load();
     } catch (e) { setErr(String((e as Error).message)); }
@@ -83,9 +125,13 @@ export default function Inbound() {
     } catch (e) { setErr(String((e as Error).message)); }
   }
 
-  async function del(id: string) {
+  async function del(a: Agent) {
     setErr("");
-    try { await api.deleteAgent(id); await load(); } catch (e) { setErr(String((e as Error).message)); }
+    try {
+      await api.deleteAgent(a.id, true);
+      if (editingId === a.id) { resetForm(); setShowForm(false); }
+      await load();
+    } catch (e) { setErr(String((e as Error).message)); }
   }
 
   async function openConfig(a: Agent) {
@@ -137,7 +183,9 @@ export default function Inbound() {
     <div>
       <div className="flex items-center justify-between mb-6">
         <h1 className="text-2xl font-bold">Inbound</h1>
-        <Button size="sm" onClick={() => setShowForm((v) => !v)}>{showForm ? "Закрыть" : "create agent"}</Button>
+        <Button size="sm" onClick={() => { if (showForm) { resetForm(); setShowForm(false); } else setShowForm(true); }}>
+          {showForm ? "Закрыть" : "create agent"}
+        </Button>
       </div>
       {err && <div className="mb-4 p-3 rounded-lg bg-red-50 text-red-700 text-sm">{err}</div>}
 
@@ -174,7 +222,8 @@ export default function Inbound() {
                         JSON
                       </Button>
                       {a.status !== "active" && <Button size="sm" variant="secondary" onClick={() => publish(a.id)}>Publish</Button>}
-                      <Button size="sm" variant="ghost" onClick={() => del(a.id)}>Удалить</Button>
+                      <Button size="sm" variant="ghost" onClick={() => editAgent(a)}>Edit</Button>
+                      <Button size="sm" variant="ghost" onClick={() => setConfirmDel(a)}>Удалить</Button>
                     </td>
                   </tr>
                 ))}
@@ -253,9 +302,16 @@ export default function Inbound() {
             <span className="text-sm">Запись звонка (OGG/Opus)</span>
           </div>
           <div className="w-full flex gap-2 pt-2">
-            <Button size="sm" onClick={create} disabled={!name.trim() || !greeting.trim() || !prompt.trim()}>Save (draft)</Button>
+            <Button size="sm" onClick={save} disabled={!name.trim() || !greeting.trim() || !prompt.trim()}>
+              {editingId ? "Save changes" : "Save (draft)"}
+            </Button>
+            {editingId && <Button size="sm" variant="ghost" onClick={() => { resetForm(); setShowForm(false); }}>Cancel</Button>}
           </div>
-          <p className="text-xs text-slate-400">После Save нажми Publish в таблице чтобы создать в AssemblyAI (POST /v1/agents). Нужен ASSEMBLYAI_API_KEY на сервере.</p>
+          <p className="text-xs text-slate-400">
+            {editingId
+              ? "Сохранение применит изменения (PUT). Для опубликованного агента — синхронизируется в AssemblyAI автоматически."
+              : "После Save нажми Publish в таблице чтобы создать в AssemblyAI (POST /v1/agents). Нужен ASSEMBLYAI_API_KEY на сервере."}
+          </p>
         </div>
       )}
       {viewJson && (
@@ -270,6 +326,19 @@ export default function Inbound() {
             </div>
             <pre className="p-4 overflow-auto text-xs bg-slate-50 flex-1">{JSON.stringify(viewJson.json, null, 2)}</pre>
             <p className="px-4 py-2 text-xs text-slate-400 border-t">Хранится в БД Agent.publishedConfig (без api_key) + дубликат в AssemblyAI stored agent. До Publish — пусто.</p>
+          </div>
+        </div>
+      )}
+
+      {confirmDel && (
+        <div className="fixed inset-0 bg-black/40 grid place-items-center p-4 z-50" onClick={() => setConfirmDel(null)}>
+          <div className="bg-white rounded-xl max-w-sm w-full p-5" onClick={(e) => e.stopPropagation()}>
+            <h3 className="font-semibold mb-2">Удалить агента «{confirmDel.name}»?</h3>
+            <p className="text-sm text-slate-500 mb-4">Агент будет удалён из базы и из AssemblyAI (если был опубликован). Это необратимо.</p>
+            <div className="flex justify-end gap-2">
+              <Button size="sm" variant="ghost" onClick={() => setConfirmDel(null)}>Отмена</Button>
+              <Button size="sm" variant="secondary" onClick={() => { const a = confirmDel; setConfirmDel(null); del(a); }}>Удалить</Button>
+            </div>
           </div>
         </div>
       )}

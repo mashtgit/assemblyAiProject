@@ -79,7 +79,8 @@ export const api = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify(data),
     }),
-  deleteAgent: (id: string) => request<{ ok: true }>(`/api/agents/${id}`, { method: "DELETE" }),
+  deleteAgent: (id: string, deleteRemote?: boolean) =>
+    request<{ ok: true }>(`/api/agents/${id}${deleteRemote ? "?deleteRemote=true" : ""}`, { method: "DELETE" }),
   publishAgent: (id: string) =>
     request<{ agent: Agent; assemblyAgentId: string }>(`/api/agents/${id}/publish`, { method: "POST" }),
 

@@ -149,6 +149,8 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
 
   app.get("/twilio/voice", handleTwilioVoice);
   app.post("/twilio/voice", handleTwilioVoice);
+  app.get("/twilio/voice/", handleTwilioVoice);
+  app.post("/twilio/voice/", handleTwilioVoice);
 
   // WebSocket endpoint for Twilio Media Streams (bidirectional)
   // Fastify websocket plugin must be registered before this (in server.ts)

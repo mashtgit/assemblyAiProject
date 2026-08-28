@@ -21,6 +21,12 @@ async function main() {
   await app.register(cookie);
   await app.register(formbody);
   await app.register(websocket);
+  // log every /twilio/voice hit (both GET and POST, with or without trailing slash) for debugging PSTN
+  app.addHook("onRequest", async (req) => {
+    if (req.url.startsWith("/twilio/voice")) {
+      app.log.info({ method: req.method, url: req.url, headers: req.headers, query: req.query }, "twilio voice raw hit");
+    }
+  });
   await app.register(authRoutes, { config });
   await app.register(twilioRoutes, { config });
   await app.register(llmModelsRoutes, { config });

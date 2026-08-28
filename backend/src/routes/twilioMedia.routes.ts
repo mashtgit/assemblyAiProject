@@ -154,6 +154,31 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
   app.get("/twilio/voice/", handleTwilioVoice);
   app.post("/twilio/voice/", handleTwilioVoice);
 
+  // Twilio Status Callback — fires on call status changes (initiated/ringing/answered/completed/failed/busy/no-answer).
+  // Logs Twilio's view of the call and records terminal status into the Call row (visible in /dashboard Calls).
+  async function handleTwilioStatus(req: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply) {
+    const b = (req.body as Record<string, string> | undefined) ?? {};
+    const callSid = String(b?.CallSid ?? "");
+    const status = String(b?.CallStatus ?? "");
+    const from = String(b?.From ?? "");
+    const to = String(b?.To ?? "");
+    const duration = b?.CallDuration ? Number(b.CallDuration) : undefined;
+    app.log.info({ callSid, status, from, to, duration }, "twilio status callback");
+    const terminal = ["completed", "failed", "busy", "no-answer", "canceled"];
+    if (callSid && terminal.includes(status)) {
+      try {
+        await prisma.call.updateMany({ where: { twilioCallSid: callSid }, data: { status, durationSeconds: duration } });
+      } catch (e) {
+        app.log.warn({ callSid, err: String(e) }, "twilio status update failed");
+      }
+    }
+    reply.type("text/xml");
+    return twimlResponse("");
+  }
+
+  app.get("/twilio/status", handleTwilioStatus);
+  app.post("/twilio/status", handleTwilioStatus);
+
   // WebSocket endpoint for Twilio Media Streams (bidirectional)
   // Fastify websocket plugin must be registered before this (in server.ts)
   app.get("/media-stream", { websocket: true }, (socket, req) => {

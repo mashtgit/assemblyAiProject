@@ -22,13 +22,15 @@ function wssUrlFromHttp(httpUrl: string, path: string): string {
 }
 
 export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (app, { config }) => {
-  app.get("/debug/twilio-hits", async () => {
-    return { hits: twilioHits.slice(-20).reverse() };
-  });
-  app.get("/debug/calls", async (req) => {
-    const all = await prisma.call.findMany({ orderBy: { createdAt: 'desc' }, take: 10 });
-    return { calls: all };
-  });
+  if (config.nodeEnv !== "production") {
+    app.get("/debug/twilio-hits", async () => {
+      return { hits: twilioHits.slice(-20).reverse() };
+    });
+    app.get("/debug/calls", async (req) => {
+      const all = await prisma.call.findMany({ orderBy: { createdAt: 'desc' }, take: 10 });
+      return { calls: all };
+    });
+  }
   // Twilio webhook — incoming call. Twilio POSTs x-www-form-urlencoded with CallSid, From, To, etc.
   // Also handle GET for debugging and for Twilio's fallback (some configs use GET)
   async function handleTwilioVoice(req: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply) {

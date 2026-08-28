@@ -21,17 +21,19 @@ async function main() {
   await app.register(cookie);
   await app.register(formbody);
   await app.register(websocket);
-  const allHits: Array<{ ts: string; method: string; url: string; headers: unknown; query: unknown; body?: unknown }> = [];
-  // log every /twilio hit and every POST for debugging PSTN vs curl
-  app.addHook("onRequest", async (req) => {
-    if (req.url.includes("twilio") || req.method === "POST") {
-      const entry = { ts: new Date().toISOString(), method: req.method, url: req.url, headers: req.headers, query: req.query };
-      allHits.push(entry as never);
-      if (allHits.length > 50) allHits.shift();
-      app.log.info(entry, "incoming request");
-    }
-  });
-  app.get("/debug/requests", async () => ({ hits: allHits.slice(-20).reverse() }));
+  // Debug request logging — only outside production (avoids logging every POST body in prod)
+  if (config.nodeEnv !== "production") {
+    const allHits: Array<{ ts: string; method: string; url: string; headers: unknown; query: unknown; body?: unknown }> = [];
+    app.addHook("onRequest", async (req) => {
+      if (req.url.includes("twilio") || req.method === "POST") {
+        const entry = { ts: new Date().toISOString(), method: req.method, url: req.url, headers: req.headers, query: req.query };
+        allHits.push(entry as never);
+        if (allHits.length > 50) allHits.shift();
+        app.log.info(entry, "incoming request");
+      }
+    });
+    app.get("/debug/requests", async () => ({ hits: allHits.slice(-20).reverse() }));
+  }
   await app.register(authRoutes, { config });
   await app.register(twilioRoutes, { config });
   await app.register(llmModelsRoutes, { config });

@@ -10,6 +10,7 @@ export interface Config {
     redirectUri: string;
   };
   aaiEndpointHost: string;
+  nodeEnv: string; // "production" on Railway; debug endpoints gated off there
   assemblyAiApiKey: string; // optional at runtime, required for Voice Agent publish/call
   publicBaseUrl: string; // e.g. https://backend-callmax-env.up.railway.app (for TwiML Stream url)
 }
@@ -37,6 +38,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       redirectUri: required("GOOGLE_REDIRECT_URI"),
     },
     aaiEndpointHost: env.AAI_ENDPOINT_HOST ?? "agents.assemblyai.com",
+    nodeEnv: env.NODE_ENV ?? "development",
     assemblyAiApiKey: env.ASSEMBLYAI_API_KEY ?? env.AAI_API_KEY ?? "",
     publicBaseUrl: env.PUBLIC_BASE_URL ?? env.BACKEND_URL ?? `https://backend-callmax-env.up.railway.app`,
   };

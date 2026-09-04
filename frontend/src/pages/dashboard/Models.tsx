@@ -52,7 +52,7 @@ export default function Models() {
     }
   }
 
-  if (loading) return <div className="p-6 text-slate-400">Загрузка...</div>;
+  if (loading) return <div className="p-6 text-slate-400">Loading...</div>;
 
   return (
     <div>
@@ -77,7 +77,7 @@ export default function Models() {
               {rows.length === 0 ? (
                 <tr>
                   <td colSpan={5} className="px-4 py-6 text-center text-slate-400">
-                    Моделей пока нет. Добавьте ниже.
+                    No models yet. Add one below.
                   </td>
                 </tr>
               ) : (
@@ -91,7 +91,7 @@ export default function Models() {
                     <td className="px-4 py-2 font-mono text-xs">{m.apiKeyLast4 ? `****${m.apiKeyLast4}` : "—"}</td>
                     <td className="px-4 py-2 text-right">
                       <Button size="sm" variant="ghost" onClick={() => del(m.id)}>
-                        Удалить
+                        Delete
                       </Button>
                     </td>
                   </tr>
@@ -103,7 +103,7 @@ export default function Models() {
       </div>
 
       <details className="rounded-xl border border-slate-200 bg-white p-5" open={rows.length === 0}>
-        <summary className="font-semibold cursor-pointer">Добавить OpenAI-совместимую модель</summary>
+        <summary className="font-semibold cursor-pointer">Add an OpenAI-compatible model</summary>
         <div className="grid sm:grid-cols-2 gap-4 mt-4">
           <div>
             <label className="block text-sm font-medium mb-1">Name</label>
@@ -116,7 +116,7 @@ export default function Models() {
           <div className="sm:col-span-2">
             <label className="block text-sm font-medium mb-1">Base URL</label>
             <input placeholder="https://api.openai.com/v1" value={baseUrl} onChange={(e) => setBaseUrl(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm" />
-            <p className="text-xs text-slate-400 mt-1">https + публичный домен, loopback запрещён</p>
+            <p className="text-xs text-slate-400 mt-1">https + public domain, loopback is not allowed</p>
           </div>
           <div className="sm:col-span-2">
             <label className="block text-sm font-medium mb-1">API key</label>
@@ -125,11 +125,11 @@ export default function Models() {
         </div>
         <div className="flex gap-2 mt-4">
           <Button size="sm" onClick={create} disabled={!name.trim() || !modelId.trim() || !baseUrl.trim() || !apiKey.trim()}>
-            Сохранить
+            Save
           </Button>
         </div>
-        <p className="text-xs text-slate-400 mt-2">write-only, GET отдаст ****abcd — ключ не читается обратно</p>
-        <p className="text-xs text-slate-400 mt-3">LLM Gateway: https://llm-gateway.assemblyai.com/v1 + ключ AAI (этап 2)</p>
+        <p className="text-xs text-slate-400 mt-2">Write-only, GET returns ****abcd — the key can't be read back</p>
+        <p className="text-xs text-slate-400 mt-3">LLM Gateway: https://llm-gateway.assemblyai.com/v1 + AAI key</p>
       </details>
     </div>
   );

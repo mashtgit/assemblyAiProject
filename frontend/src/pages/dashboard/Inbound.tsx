@@ -91,7 +91,7 @@ export default function Inbound() {
   async function save() {
     setErr("");
     const llm = resolveLlm();
-    if (maxDuration < 60 || maxDuration > 10800) { setErr("maxDuration 60-10800 сек"); return; }
+    if (maxDuration < 60 || maxDuration > 10800) { setErr("maxDuration 60–10800 sec"); return; }
     try {
       const payload = {
         name: name.trim(),
@@ -107,7 +107,8 @@ export default function Inbound() {
         callRecord,
       };
       if (editingId) {
-        await api.updateAgent(editingId, payload);
+        const r = await api.updateAgent(editingId, payload);
+        if (r.warning) setErr(`Saved, but AssemblyAI sync failed: ${r.warning}`);
       } else {
         await api.createAgent(payload);
       }
@@ -162,7 +163,7 @@ export default function Inbound() {
         fallbackStrategy: full.fallbackStrategy,
         callRecord: full.callRecord,
         status: full.status,
-        note: "draft — ещё не опубликован в AssemblyAI",
+        note: "draft — not published to AssemblyAI yet",
       };
       setViewJson({ name: a.name + " (draft)", json: draft });
     } catch (e) { setErr(String((e as Error).message)); }
@@ -177,14 +178,14 @@ export default function Inbound() {
     el.click(); URL.revokeObjectURL(url);
   }
 
-  if (loading) return <div className="p-6 text-slate-400">Загрузка...</div>;
+  if (loading) return <div className="p-6 text-slate-400">Loading...</div>;
 
   return (
     <div>
       <div className="flex items-center justify-between mb-6">
         <h1 className="text-2xl font-bold">Inbound</h1>
         <Button size="sm" onClick={() => { if (showForm) { resetForm(); setShowForm(false); } else setShowForm(true); }}>
-          {showForm ? "Закрыть" : "create agent"}
+          {showForm ? "Close" : "Create agent"}
         </Button>
       </div>
       {err && <div className="mb-4 p-3 rounded-lg bg-red-50 text-red-700 text-sm">{err}</div>}
@@ -201,14 +202,13 @@ export default function Inbound() {
                   <th className="text-left px-4 py-2 font-medium">LLM</th>
                   <th className="text-left px-4 py-2 font-medium">Default #</th>
                   <th className="text-left px-4 py-2 font-medium">Reserve #</th>
-                  <th className="text-left px-4 py-2 font-medium">Max с</th>
+                    <th className="text-left px-4 py-2 font-medium">Max dur.</th>
                   <th className="px-4 py-2" />
                 </tr>
               </thead>
               <tbody>
                 {agents.length === 0 ? (
-                  <tr><td colSpan={8} className="px-4 py-6 text-center text-slate-400">Агентов пока нет. Нажми create agent.</td></tr>
-                ) : agents.map((a) => (
+                  <tr><td colSpan={8} className="px-4 py-6 text-center text-slate-400">No agents yet. Click Create agent.</td></tr>                ) : agents.map((a) => (
                   <tr key={a.id} className="border-t border-slate-100">
                     <td className="px-4 py-2 font-medium">{a.name}</td>
                     <td className="px-4 py-2"><span className="inline-flex px-2 py-0.5 rounded bg-slate-100 text-xs">{a.voice}</span></td>
@@ -216,14 +216,14 @@ export default function Inbound() {
                     <td className="px-4 py-2 text-xs">{a.llmMode === "managed" ? "default" : a.llmMode === "gateway" ? a.llmGatewayModelId : models.find((m) => m.id === a.externalLlmModelId)?.name ?? "custom"}</td>
                     <td className="px-4 py-2 font-mono text-xs">{a.defaultNumber?.phoneNumber ?? "—"}</td>
                     <td className="px-4 py-2 font-mono text-xs">{a.reserveNumber?.phoneNumber ?? "—"}</td>
-                    <td className="px-4 py-2 text-center text-xs">{a.maxDurationSeconds ?? 180}с</td>
+                    <td className="px-4 py-2 text-center text-xs">{a.maxDurationSeconds ?? 180}s</td>
                     <td className="px-4 py-2 text-right space-x-1">
-                      <Button size="sm" variant="ghost" onClick={() => openConfig(a)} title={(a as unknown as { publishedConfig?: unknown }).publishedConfig ? "Показать export JSON" : "Ещё не опубликован"}>
+                      <Button size="sm" variant="ghost" onClick={() => openConfig(a)} title={(a as unknown as { publishedConfig?: unknown }).publishedConfig ? "Show export JSON" : "Not published yet"}>
                         JSON
                       </Button>
                       {a.status !== "active" && <Button size="sm" variant="secondary" onClick={() => publish(a.id)}>Publish</Button>}
                       <Button size="sm" variant="ghost" onClick={() => editAgent(a)}>Edit</Button>
-                      <Button size="sm" variant="ghost" onClick={() => setConfirmDel(a)}>Удалить</Button>
+                      <Button size="sm" variant="ghost" onClick={() => setConfirmDel(a)}>Delete</Button>
                     </td>
                   </tr>
                 ))}
@@ -238,13 +238,13 @@ export default function Inbound() {
             <input placeholder="Support Agent" value={name} onChange={(e) => setName(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm" />
           </div>
           <div className="min-w-[280px] flex-1 basis-[320px]">
-            <label className="block text-sm font-medium mb-1">Greeting (точные слова для TTS)</label>
+            <label className="block text-sm font-medium mb-1">Greeting (exact TTS wording)</label>
             <textarea placeholder="Hi, this is Riley from Acme..." rows={2} value={greeting} onChange={(e) => setGreeting(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm" />
           </div>
           <div className="min-w-[280px] flex-1 basis-[360px]">
             <label className="block text-sm font-medium mb-1">System prompt</label>
             <textarea placeholder="You are a helpful agent. Keep replies under 2 sentences. Call end_call when conversation should end per your instructions." rows={2} value={prompt} onChange={(e) => setPrompt(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm" />
-            <p className="text-xs text-slate-400 mt-1">Встроен чистый tool <code>end_call</code> — без зашитой логики. Агент вызовет его когда <b>твоя</b> инструкция скажет завершить (например, &quot;если не интересует продукт — заверши&quot; или &quot;попрощайся после планов и заверши&quot;)</p>
+            <p className="text-xs text-slate-400 mt-1">Built-in generic <code>end_call</code> tool — no hardcoded logic. The agent calls it when <b>your</b> instructions say to end (e.g. "end the call if the product is not interesting" or "say goodbye after the plan and end")</p>
           </div>
           <div className="min-w-[180px] flex-1">
             <label className="block text-sm font-medium mb-1">Voice</label>
@@ -263,7 +263,7 @@ export default function Inbound() {
                 {models.map((m) => <option key={m.id} value={m.id}>{m.name} ({m.modelId})</option>)}
               </optgroup>}
             </select>
-            {models.length === 0 && <p className="text-xs text-slate-400 mt-1">Добавь свою модель в <a href="/dashboard/models" className="underline">Models</a></p>}
+            {models.length === 0 && <p className="text-xs text-slate-400 mt-1">Add your model in <a href="/dashboard/models" className="underline">Models</a></p>}
           </div>
           <div className="min-w-[180px] flex-1">
             <label className="block text-sm font-medium mb-1">Default number</label>
@@ -284,9 +284,9 @@ export default function Inbound() {
             <input type="number" value={maxConcurrent} min={1} max={10} onChange={(e) => setMaxConcurrent(Number(e.target.value))} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm" />
           </div>
           <div className="w-[160px]">
-            <label className="block text-sm font-medium mb-1">Max duration (сек)</label>
+            <label className="block text-sm font-medium mb-1">Max duration (sec)</label>
             <input type="number" value={maxDuration} min={60} max={10800} onChange={(e) => setMaxDuration(Number(e.target.value))} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm" />
-            <p className="text-xs text-slate-400 mt-1">60–10800, авто session.end</p>
+            <p className="text-xs text-slate-400 mt-1">60–10800, auto session.end</p>
           </div>
           <div className="min-w-[180px] flex-1">
             <label className="block text-sm font-medium mb-1">Fallback when busy</label>
@@ -299,7 +299,7 @@ export default function Inbound() {
           </div>
           <div className="w-full flex items-center gap-2">
             <input type="checkbox" checked={callRecord} onChange={(e) => setCallRecord(e.target.checked)} />
-            <span className="text-sm">Запись звонка (OGG/Opus)</span>
+            <span className="text-sm">Record calls (OGG/Opus)</span>
           </div>
           <div className="w-full flex gap-2 pt-2">
             <Button size="sm" onClick={save} disabled={!name.trim() || !greeting.trim() || !prompt.trim()}>
@@ -309,8 +309,8 @@ export default function Inbound() {
           </div>
           <p className="text-xs text-slate-400">
             {editingId
-              ? "Сохранение применит изменения (PUT). Для опубликованного агента — синхронизируется в AssemblyAI автоматически."
-              : "После Save нажми Publish в таблице чтобы создать в AssemblyAI (POST /v1/agents). Нужен ASSEMBLYAI_API_KEY на сервере."}
+              ? "Saving applies the changes (PUT). For a published agent they sync to AssemblyAI automatically."
+              : "After Save, click Publish in the table to create it in AssemblyAI (POST /v1/agents). ASSEMBLYAI_API_KEY is required on the server."}
           </p>
         </div>
       )}
@@ -320,12 +320,12 @@ export default function Inbound() {
             <div className="flex items-center justify-between p-4 border-b">
               <h3 className="font-semibold">Config: {viewJson.name}</h3>
               <div className="flex gap-2">
-                <Button size="sm" variant="secondary" onClick={downloadJson}>Скачать JSON</Button>
-                <Button size="sm" variant="ghost" onClick={() => setViewJson(null)}>Закрыть</Button>
+                <Button size="sm" variant="secondary" onClick={downloadJson}>Download JSON</Button>
+                <Button size="sm" variant="ghost" onClick={() => setViewJson(null)}>Close</Button>
               </div>
             </div>
             <pre className="p-4 overflow-auto text-xs bg-slate-50 flex-1">{JSON.stringify(viewJson.json, null, 2)}</pre>
-            <p className="px-4 py-2 text-xs text-slate-400 border-t">Хранится в БД Agent.publishedConfig (без api_key) + дубликат в AssemblyAI stored agent. До Publish — пусто.</p>
+            <p className="px-4 py-2 text-xs text-slate-400 border-t">Stored in DB Agent.publishedConfig (no api_key), mirrored in the AssemblyAI stored agent. Empty before Publish.</p>
           </div>
         </div>
       )}
@@ -333,11 +333,11 @@ export default function Inbound() {
       {confirmDel && (
         <div className="fixed inset-0 bg-black/40 grid place-items-center p-4 z-50" onClick={() => setConfirmDel(null)}>
           <div className="bg-white rounded-xl max-w-sm w-full p-5" onClick={(e) => e.stopPropagation()}>
-            <h3 className="font-semibold mb-2">Удалить агента «{confirmDel.name}»?</h3>
-            <p className="text-sm text-slate-500 mb-4">Агент будет удалён из базы и из AssemblyAI (если был опубликован). Это необратимо.</p>
+            <h3 className="font-semibold mb-2">Delete agent “{confirmDel.name}”?</h3>
+            <p className="text-sm text-slate-500 mb-4">The agent will be removed from the database and from AssemblyAI (if published). This cannot be undone.</p>
             <div className="flex justify-end gap-2">
-              <Button size="sm" variant="ghost" onClick={() => setConfirmDel(null)}>Отмена</Button>
-              <Button size="sm" variant="secondary" onClick={() => { const a = confirmDel; setConfirmDel(null); del(a); }}>Удалить</Button>
+              <Button size="sm" variant="ghost" onClick={() => setConfirmDel(null)}>Cancel</Button>
+              <Button size="sm" variant="secondary" onClick={() => { const a = confirmDel; setConfirmDel(null); del(a); }}>Delete</Button>
             </div>
           </div>
         </div>

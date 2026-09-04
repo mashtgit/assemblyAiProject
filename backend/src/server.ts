@@ -17,6 +17,7 @@ async function main() {
   await app.register(cors, {
     origin: config.frontendUrl,
     credentials: true,
+    methods: ["GET", "HEAD", "PUT", "PATCH", "POST", "DELETE", "OPTIONS"],
   });
   await app.register(cookie);
   await app.register(formbody);

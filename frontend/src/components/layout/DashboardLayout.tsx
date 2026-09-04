@@ -13,13 +13,13 @@ import { Link, NavLink, Outlet } from "react-router-dom";
 import { useAuth } from "../../lib/auth";
 
 const NAV = [
-  { to: "/dashboard", label: "Обзор", icon: BarChart3 },
-  { to: "/dashboard/numbers", label: "Номера", icon: Phone },
+  { to: "/dashboard", label: "Overview", icon: BarChart3 },
+  { to: "/dashboard/numbers", label: "Numbers", icon: Phone },
   { to: "/dashboard/models", label: "Models", icon: Cpu },
   { to: "/dashboard/inbound", label: "Inbound", icon: PhoneIncoming },
   { to: "/dashboard/outbound", label: "Outbound", icon: PhoneOutgoing },
-  { to: "/dashboard/analytics", label: "Статистика", icon: BarChart3 },
-  { to: "/dashboard/settings", label: "Настройки", icon: Settings },
+  { to: "/dashboard/analytics", label: "Analytics", icon: BarChart3 },
+  { to: "/dashboard/settings", label: "Settings", icon: Settings },
 ];
 
 export default function DashboardLayout() {
@@ -38,7 +38,7 @@ export default function DashboardLayout() {
             className="flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-colors text-slate-400 hover:text-white hover:bg-white/5"
           >
             <Home className="w-4 h-4" />
-            Главная
+            Home
           </NavLink>
           {NAV.map(({ to, label, icon: Icon }) => (
             <NavLink
@@ -65,17 +65,17 @@ export default function DashboardLayout() {
             </div>
           )}
           <div className="flex-1 min-w-0">
-            <p className="text-sm truncate">{user?.name ?? "Пользователь"}</p>
+            <p className="text-sm truncate">{user?.name ?? "User"}</p>
             <p className="text-xs text-slate-400 truncate">{user?.email}</p>
           </div>
           <button
             onClick={logout}
-            title="Выйти"
-            aria-label="Выйти"
+            title="Log out"
+            aria-label="Log out"
             className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg text-slate-300 hover:text-white hover:bg-white/10 border border-white/10 hover:border-white/20 transition-colors cursor-pointer text-sm"
           >
             <LogOut className="w-4 h-4" />
-            <span>Выйти</span>
+            <span>Log out</span>
           </button>
         </div>
       </aside>

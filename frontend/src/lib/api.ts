@@ -74,7 +74,7 @@ export const api = {
       body: JSON.stringify(data),
     }),
   updateAgent: (id: string, data: Record<string, unknown>) =>
-    request<{ agent: Agent }>(`/api/agents/${id}`, {
+    request<{ agent: Agent; warning?: string }>(`/api/agents/${id}`, {
       method: "PUT",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(data),

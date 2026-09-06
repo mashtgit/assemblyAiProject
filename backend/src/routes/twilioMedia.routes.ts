@@ -128,21 +128,26 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       return twimlResponse(`<Say>All agents are busy, please try again later.</Say><Hangup/>`);
     }
 
-    // Not busy — create Call in-progress and return Stream
-    const call = await prisma.call.create({
-      data: {
-        userId: agent.userId,
-        agentId: agent.id,
-        phoneNumberId: pn?.id ?? null,
-        twilioCallSid: callSid || null,
-        direction: "inbound",
-        status: "in-progress",
-        from: from || "unknown",
-        to: to || pn?.phoneNumber || "",
-      },
-    });
+    // Not busy — idempotent create (Twilio retries same CallSid on timeout/500;
+    // unique twilioCallSid would P2002 -> 500 -> Twilio plays application-error robot)
+    let call = callSid ? await prisma.call.findFirst({ where: { twilioCallSid: callSid } }) : null;
+    if (!call) {
+      call = await prisma.call.create({
+        data: {
+          userId: agent.userId,
+          agentId: agent.id,
+          phoneNumberId: pn?.id ?? null,
+          twilioCallSid: callSid || null,
+          direction: "inbound",
+          status: "in-progress",
+          from: from || "unknown",
+          to: to || pn?.phoneNumber || "",
+        },
+      });
+    }
 
-    const streamUrl = `${wssUrlFromHttp(config.publicBaseUrl, "/media-stream")}?callId=${encodeURIComponent(call.id)}&agentId=${encodeURIComponent(agent.id)}`;
+    // ponytail: & must be &amp; inside XML attr, else Twilio 12100 parse failure
+    const streamUrl = `${wssUrlFromHttp(config.publicBaseUrl, "/media-stream")}?callId=${encodeURIComponent(call.id)}&amp;agentId=${encodeURIComponent(agent.id)}`;
     app.log.info({ callSid, agentId: agent.id, streamUrl }, "TwiML Stream");
     reply.type("text/xml");
     // Media Streams bidirectional: <Connect><Stream>
@@ -182,18 +187,112 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
   // WebSocket endpoint for Twilio Media Streams (bidirectional)
   // Fastify websocket plugin must be registered before this (in server.ts)
   app.get("/media-stream", { websocket: true }, (socket, req) => {
-    // query: callId, agentId
+    // ids come via query (direct tests) or via Twilio `start`.customParameters
+    // (Twilio strips query params from the Stream WS URL, keys lowercased).
     const url = new URL(req.url, `http://${req.headers.host}`);
-    const callId = url.searchParams.get("callId") ?? "";
-    const agentId = url.searchParams.get("agentId") ?? "";
-    app.log.info({ callId, agentId, url: req.url, headers: req.headers }, "media-stream WS incoming");
-    if (!callId || !agentId) {
-      socket.close(1008, "missing callId/agentId");
-      return;
+    let callId = url.searchParams.get("callId") ?? "";
+    let agentId = url.searchParams.get("agentId") ?? "";
+    app.log.info({ callId, agentId, url: req.url }, "media-stream WS incoming");
+
+    let setupStarted = false;
+    let pendingStartInfo: { streamSid: string; callSid: string | null } | null = null;
+    let pendingStop = false;
+    const earlyMedia: string[] = [];
+    let hookApi: {
+      onStart: () => void;
+      onMedia: (payload: string) => void;
+      onStop: () => void;
+      onClose: () => void;
+    } | null = null;
+
+    // Demux attached immediately: `start` carries identity (query is stripped by
+    // Twilio; customParameters may be empty). Final fallback: start.callSid -> Call row.
+    socket.on("message", (raw) => {
+      let msg: Record<string, unknown>;
+      try {
+        msg = JSON.parse(raw.toString()) as Record<string, unknown>;
+      } catch {
+        return;
+      }
+      const ev = String(msg.event ?? "");
+      if (ev === "start") {
+        void (async () => {
+          const start = msg.start as { streamSid?: string; callSid?: string; customParameters?: Record<string, string> } | undefined;
+          const cp = start?.customParameters ?? {};
+          if (!callId) callId = String(cp.callid ?? cp.callId ?? "");
+          if (!agentId) agentId = String(cp.agentid ?? cp.agentId ?? "");
+          const startCallSid = String(start?.callSid ?? "");
+          // fallback: resolve via Twilio CallSid stored by /twilio/voice
+          if ((!callId || !agentId) && startCallSid) {
+            try {
+              const found = await prisma.call.findFirst({ where: { twilioCallSid: startCallSid }, orderBy: { createdAt: "desc" } });
+              if (found) {
+                if (!callId) callId = found.id;
+                if (!agentId && found.agentId) agentId = found.agentId;
+              }
+            } catch {}
+          }
+          // last resort (single active call): most recent in-progress
+          if ((!callId || !agentId)) {
+            try {
+              const recent = await prisma.call.findFirst({ where: { status: "in-progress" }, orderBy: { createdAt: "desc" } });
+              if (recent) {
+                if (!callId) callId = recent.id;
+                if (!agentId && recent.agentId) agentId = recent.agentId;
+                app.log.warn({ callId, agentId, startCallSid }, "Twilio start resolved via recent in-progress fallback");
+              }
+            } catch {}
+          }
+          app.log.info({ callId, agentId, customParameters: cp, streamSid: start?.streamSid ?? null, startCallSid }, "Twilio start");
+          if (!callId || !agentId) {
+            try { socket.close(1008, "missing callId/agentId"); } catch {}
+            return;
+          }
+          pendingStartInfo = { streamSid: String(start?.streamSid ?? ""), callSid: startCallSid || null };
+          if (hookApi) hookApi.onStart();
+          else void ensureSetup();
+        })().catch((err) => app.log.error(err, "Twilio start handling failed"));
+      } else if (ev === "media") {
+        const media = msg.media as { payload?: string } | undefined;
+        const payload = String(media?.payload ?? "");
+        if (!payload) return;
+        if (hookApi) hookApi.onMedia(payload);
+        else earlyMedia.push(payload);
+      } else if (ev === "stop") {
+        app.log.info({ callId }, "Twilio stop");
+        if (hookApi) hookApi.onStop();
+        else pendingStop = true;
+      } else if (ev === "mark") {
+        // no-op
+      }
+    });
+
+    socket.on("close", () => {
+      app.log.info({ callId }, "Twilio ws closed");
+      if (hookApi) hookApi.onClose();
+      else if (callId) {
+        prisma.call.updateMany({ where: { id: callId, status: "in-progress" }, data: { status: "completed" } }).catch(() => {});
+      }
+    });
+
+    socket.on("error", (err) => {
+      app.log.error(err, "Twilio ws error");
+      if (hookApi) hookApi.onClose();
+    });
+
+    async function ensureSetup() {
+      if (setupStarted || !callId || !agentId) return;
+      setupStarted = true;
+      try {
+        await runBridge();
+      } catch (err) {
+        app.log.error(err, "media-stream setup failed");
+        try { socket.close(); } catch {}
+      }
     }
 
-    // Load agent async, then connect to AssemblyAI
-    (async () => {
+    // Load agent, then connect to AssemblyAI
+    async function runBridge() {
       const agent = await prisma.agent.findUnique({ where: { id: agentId } });
       if (!agent?.assemblyAgentId) {
         socket.close(1008, "agent not found");
@@ -211,7 +310,6 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
 
       let aaiReady = false;
       let twilioStreamSid: string | null = null;
-      let callSidFromTwilio: string | null = null;
       const pendingQueue: string[] = [];
       let maxDurationTimer: NodeJS.Timeout | null = null;
 
@@ -334,32 +432,21 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
         } catch {}
       });
 
-      // Twilio socket handlers
-      socket.on("message", (raw) => {
-        let msg: Record<string, unknown>;
-        try {
-          msg = JSON.parse(raw.toString()) as Record<string, unknown>;
-        } catch {
-          return;
-        }
-        const ev = String(msg.event ?? "");
-        if (ev === "start") {
-          const start = msg.start as { streamSid?: string; callSid?: string } | undefined;
-          twilioStreamSid = String(start?.streamSid ?? "");
-          callSidFromTwilio = String(start?.callSid ?? "");
-          app.log.info({ callId, twilioStreamSid, callSidFromTwilio }, "Twilio start");
-          if (callSidFromTwilio && callId) {
-            prisma.call.update({ where: { id: callId }, data: { twilioCallSid: callSidFromTwilio } }).catch(() => {});
+      // Apply start info (query case: start arrived after setup; lazy case: before).
+      // Twilio socket events are demuxed at the top; the bridge exposes hooks.
+      hookApi = {
+        onStart() {
+          if (pendingStartInfo?.streamSid) twilioStreamSid = pendingStartInfo.streamSid;
+          if (pendingStartInfo?.callSid && callId) {
+            prisma.call.update({ where: { id: callId }, data: { twilioCallSid: pendingStartInfo.callSid } }).catch(() => {});
           }
-        } else if (ev === "media") {
-          const media = msg.media as { payload?: string } | undefined;
-          const payload = String(media?.payload ?? "");
-          if (payload) {
-            // relay to AAI as input.audio {audio: payload}
-            sendToAai({ type: "input.audio", audio: payload });
-          }
-        } else if (ev === "stop") {
-          app.log.info({ callId }, "Twilio stop");
+          pendingStartInfo = null;
+        },
+        onMedia(payload: string) {
+          // relay to AAI as input.audio {audio: payload}
+          sendToAai({ type: "input.audio", audio: payload });
+        },
+        onStop() {
           // graceful end
           sendToAai({ type: "session.end" });
           // also close after short delay to allow session.ended
@@ -374,41 +461,35 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
           prisma.call
             .updateMany({ where: { id: callId, status: "in-progress" }, data: { status: "completed" } })
             .catch(() => {});
-        } else if (ev === "mark") {
-          // no-op
-        }
-      });
+        },
+        onClose() {
+          clearMaxDurationTimer();
+          try {
+            if (aaiWs.readyState === WebSocket.OPEN) {
+              aaiWs.send(JSON.stringify({ type: "session.end" }));
+              setTimeout(() => {
+                try {
+                  aaiWs.close();
+                } catch {}
+              }, 500);
+            }
+          } catch {}
+          prisma.call
+            .updateMany({ where: { id: callId, status: "in-progress" }, data: { status: "completed" } })
+            .catch(() => {});
+        },
+      };
+      hookApi.onStart();
 
-      socket.on("close", () => {
-        clearMaxDurationTimer();
-        app.log.info({ callId }, "Twilio ws closed");
-        try {
-          if (aaiWs.readyState === WebSocket.OPEN) {
-            aaiWs.send(JSON.stringify({ type: "session.end" }));
-            setTimeout(() => {
-              try {
-                aaiWs.close();
-              } catch {}
-            }, 500);
-          }
-        } catch {}
-        prisma.call
-          .updateMany({ where: { id: callId, status: "in-progress" }, data: { status: "completed" } })
-          .catch(() => {});
-      });
+      // replay media buffered before setup + stop that arrived early
+      for (const payload of earlyMedia.splice(0)) sendToAai({ type: "input.audio", audio: payload });
+      if (pendingStop) {
+        pendingStop = false;
+        hookApi.onStop();
+      }
+    }
 
-      socket.on("error", (err) => {
-        app.log.error(err, "Twilio ws error");
-        try {
-          aaiWs.close();
-        } catch {}
-      });
-    })().catch((err) => {
-      app.log.error(err, "media-stream setup failed");
-      try {
-        socket.close();
-      } catch {}
-    });
+    void ensureSetup();
   });
 
   // Simple calls list for dashboard (inbound analytics placeholder)

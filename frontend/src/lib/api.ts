@@ -11,14 +11,23 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
+    let code: string | undefined;
+    let field: string | undefined;
     try {
-      const body = await res.clone().json() as { error?: string; message?: string };
+      const body = await res.clone().json() as { error?: string; code?: string; field?: string; message?: string };
       if (body.error) msg += `: ${body.error}`;
       else if (body.message) msg += `: ${body.message}`;
+      code = body.code;
+      field = body.field;
     } catch {
       try { const t = await res.clone().text(); if (t) msg += `: ${t.slice(0, 200)}`; } catch {}
     }
-    throw new Error(msg);
+    // ponytail: attach structured fields so callers can map to UI messages without re-parsing the human string.
+    const err = new Error(msg) as Error & { code?: string; field?: string; httpStatus?: number };
+    err.code = code;
+    err.field = field;
+    err.httpStatus = res.status;
+    throw err;
   }
   if (res.status === 204) return undefined as T;
   return res.json() as Promise<T>;

@@ -1,6 +1,17 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Button } from "../../theme";
 import { api } from "../../lib/api";
+import {
+  ValidationError,
+  isAccountSid,
+  isAuthToken,
+  validateAccountSid,
+  validateAuthToken,
+  validateE164,
+  messageForBackendError,
+} from "../../lib/validators";
+import { useToast } from "../../components/ui";
+import cn from "../../utils/classnames";
 
 type PhoneRow = {
   id: string;
@@ -34,6 +45,14 @@ export default function Numbers() {
   const [confirmOverrideId, setConfirmOverrideId] = useState<string | null>(null);
   const [confirmOverrideUrl, setConfirmOverrideUrl] = useState<string | null>(null);
   const [togglingLookupId, setTogglingLookupId] = useState<string | null>(null);
+  const [savingAccount, setSavingAccount] = useState(false);
+  const [addingNumbers, setAddingNumbers] = useState(false);
+
+  const toast = useToast();
+
+  // ponytail: per-field inline error messages — derived from validators, no extra state.
+  const sidError = useMemo(() => (sid.trim() && !isAccountSid(sid.trim()) ? sidInlineError(sid.trim()) : null), [sid]);
+  const tokenError = useMemo(() => (token.trim() && !isAuthToken(token.trim()) ? tokenInlineError(token.trim()) : null), [token]);
 
   async function load() {
     const [a, p] = await Promise.allSettled([api.getTwilioAccount(), api.getPhoneNumbers()]);
@@ -57,31 +76,68 @@ export default function Numbers() {
   async function saveAccount() {
     setErr("");
     try {
+      validateAccountSid(sid);
+      validateAuthToken(token);
+    } catch (e) {
+      const v = e as ValidationError;
+      toast.error(v.message);
+      return;
+    }
+    setSavingAccount(true);
+    try {
       await api.saveTwilioAccount({ accountSid: sid.trim(), authToken: token.trim() });
+      toast.success("Twilio account saved");
       setSid(""); setToken("");
       await load();
-    } catch (e) { setErr(String((e as Error).message)); }
+    } catch (e) {
+      const v = e as Error & { code?: string };
+      toast.error(messageForBackendError(v.code, v.message));
+    } finally { setSavingAccount(false); }
   }
 
   async function addNumbers() {
     setErr("");
+    const lines = bulk.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean);
+    if (lines.length === 0) return;
+    const bad: string[] = [];
+    for (const line of lines) {
+      try { validateE164(line); } catch { bad.push(line); }
+    }
+    if (bad.length) {
+      toast.error(`Invalid E.164 format: ${bad.join(", ")}`);
+      return;
+    }
+    setAddingNumbers(true);
     try {
       const res = await api.addPhoneNumbers(bulk, callerNameLookupBulk);
-      // check for foreign_webhook or errors in results
       const results = res.results as ResultItem[];
+      const foreignWebhooks: ResultItem[] = [];
+      const notInAccount: ResultItem[] = [];
+      const twilioErrors: ResultItem[] = [];
       for (const r of results) {
-        if (r.status === "foreign_webhook") {
-          setErr(`Number ${r.phoneNumber} is controlled by ${r.currentVoiceUrl}. Use "Override" in the list to take control.`);
-        } else if (r.status === "not_in_account") {
-          setErr(`Number ${r.phoneNumber} not found in your Twilio account.`);
-        } else if (r.status === "twilio_error") {
-          setErr(`Twilio error for ${r.phoneNumber}: ${r.error}`);
-        }
+        if (r.status === "foreign_webhook") foreignWebhooks.push(r);
+        else if (r.status === "not_in_account") notInAccount.push(r);
+        else if (r.status === "twilio_error") twilioErrors.push(r);
+      }
+      if (foreignWebhooks.length) {
+        toast.warn(`${foreignWebhooks.length} number(s) have a foreign webhook. Check the list for details.`);
+      }
+      if (notInAccount.length) {
+        toast.error(`Not in your Twilio account: ${notInAccount.map((r) => r.phoneNumber).join(", ")}`);
+      }
+      if (twilioErrors.length) {
+        toast.error(`Twilio error on ${twilioErrors.length} number(s): ${twilioErrors[0].error ?? "unknown"}`);
+      }
+      if (!foreignWebhooks.length && !notInAccount.length && !twilioErrors.length) {
+        toast.success(`Added ${results.filter((r) => r.status === "ok").length} number(s)`);
       }
       setBulk("");
       setCallerNameLookupBulk(false);
       await load();
-    } catch (e) { setErr(String((e as Error).message)); }
+    } catch (e) {
+      const v = e as Error & { code?: string };
+      toast.error(messageForBackendError(v.code, v.message));
+    } finally { setAddingNumbers(false); }
   }
 
   async function del(id: string) {
@@ -90,7 +146,7 @@ export default function Numbers() {
     try {
       await api.deletePhoneNumber(id);
       await load();
-    } catch (e) { setErr(String((e as Error).message)); }
+    } catch (e) { toast.error((e as Error).message); }
     finally { setDeletingId(null); }
   }
 
@@ -98,11 +154,12 @@ export default function Numbers() {
     setErr(""); setReconfiguringId(id);
     try {
       await api.reconfigurePhoneNumber(id);
+      toast.success("Number reconfigured");
       await load();
     } catch (e) {
       const err = e as Error;
       if (err.message.includes("409")) {
-        // foreign webhook - show confirm override
+        // foreign webhook - show confirm override (banner with action)
         const match = err.message.match(/currentVoiceUrl":\s*"([^"]+)"/);
         if (match) {
           setConfirmOverrideId(id);
@@ -111,7 +168,7 @@ export default function Numbers() {
           setErr("This number has a foreign webhook. Click Override to take control.");
         }
       } else {
-        setErr(err.message);
+        toast.error(err.message);
       }
     } finally { setReconfiguringId(null); }
   }
@@ -120,8 +177,9 @@ export default function Numbers() {
     setErr(""); setOverridingId(id); setConfirmOverrideId(null); setConfirmOverrideUrl(null);
     try {
       await api.overridePhoneNumber(id);
+      toast.success("Webhook overridden");
       await load();
-    } catch (e) { setErr(String((e as Error).message)); }
+    } catch (e) { toast.error((e as Error).message); }
     finally { setOverridingId(null); }
   }
 
@@ -130,7 +188,7 @@ export default function Numbers() {
     try {
       await api.updatePhoneNumber(id, { callerNameLookup: !current });
       setPhones(phones.map((p) => p.id === id ? { ...p, callerNameLookup: !current } : p));
-    } catch (e) { setErr(String((e as Error).message)); }
+    } catch (e) { toast.error((e as Error).message); }
     finally { setTogglingLookupId(null); }
   }
 
@@ -157,15 +215,23 @@ export default function Numbers() {
               placeholder="ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
               value={sid}
               onChange={(e) => setSid(e.target.value)}
-              className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm"
+              className={cn(
+                "w-full px-3 py-2 rounded-lg border bg-white text-sm",
+                sidError ? "border-red-300 focus:border-red-500 focus:outline-red-200" : "border-slate-200",
+              )}
             />
+            {sidError && <p className="mt-1 text-xs text-red-600">{sidError}</p>}
           </div>
           <div>
             <label className="block text-sm font-medium mb-1">TWILIO_AUTH_TOKEN</label>
-            <input type="password" placeholder="****abcd" value={token} onChange={(e) => setToken(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm" />
+            <input type="password" placeholder="32 hex characters" value={token} onChange={(e) => setToken(e.target.value)} className={cn(
+              "w-full px-3 py-2 rounded-lg border bg-white text-sm",
+              tokenError ? "border-red-300 focus:border-red-500 focus:outline-red-200" : "border-slate-200",
+            )} />
+            {tokenError && <p className="mt-1 text-xs text-red-600">{tokenError}</p>}
           </div>
         </div>
-        <Button size="sm" onClick={saveAccount} disabled={!sid.trim() || !token.trim()}>
+        <Button size="sm" onClick={saveAccount} disabled={!sid.trim() || !token.trim() || !!sidError || !!tokenError} loading={savingAccount}>
           Save SID / Token
         </Button>
         <p className="text-xs text-slate-400 mt-2">Token is encrypted with AES-GCM (SESSION_SECRET); GET returns only ****last4</p>
@@ -185,7 +251,7 @@ export default function Numbers() {
           <span>Caller Name Lookup (CNAM)</span>
         </label>
         <div className="flex gap-2 mt-3">
-          <Button size="sm" onClick={addNumbers} disabled={!bulk.trim()}>
+          <Button size="sm" onClick={addNumbers} disabled={!bulk.trim()} loading={addingNumbers}>
             Add numbers
           </Button>
         </div>
@@ -253,4 +319,16 @@ export default function Numbers() {
       </div>
     </div>
   );
+}
+
+// ponytail: produce the same message validateAccountSid throws, without try/catch in the render path.
+function sidInlineError(s: string): string {
+  if (!s.startsWith("AC")) return `Account SID must start with 'AC' (got: '${s.length > 12 ? s.slice(0, 12) + "…" : s}')`;
+  if (s.length !== 34) return `Account SID must be exactly 34 characters (got: ${s.length})`;
+  return "Account SID must contain only hex characters (a-f, 0-9)";
+}
+
+function tokenInlineError(s: string): string {
+  if (s.length !== 32) return `Auth Token must be exactly 32 characters (got: ${s.length})`;
+  return "Auth Token must contain only hex characters (a-f, 0-9)";
 }

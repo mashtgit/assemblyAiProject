@@ -5,13 +5,13 @@ import { authGuard } from "../auth/middleware.js";
 import { encrypt, last4, decrypt } from "../utils/crypto.js";
 import { findIncomingPhoneNumber, updateIncomingPhoneNumber, TwilioApiError } from "../twilio/client.js";
 import { buildVoiceUrl, buildStatusUrl, isForeignWebhook } from "../twilio/webhooks.js";
-
-const E164 = /^\+[1-9]\d{7,14}$/;
-const AC_SID = /^AC[a-f0-9]{32}$/;
-
-function isE164(v: string): boolean {
-  return E164.test(v.trim());
-}
+import {
+  ValidationError,
+  isE164,
+  validateAccountSid,
+  validateAuthToken,
+  liveCheckTwilioCreds,
+} from "../validators/twilio.js";
 
 // ponytail: 50ms pacing between bulk Twilio requests to avoid 429
 function sleep(ms: number): Promise<void> { return new Promise((r) => setTimeout(r, ms)); }
@@ -26,13 +26,26 @@ export const twilioRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
 
   app.post("/api/twilio-account", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
     const { accountSid, authToken, label } = req.body as { accountSid?: string; authToken?: string; label?: string };
-    if (!accountSid || !authToken) return reply.code(400).send({ error: "accountSid and authToken required" });
-    const sid = accountSid.trim();
-    if (!AC_SID.test(sid)) return reply.code(400).send({ error: "accountSid must be AC + 32 hex chars" });
-    if (authToken.trim().length < 10) return reply.code(400).send({ error: "authToken too short" });
 
-    const enc = encrypt(authToken.trim(), config.sessionSecret);
-    const l4 = last4(authToken.trim());
+    let sid: string;
+    let token: string;
+    try {
+      sid = validateAccountSid(accountSid);
+      token = validateAuthToken(authToken);
+    } catch (e) {
+      const err = e as ValidationError;
+      return reply.code(400).send({ error: err.message, field: err.field, code: err.code });
+    }
+
+    try {
+      await liveCheckTwilioCreds(config.twilioApiBase, sid, token);
+    } catch (e) {
+      const err = e as ValidationError;
+      return reply.code(400).send({ error: err.message, field: err.field, code: err.code });
+    }
+
+    const enc = encrypt(token, config.sessionSecret);
+    const l4 = last4(token);
 
     const acc = await prisma.twilioAccount.upsert({
       where: { userId: req.userId! },
@@ -70,8 +83,11 @@ export const twilioRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     if (cleaned.length === 0) return reply.code(400).send({ error: "no numbers" });
     if (cleaned.length > 50) return reply.code(400).send({ error: "max 50 numbers per request" });
 
-    const invalid = cleaned.filter((n) => !isE164(n));
-    if (invalid.length) return reply.code(400).send({ error: `invalid E.164: ${invalid.join(", ")}` });
+    const invalid: string[] = [];
+    for (const n of cleaned) {
+      if (!isE164(n)) invalid.push(n);
+    }
+    if (invalid.length) return reply.code(400).send({ error: "invalid E.164", invalid, code: "invalid_e164" });
 
     const acc = await prisma.twilioAccount.findUnique({ where: { userId: req.userId! } });
     if (!acc) return reply.code(400).send({ error: "connect Twilio first (POST /api/twilio-account)" });

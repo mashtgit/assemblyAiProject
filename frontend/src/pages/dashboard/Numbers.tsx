@@ -47,6 +47,9 @@ export default function Numbers() {
   const [togglingLookupId, setTogglingLookupId] = useState<string | null>(null);
   const [savingAccount, setSavingAccount] = useState(false);
   const [addingNumbers, setAddingNumbers] = useState(false);
+  const [accountError, setAccountError] = useState<string | null>(null);
+  const [bulkError, setBulkError] = useState<string | null>(null);
+  const [bulkServerMessage, setBulkServerMessage] = useState<{ kind: "error" | "warn"; text: string } | null>(null);
 
   const toast = useToast();
 
@@ -74,13 +77,13 @@ export default function Numbers() {
   useEffect(() => { load(); }, []);
 
   async function saveAccount() {
-    setErr("");
+    setAccountError(null);
     try {
       validateAccountSid(sid);
       validateAuthToken(token);
     } catch (e) {
       const v = e as ValidationError;
-      toast.error(v.message);
+      setAccountError(v.message);
       return;
     }
     setSavingAccount(true);
@@ -91,12 +94,13 @@ export default function Numbers() {
       await load();
     } catch (e) {
       const v = e as Error & { code?: string };
-      toast.error(messageForBackendError(v.code, v.message));
+      setAccountError(messageForBackendError(v.code, v.message));
     } finally { setSavingAccount(false); }
   }
 
   async function addNumbers() {
-    setErr("");
+    setBulkError(null);
+    setBulkServerMessage(null);
     const lines = bulk.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean);
     if (lines.length === 0) return;
     const bad: string[] = [];
@@ -104,7 +108,7 @@ export default function Numbers() {
       try { validateE164(line); } catch { bad.push(line); }
     }
     if (bad.length) {
-      toast.error(`Invalid E.164 format: ${bad.join(", ")}`);
+      setBulkError(`Invalid E.164 format: ${bad.join(", ")}`);
       return;
     }
     setAddingNumbers(true);
@@ -120,15 +124,12 @@ export default function Numbers() {
         else if (r.status === "twilio_error") twilioErrors.push(r);
       }
       if (foreignWebhooks.length) {
-        toast.warn(`${foreignWebhooks.length} number(s) have a foreign webhook. Check the list for details.`);
-      }
-      if (notInAccount.length) {
-        toast.error(`Not in your Twilio account: ${notInAccount.map((r) => r.phoneNumber).join(", ")}`);
-      }
-      if (twilioErrors.length) {
-        toast.error(`Twilio error on ${twilioErrors.length} number(s): ${twilioErrors[0].error ?? "unknown"}`);
-      }
-      if (!foreignWebhooks.length && !notInAccount.length && !twilioErrors.length) {
+        setBulkServerMessage({ kind: "warn", text: `${foreignWebhooks.length} number(s) have a foreign webhook. Check the list for details.` });
+      } else if (notInAccount.length) {
+        setBulkServerMessage({ kind: "error", text: `Not in your Twilio account: ${notInAccount.map((r) => r.phoneNumber).join(", ")}` });
+      } else if (twilioErrors.length) {
+        setBulkServerMessage({ kind: "error", text: `Twilio error on ${twilioErrors.length} number(s): ${twilioErrors[0].error ?? "unknown"}` });
+      } else {
         toast.success(`Added ${results.filter((r) => r.status === "ok").length} number(s)`);
       }
       setBulk("");
@@ -136,7 +137,7 @@ export default function Numbers() {
       await load();
     } catch (e) {
       const v = e as Error & { code?: string };
-      toast.error(messageForBackendError(v.code, v.message));
+      setBulkError(messageForBackendError(v.code, v.message));
     } finally { setAddingNumbers(false); }
   }
 
@@ -214,23 +215,24 @@ export default function Numbers() {
             <input
               placeholder="ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
               value={sid}
-              onChange={(e) => setSid(e.target.value)}
+              onChange={(e) => { setSid(e.target.value); setAccountError(null); }}
               className={cn(
                 "w-full px-3 py-2 rounded-lg border bg-white text-sm",
-                sidError ? "border-red-300 focus:border-red-500 focus:outline-red-200" : "border-slate-200",
+                sidError || accountError ? "border-red-300 focus:border-red-500 focus:outline-red-200" : "border-slate-200",
               )}
             />
             {sidError && <p className="mt-1 text-xs text-red-600">{sidError}</p>}
           </div>
           <div>
             <label className="block text-sm font-medium mb-1">TWILIO_AUTH_TOKEN</label>
-            <input type="password" placeholder="32 hex characters" value={token} onChange={(e) => setToken(e.target.value)} className={cn(
+            <input type="password" placeholder="32 hex characters" value={token} onChange={(e) => { setToken(e.target.value); setAccountError(null); }} className={cn(
               "w-full px-3 py-2 rounded-lg border bg-white text-sm",
-              tokenError ? "border-red-300 focus:border-red-500 focus:outline-red-200" : "border-slate-200",
+              tokenError || accountError ? "border-red-300 focus:border-red-500 focus:outline-red-200" : "border-slate-200",
             )} />
             {tokenError && <p className="mt-1 text-xs text-red-600">{tokenError}</p>}
           </div>
         </div>
+        {accountError && <p className="mb-3 text-xs text-red-600">{accountError}</p>}
         <Button size="sm" onClick={saveAccount} disabled={!sid.trim() || !token.trim() || !!sidError || !!tokenError} loading={savingAccount}>
           Save SID / Token
         </Button>
@@ -243,9 +245,19 @@ export default function Numbers() {
           placeholder={"+15551111111\n+15552222222"}
           rows={3}
           value={bulk}
-          onChange={(e) => setBulk(e.target.value)}
-          className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm"
+          onChange={(e) => { setBulk(e.target.value); setBulkError(null); setBulkServerMessage(null); }}
+          className={cn(
+            "w-full px-3 py-2 rounded-lg border bg-white text-sm",
+            bulkError ? "border-red-300 focus:border-red-500 focus:outline-red-200" : "border-slate-200",
+          )}
         />
+        {bulkError && <p className="mt-1 text-xs text-red-600">{bulkError}</p>}
+        {bulkServerMessage && !bulkError && (
+          <p className={cn(
+            "mt-1 text-xs",
+            bulkServerMessage.kind === "error" ? "text-red-600" : "text-amber-700",
+          )}>{bulkServerMessage.text}</p>
+        )}
         <label className="flex items-center gap-2 mt-3 text-sm">
           <input type="checkbox" checked={callerNameLookupBulk} onChange={(e) => setCallerNameLookupBulk(e.target.checked)} className="w-4 h-4" />
           <span>Caller Name Lookup (CNAM)</span>

@@ -106,11 +106,24 @@ export const twilioRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     };
     const results: ResultItem[] = [];
 
-    for (let i = 0; i < cleaned.length; i++) {
+    // ponytail: explicit DB validation stage — one query for the whole batch, before any Twilio calls.
+    // Numbers the user already has are reported as skipped_duplicate and never re-saved.
+    const batch = [...new Set(cleaned)]; // dedupe within the request, preserve order
+    const alreadySaved = await prisma.phoneNumber.findMany({
+      where: { userId: req.userId!, phoneNumber: { in: batch } },
+      select: { phoneNumber: true, twilioSid: true },
+    });
+    const alreadySet = new Map(alreadySaved.map((r) => [r.phoneNumber, r.twilioSid ?? undefined]));
+    for (const num of cleaned) {
+      if (alreadySet.has(num)) {
+        results.push({ phoneNumber: num, status: "skipped_duplicate", pn: alreadySet.get(num) });
+      }
+    }
+    const fresh = batch.filter((n) => !alreadySet.has(n));
+
+    for (let i = 0; i < fresh.length; i++) {
       if (i > 0) await sleep(50); // ponytail: pace to avoid Twilio 429 on bulk
-      const num = cleaned[i];
-      const existing = await prisma.phoneNumber.findFirst({ where: { userId: req.userId!, phoneNumber: num } });
-      if (existing) { results.push({ phoneNumber: num, status: "skipped_duplicate", pn: existing.twilioSid ?? undefined }); continue; }
+      const num = fresh[i];
 
       let remote: Awaited<ReturnType<typeof findIncomingPhoneNumber>>;
       try { remote = await findIncomingPhoneNumber(config, acc.accountSid, authToken, num); }
@@ -123,9 +136,15 @@ export const twilioRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       if (!remote) { results.push({ phoneNumber: num, status: "not_in_account" }); continue; }
 
       if (isForeignWebhook(remote.voiceUrl, config)) {
-        const created = await prisma.phoneNumber.create({
-          data: { userId: req.userId!, twilioAccountId: acc.id, phoneNumber: num, twilioSid: remote.sid, friendlyName: remote.friendlyName, status: "active", callerNameLookup: false },
-        });
+        try {
+          await prisma.phoneNumber.create({
+            data: { userId: req.userId!, twilioAccountId: acc.id, phoneNumber: num, twilioSid: remote.sid, friendlyName: remote.friendlyName, status: "active", callerNameLookup: false },
+          });
+        } catch (e) {
+          // ponytail: race (double submit / two tabs) hits @@unique([userId, phoneNumber]) — report as duplicate, not 500
+          if ((e as { code?: string }).code === "P2002") { results.push({ phoneNumber: num, status: "skipped_duplicate", pn: remote.sid }); continue; }
+          throw e;
+        }
         results.push({ phoneNumber: num, status: "foreign_webhook", pn: remote.sid, currentVoiceUrl: remote.voiceUrl ?? undefined });
         continue;
       }
@@ -139,9 +158,15 @@ export const twilioRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
         results.push({ phoneNumber: num, status: "twilio_error", pn: remote.sid, error: err.message });
         continue;
       }
-      const created = await prisma.phoneNumber.create({
-        data: { userId: req.userId!, twilioAccountId: acc.id, phoneNumber: num, twilioSid: remote.sid, friendlyName: remote.friendlyName, status: "active", callerNameLookup },
-      });
+      try {
+        await prisma.phoneNumber.create({
+          data: { userId: req.userId!, twilioAccountId: acc.id, phoneNumber: num, twilioSid: remote.sid, friendlyName: remote.friendlyName, status: "active", callerNameLookup },
+        });
+      } catch (e) {
+        // ponytail: same race as above — duplicate, not 500
+        if ((e as { code?: string }).code === "P2002") { results.push({ phoneNumber: num, status: "skipped_duplicate", pn: remote.sid }); continue; }
+        throw e;
+      }
       results.push({ phoneNumber: num, status: "ok", pn: remote.sid });
     }
 

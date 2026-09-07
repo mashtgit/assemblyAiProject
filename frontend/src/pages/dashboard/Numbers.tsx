@@ -111,10 +111,25 @@ export default function Numbers() {
       setBulkError(`Invalid E.164 format: ${bad.join(", ")}`);
       return;
     }
+    // ponytail: client-side duplicate check against already-loaded list (DB state) + within the input itself — no API call needed.
+    const alreadyInList = new Set(phones.map((p) => p.phoneNumber));
+    const seenInput = new Set<string>();
+    const alreadyAdded: string[] = [];
+    for (const line of lines) {
+      if (alreadyInList.has(line) || seenInput.has(line)) {
+        if (!alreadyAdded.includes(line)) alreadyAdded.push(line);
+      }
+      seenInput.add(line);
+    }
+    if (alreadyAdded.length) {
+      setBulkError(duplicateMessage(alreadyAdded));
+      return;
+    }
     setAddingNumbers(true);
     try {
       const res = await api.addPhoneNumbers(bulk, callerNameLookupBulk);
       const results = res.results as ResultItem[];
+      const duplicates = results.filter((r) => r.status === "skipped_duplicate");
       const foreignWebhooks: ResultItem[] = [];
       const notInAccount: ResultItem[] = [];
       const twilioErrors: ResultItem[] = [];
@@ -123,7 +138,17 @@ export default function Numbers() {
         else if (r.status === "not_in_account") notInAccount.push(r);
         else if (r.status === "twilio_error") twilioErrors.push(r);
       }
-      if (foreignWebhooks.length) {
+      // ponytail: race safety — number was added between page load and submit, server reports skipped_duplicate.
+      // Shown in red like any other validation error: the number is NOT re-saved.
+      if (duplicates.length) {
+        const added = results.filter((r) => r.status === "ok").length;
+        setBulkServerMessage({
+          kind: "error",
+          text: added > 0
+            ? `Added ${added} number(s). ${duplicateMessage(duplicates.map((r) => r.phoneNumber))}`
+            : duplicateMessage(duplicates.map((r) => r.phoneNumber)),
+        });
+      } else if (foreignWebhooks.length) {
         setBulkServerMessage({ kind: "warn", text: `${foreignWebhooks.length} number(s) have a foreign webhook. Check the list for details.` });
       } else if (notInAccount.length) {
         setBulkServerMessage({ kind: "error", text: `Not in your Twilio account: ${notInAccount.map((r) => r.phoneNumber).join(", ")}` });
@@ -343,4 +368,11 @@ function sidInlineError(s: string): string {
 function tokenInlineError(s: string): string {
   if (s.length !== 32) return `Auth Token must be exactly 32 characters (got: ${s.length})`;
   return "Auth Token must contain only hex characters (a-f, 0-9)";
+}
+
+// ponytail: single place for the duplicate-number copy — singular/plural handled here.
+function duplicateMessage(numbers: string[]): string {
+  return numbers.length === 1
+    ? `This number is already in your list — please enter a different one: ${numbers[0]}`
+    : `These numbers are already in your list — please enter different ones: ${numbers.join(", ")}`;
 }

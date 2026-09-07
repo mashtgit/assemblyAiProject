@@ -1,0 +1,69 @@
+import type { Config } from "../config.js";
+
+export class TwilioApiError extends Error {
+  constructor(public status: number, public code: number | null, message: string) {
+    super(message);
+  }
+}
+
+function basicAuthHeader(sid: string, token: string): string {
+  return "Basic " + Buffer.from(`${sid}:${token}`).toString("base64");
+}
+
+export interface IncomingPn {
+  sid: string;                    // PN...
+  phoneNumber: string;            // +1...
+  voiceUrl: string | null;
+  statusCallback: string | null;
+  voiceCallerIdLookup: boolean;
+  friendlyName: string | null;
+}
+
+export async function findIncomingPhoneNumber(
+  cfg: Config, accountSid: string, authToken: string, e164: string
+): Promise<IncomingPn | null> {
+  const url = `${cfg.twilioApiBase}/2010-04-01/Accounts/${accountSid}/IncomingPhoneNumbers.json?PhoneNumber=${encodeURIComponent(e164)}`;
+  const res = await fetch(url, { headers: { authorization: basicAuthHeader(accountSid, authToken) } });
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    const j = await res.json().catch(() => ({})) as { code?: number; message?: string };
+    throw new TwilioApiError(res.status, j.code ?? null, j.message ?? `twilio ${res.status}`);
+  }
+  const data = await res.json() as { incoming_phone_numbers: Array<{ sid: string; phone_number: string; voice_url: string | null; status_callback: string | null; voice_caller_id_lookup?: boolean; friendly_name: string | null }> };
+  const hit = data.incoming_phone_numbers?.[0];
+  if (!hit) return null;
+  return {
+    sid: hit.sid, phoneNumber: hit.phone_number,
+    voiceUrl: hit.voice_url, statusCallback: hit.status_callback,
+    voiceCallerIdLookup: Boolean(hit.voice_caller_id_lookup),
+    friendlyName: hit.friendly_name,
+  };
+}
+
+export interface UpdatePnInput {
+  voiceUrl: string;
+  statusCallback: string;
+  voiceCallerIdLookup: boolean;
+}
+
+export async function updateIncomingPhoneNumber(
+  cfg: Config, accountSid: string, authToken: string, pnSid: string, input: UpdatePnInput
+): Promise<IncomingPn> {
+  const url = `${cfg.twilioApiBase}/2010-04-01/Accounts/${accountSid}/IncomingPhoneNumbers/${pnSid}.json`;
+  const body = new URLSearchParams({
+    VoiceUrl: input.voiceUrl, VoiceMethod: "POST",
+    StatusCallback: input.statusCallback, StatusCallbackMethod: "POST",
+    VoiceCallerIdLookup: String(input.voiceCallerIdLookup),
+  });
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { authorization: basicAuthHeader(accountSid, authToken), "content-type": "application/x-www-form-urlencoded" },
+    body,
+  });
+  if (!res.ok) {
+    const j = await res.json().catch(() => ({})) as { code?: number; message?: string };
+    throw new TwilioApiError(res.status, j.code ?? null, j.message ?? `twilio ${res.status}`);
+  }
+  const d = await res.json() as { sid: string; phone_number: string; voice_url: string | null; status_callback: string | null; voice_caller_id_lookup?: boolean; friendly_name: string | null };
+  return { sid: d.sid, phoneNumber: d.phone_number, voiceUrl: d.voice_url, statusCallback: d.status_callback, voiceCallerIdLookup: Boolean(d.voice_caller_id_lookup), friendlyName: d.friendly_name };
+}

@@ -2,7 +2,9 @@ import type { FastifyPluginAsync } from "fastify";
 import type { Config } from "../config.js";
 import { prisma } from "../db/client.js";
 import { authGuard } from "../auth/middleware.js";
-import { encrypt, last4 } from "../utils/crypto.js";
+import { encrypt, last4, decrypt } from "../utils/crypto.js";
+import { findIncomingPhoneNumber, updateIncomingPhoneNumber, TwilioApiError } from "../twilio/client.js";
+import { buildVoiceUrl, buildStatusUrl, isForeignWebhook } from "../twilio/webhooks.js";
 
 const E164 = /^\+[1-9]\d{7,14}$/;
 const AC_SID = /^AC[a-f0-9]{32}$/;
@@ -10,6 +12,9 @@ const AC_SID = /^AC[a-f0-9]{32}$/;
 function isE164(v: string): boolean {
   return E164.test(v.trim());
 }
+
+// ponytail: 50ms pacing between bulk Twilio requests to avoid 429
+function sleep(ms: number): Promise<void> { return new Promise((r) => setTimeout(r, ms)); }
 
 export const twilioRoutes: FastifyPluginAsync<{ config: Config }> = async (app, { config }) => {
   // Twilio account
@@ -50,7 +55,7 @@ export const twilioRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
   });
 
   app.post("/api/phone-numbers", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
-    const body = req.body as { phoneNumbers?: string | string[]; phoneNumber?: string; friendlyName?: string };
+    const body = req.body as { phoneNumbers?: string | string[]; phoneNumber?: string; friendlyName?: string; callerNameLookup?: boolean };
     let rawList: string[] = [];
     if (Array.isArray(body.phoneNumbers)) rawList = body.phoneNumbers;
     else if (typeof body.phoneNumbers === "string") rawList = body.phoneNumbers.split(/[\n,]+/);
@@ -69,29 +74,145 @@ export const twilioRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     if (invalid.length) return reply.code(400).send({ error: `invalid E.164: ${invalid.join(", ")}` });
 
     const acc = await prisma.twilioAccount.findUnique({ where: { userId: req.userId! } });
+    if (!acc) return reply.code(400).send({ error: "connect Twilio first (POST /api/twilio-account)" });
 
-    const results: unknown[] = [];
-    for (const num of cleaned) {
+    const authToken = decrypt(acc.authTokenEnc, config.sessionSecret);
+    const voiceUrl = buildVoiceUrl(config);
+    const statusUrl = buildStatusUrl(config);
+    const callerNameLookup = Boolean(body.callerNameLookup);
+
+    type ResultItem = {
+      phoneNumber: string;
+      status: "ok" | "skipped_duplicate" | "not_in_account" | "foreign_webhook" | "twilio_error";
+      pn?: string;
+      currentVoiceUrl?: string;
+      error?: string;
+    };
+    const results: ResultItem[] = [];
+
+    for (let i = 0; i < cleaned.length; i++) {
+      if (i > 0) await sleep(50); // ponytail: pace to avoid Twilio 429 on bulk
+      const num = cleaned[i];
       const existing = await prisma.phoneNumber.findFirst({ where: { userId: req.userId!, phoneNumber: num } });
-      if (existing) {
-        results.push(existing);
+      if (existing) { results.push({ phoneNumber: num, status: "skipped_duplicate", pn: existing.twilioSid ?? undefined }); continue; }
+
+      let remote: Awaited<ReturnType<typeof findIncomingPhoneNumber>>;
+      try { remote = await findIncomingPhoneNumber(config, acc.accountSid, authToken, num); }
+      catch (e) {
+        const err = e as TwilioApiError;
+        req.log.warn({ num, status: err.status, msg: err.message }, "twilio find failed");
+        results.push({ phoneNumber: num, status: "twilio_error", error: err.message });
         continue;
       }
-      // ponytail: no live Twilio validation in stage 2 preview — format check only.
-      // To add live: fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/IncomingPhoneNumbers.json?PhoneNumber=${encodeURIComponent(num)}`)
-      // with Basic auth sid:token. Do after frontend stable.
+      if (!remote) { results.push({ phoneNumber: num, status: "not_in_account" }); continue; }
+
+      if (isForeignWebhook(remote.voiceUrl, config)) {
+        const created = await prisma.phoneNumber.create({
+          data: { userId: req.userId!, twilioAccountId: acc.id, phoneNumber: num, twilioSid: remote.sid, friendlyName: remote.friendlyName, status: "active", callerNameLookup: false },
+        });
+        results.push({ phoneNumber: num, status: "foreign_webhook", pn: remote.sid, currentVoiceUrl: remote.voiceUrl ?? undefined });
+        continue;
+      }
+
+      try {
+        await updateIncomingPhoneNumber(config, acc.accountSid, authToken, remote.sid, {
+          voiceUrl, statusCallback: statusUrl, voiceCallerIdLookup: callerNameLookup,
+        });
+      } catch (e) {
+        const err = e as TwilioApiError;
+        results.push({ phoneNumber: num, status: "twilio_error", pn: remote.sid, error: err.message });
+        continue;
+      }
       const created = await prisma.phoneNumber.create({
-        data: {
-          userId: req.userId!,
-          twilioAccountId: acc?.id ?? null,
-          phoneNumber: num,
-          friendlyName: body.friendlyName?.trim() || null,
-          status: "active",
-        },
+        data: { userId: req.userId!, twilioAccountId: acc.id, phoneNumber: num, twilioSid: remote.sid, friendlyName: remote.friendlyName, status: "active", callerNameLookup },
       });
-      results.push(created);
+      results.push({ phoneNumber: num, status: "ok", pn: remote.sid });
     }
-    return { phoneNumbers: results };
+
+    const hasErrors = results.some((r) => r.status === "twilio_error" || r.status === "not_in_account");
+    return reply.code(hasErrors ? 207 : 200).send({ results });
+  });
+
+  // Reconfigure webhooks for an existing number (no force — will 409 if foreign webhook)
+  app.post("/api/phone-numbers/:id/reconfigure", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const pn = await prisma.phoneNumber.findFirst({ where: { id, userId: req.userId! } });
+    if (!pn) return reply.code(404).send({ error: "not found" });
+    if (!pn.twilioSid) return reply.code(400).send({ error: "phone number not yet linked to Twilio PN — re-add it instead" });
+    const acc = await prisma.twilioAccount.findUnique({ where: { userId: req.userId! } });
+    if (!acc) return reply.code(400).send({ error: "twilio not connected" });
+    const authToken = decrypt(acc.authTokenEnc, config.sessionSecret);
+
+    let remote: Awaited<ReturnType<typeof findIncomingPhoneNumber>>;
+    try { remote = await findIncomingPhoneNumber(config, acc.accountSid, authToken, pn.phoneNumber); }
+    catch (e) { return reply.code(502).send({ error: (e as Error).message }); }
+    if (!remote) return reply.code(404).send({ error: "phone number not present in Twilio account" });
+
+    if (isForeignWebhook(remote.voiceUrl, config)) {
+      return reply.code(409).send({ error: "foreign_webhook", currentVoiceUrl: remote.voiceUrl });
+    }
+    try {
+      await updateIncomingPhoneNumber(config, acc.accountSid, authToken, pn.twilioSid, {
+        voiceUrl: buildVoiceUrl(config), statusCallback: buildStatusUrl(config),
+        voiceCallerIdLookup: pn.callerNameLookup,
+      });
+    } catch (e) { return reply.code(502).send({ error: (e as Error).message }); }
+    return { ok: true, twilioSid: pn.twilioSid, voiceUrl: buildVoiceUrl(config), statusCallback: buildStatusUrl(config), callerNameLookup: pn.callerNameLookup };
+  });
+
+  // Override foreign webhook (force = true)
+  app.post("/api/phone-numbers/:id/override", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const pn = await prisma.phoneNumber.findFirst({ where: { id, userId: req.userId! } });
+    if (!pn) return reply.code(404).send({ error: "not found" });
+    if (!pn.twilioSid) return reply.code(400).send({ error: "phone number not yet linked to Twilio PN — re-add it instead" });
+    const acc = await prisma.twilioAccount.findUnique({ where: { userId: req.userId! } });
+    if (!acc) return reply.code(400).send({ error: "twilio not connected" });
+    const authToken = decrypt(acc.authTokenEnc, config.sessionSecret);
+
+    let remote: Awaited<ReturnType<typeof findIncomingPhoneNumber>>;
+    try { remote = await findIncomingPhoneNumber(config, acc.accountSid, authToken, pn.phoneNumber); }
+    catch (e) { return reply.code(502).send({ error: (e as Error).message }); }
+    if (!remote) return reply.code(404).send({ error: "phone number not present in Twilio account" });
+
+    try {
+      await updateIncomingPhoneNumber(config, acc.accountSid, authToken, pn.twilioSid, {
+        voiceUrl: buildVoiceUrl(config), statusCallback: buildStatusUrl(config),
+        voiceCallerIdLookup: pn.callerNameLookup,
+      });
+    } catch (e) { return reply.code(502).send({ error: (e as Error).message }); }
+    return { ok: true, twilioSid: pn.twilioSid, voiceUrl: buildVoiceUrl(config), statusCallback: buildStatusUrl(config), callerNameLookup: pn.callerNameLookup };
+  });
+
+  // Toggle Caller Name Lookup on a number (+ sync to Twilio)
+  app.put("/api/phone-numbers/:id", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const pn = await prisma.phoneNumber.findFirst({ where: { id, userId: req.userId! } });
+    if (!pn) return reply.code(404).send({ error: "not found" });
+    const body = req.body as { callerNameLookup?: boolean; friendlyName?: string };
+    const updates: Record<string, unknown> = {};
+    if (body.callerNameLookup !== undefined) updates.callerNameLookup = Boolean(body.callerNameLookup);
+    if (body.friendlyName !== undefined) updates.friendlyName = String(body.friendlyName).trim() || null;
+    if (Object.keys(updates).length === 0) return reply.code(400).send({ error: "nothing to update" });
+
+    const updated = await prisma.phoneNumber.update({ where: { id }, data: updates });
+
+    if (body.callerNameLookup !== undefined && pn.twilioSid) {
+      const acc = await prisma.twilioAccount.findUnique({ where: { userId: req.userId! } });
+      if (acc) {
+        const authToken = decrypt(acc.authTokenEnc, config.sessionSecret);
+        try {
+          await updateIncomingPhoneNumber(config, acc.accountSid, authToken, pn.twilioSid, {
+            voiceUrl: buildVoiceUrl(config),
+            statusCallback: buildStatusUrl(config),
+            voiceCallerIdLookup: updated.callerNameLookup,
+          });
+        } catch (e) {
+          req.log.warn({ id, err: (e as Error).message }, "CallerNameLookup sync to Twilio failed");
+        }
+      }
+    }
+    return { phoneNumber: updated };
   });
 
   app.delete("/api/phone-numbers/:id", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {

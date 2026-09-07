@@ -39,14 +39,24 @@ export const api = {
     }),
   deleteTwilioAccount: () => request<{ ok: true }>("/api/twilio-account", { method: "DELETE" }),
 
-  getPhoneNumbers: () => request<{ phoneNumbers: { id: string; phoneNumber: string; friendlyName: string | null; status: string }[] }>("/api/phone-numbers"),
-  addPhoneNumbers: (phoneNumbers: string) =>
-    request<{ phoneNumbers: { id: string; phoneNumber: string }[] }>("/api/phone-numbers", {
+  getPhoneNumbers: () => request<{ phoneNumbers: { id: string; phoneNumber: string; friendlyName: string | null; status: string; twilioSid: string | null; callerNameLookup: boolean }[] }>("/api/phone-numbers"),
+  addPhoneNumbers: (phoneNumbers: string, callerNameLookup?: boolean) =>
+    request<{ results: { phoneNumber: string; status: string; pn?: string; currentVoiceUrl?: string; error?: string }[] }>("/api/phone-numbers", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ phoneNumbers }),
+      body: JSON.stringify({ phoneNumbers, callerNameLookup }),
     }),
   deletePhoneNumber: (id: string) => request<{ ok: true }>(`/api/phone-numbers/${id}`, { method: "DELETE" }),
+  reconfigurePhoneNumber: (id: string) =>
+    request<{ ok: true; twilioSid: string; voiceUrl: string; statusCallback: string; callerNameLookup: boolean }>(`/api/phone-numbers/${id}/reconfigure`, { method: "POST" }),
+  overridePhoneNumber: (id: string) =>
+    request<{ ok: true; twilioSid: string; voiceUrl: string; statusCallback: string; callerNameLookup: boolean }>(`/api/phone-numbers/${id}/override`, { method: "POST" }),
+  updatePhoneNumber: (id: string, body: { callerNameLookup?: boolean; friendlyName?: string }) =>
+    request<{ phoneNumber: { id: string; phoneNumber: string; callerNameLookup: boolean; friendlyName: string | null } }>(`/api/phone-numbers/${id}`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    }),
 
   // LLM models
   getLlmModels: () => request<{ models: { id: string; name: string; modelId: string; baseUrl: string; apiKeyLast4: string | null; hasKey: boolean }[] }>("/api/llm-models"),

@@ -13,6 +13,7 @@ export interface Config {
   nodeEnv: string; // "production" on Railway; debug endpoints gated off there
   assemblyAiApiKey: string; // optional at runtime, required for Voice Agent publish/call
   publicBaseUrl: string; // e.g. https://backend-callmax-env.up.railway.app (for TwiML Stream url)
+  twilioApiBase: string; // e.g. https://api.twilio.com (or eu)
 }
 
 function required(name: string): string {
@@ -41,5 +42,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     nodeEnv: env.NODE_ENV ?? "development",
     assemblyAiApiKey: env.ASSEMBLYAI_API_KEY ?? env.AAI_API_KEY ?? "",
     publicBaseUrl: env.PUBLIC_BASE_URL ?? env.BACKEND_URL ?? `https://backend-callmax-env.up.railway.app`,
+    twilioApiBase: env.TWILIO_API_BASE ?? "https://api.twilio.com",
   };
 }

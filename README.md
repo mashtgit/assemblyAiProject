@@ -123,13 +123,38 @@ cd frontend; npm run dev               # :5173 (proxy /auth/* -> localhost:3000)
 
 ---
 
-## Текущий статус (авг 2026)
+## Текущий статус (сен 2026)
 - ✅ Google OAuth — полный цикл работает
 - ✅ Dashboard — навигация, guards, logout (не тестирован на проде)
 - ✅ Railway backend — деплоится, миграции применяются
-- ✅ Cloudflare Pages — фронтенд задеплоен, авто-деплой настроен (GitHub инцидент 17.08 — временно degraded)
+- ✅ Cloudflare Pages — фронтенд задеплоен, авто-деплой настроен
+- ✅ **Twilio webhooks (voice + status + Caller Name Lookup) — автонастройка при добавлении номера через `POST /api/phone-numbers`**
 - ⏳ **Открыто**: logout на проде; ротация `GOOGLE_CLIENT_SECRET` (засветился в логах)
-- 🔄 **Следующее**: Twilio Connect OAuth + номер + первый звонок через AssemblyAI Voice Agent
+- 🔄 **Следующее**: Twilio Connect OAuth + outbound calls + campaigns
+
+---
+
+## Twilio Phone Numbers — автонастройка webhooks
+
+Когда пользователь сохраняет свой Twilio Account SID + Auth Token и добавляет номера через `/dashboard/Numbers`
+(или `POST /api/phone-numbers`), бэкенд **автоматически**:
+
+1. Проверяет, что номер принадлежит аккаунту пользователя (`GET IncomingPhoneNumbers?PhoneNumber=...`).
+2. На этом номере (IncomingPhoneNumber `PN…`) выставляет:
+   - `VoiceUrl = https://<backend>/twilio/voice`
+   - `StatusCallback = https://<backend>/twilio/status`
+   - `VoiceCallerIdLookup = true|false` (через чекбокс **Caller Name Lookup** в UI — по номеру, не по агенту).
+3. Сохраняет `twilioSid` (PN…) и `callerNameLookup` в `PhoneNumber`.
+
+**Если номер уже имеет чужой VoiceUrl** (пользователь настроил его вручную в Twilio Console) — бэкенд **не перезаписывает**,
+а возвращает статус `foreign_webhook` с текущим URL. В UI появляется кнопка **Override** с подтверждением.
+
+Для уже сохранённых номеров без `twilioSid` — кнопка **Configure now** в таблице (или `POST /api/phone-numbers/:id/reconfigure`).
+Принудительная перезапись — `POST /api/phone-numbers/:id/override`.
+
+Параметры запроса к Twilio (официальная REST API, `2010-04-01`):
+- `POST /Accounts/{AC}/IncomingPhoneNumbers/{PN}.json`
+- Body: `VoiceUrl`, `VoiceMethod=POST`, `StatusCallback`, `StatusCallbackMethod=POST`, `VoiceCallerIdLookup`.
 
 ---
 

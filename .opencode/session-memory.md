@@ -62,13 +62,6 @@
 
 ## Google OAuth — ЗАВЕРШЁН ✅ (полный цикл подтверждён пользователем)
 - Вход в дашборд работает: login → Google → callback → upsert User → cookie → /dashboard
-## Осталось
-1. Проверить logout на проде (кнопка в дашборде)
-2. Проверить первый GitHub→Railway деплой после фикса P3008 (следующий push с изменением `backend/`); статус CI — вкладка Actions на GitHub
-3. GOOGLE_CLIENT_SECRET засветился в логах — ротация при желании
-4. gh CLI не установлен — при желании поставить для автоматической проверки статусов Actions/деплоев
-5. **Следующая большая веха: подключение Twilio (Connect OAuth) + номер + первый звонок через AssemblyAI Voice Agent**
-
 ## Graphify — настроен для ЭТОГО проекта ✅ (2026-08-18)
 - Граф: `graphify-out/graph.json` — 229 узлов, 303 ребра, 17 сообществ (AST, 0 токенов LLM). Построен: `graphify extract . --code-only` (dist/node_modules пропускаются автоматически)
 - Сообщества названы заглушками "Community N" (для нейминга нужен LLM-бэкенд: `uv tool install "graphifyy[openai]" --force` + OPENAI_API_KEY; тогда `graphify label .`)
@@ -79,18 +72,6 @@
 - **Обновление после изменений кода:** `graphify update .` (AST-only, бесплатно). Проверка свежести: GRAPH_REPORT.md показывает commit.
 - Смоук-тест: `graphify query "how does google auth login work"` — отвечает.
 - **Требуется перезапуск opencode**, чтобы подхватились плагин и MCP проекта.
-
-## Прочее (вне CallMax)
-- **opencode plan mode** — ошибка "System message must be at the beginning" (Qwen plan-агента, tokenrouter/qwen3.8-max-free) была вызвана ponytail-плагином: `output.system.push()` создавал второе system-сообщение. Плагин ЗАПАТЧЕН вручную (мержить в `output.system[0]`): `C:\Users\gel\.cache\opencode\packages\@dietrichgebert\ponytail@latest\node_modules\@dietrichgebert\ponytail\.opencode\plugins\ponytail.mjs`. Патч живёт в node_modules-кэше — **слетит при обновлении плагина**. Требуется перезапуск opencode (плагины грузятся при старте).
-- **graphify** — установлен глобально (скилл `~/.config/opencode/skills/graphify`, CLI/MCP `~/.local/bin/graphify*.exe`, глобальный граф `~/.graphify/global-graph.json`), в grok-phone-agent (`.opencode/plugins/graphify.js`, `.opencode/skills/graphify`) И в ЭТОМ проекте (см. секцию выше). Чтение файлов grok-phone-agent требует отдельного разрешения пользователя (ранее отклонено).
-
-## Сессия 2026-08-18 (консультация: Twilio Connect + запись + статистика) — зафиксировано
-- **Twilio Connect: в текущей модели только ДВА права** (проверено по docs.twilio.com/docs/iam/connect, dateModified 2026-08-13). Гранулярные scopes (get:calls и т.п.) ушли. Права: `post-all` (Charge account for usage) и `get-all` (Read all account data). Ставятся на Connect App целиком; смена → повторная авторизация пользователя. Нужен Deauthorize URL (серверный запрос при отзыве). Пользователь обязан быть на платном аккаунте; вы получаете AccountSid СУБАККАУНТА под приложение.
-- **Рекомендация для CallMax:** `post-all` — обязательно (исходящие POST /Calls, покупка номера, настройка webhook); `get-all` — опционально (только если тянуть логи/записи/usage API вместо вебхуков). Для входящих `post-all` не нужен (вебхук номера → TwiML), но номер купить = `post-all`.
-- **Запись звонков:** в нашем стеке (Voice Agent API) запись даёт AssemblyAI — `GET /v1/sessions/{id}` → артефакт `audio` (OGG/Opus, стерео left=пользователь, right=агент). Это предпочтительный путь (0 запросов к Twilio). Альтернативы: Twilio `<Record>`/`record="record-from-answer"` (скачивание требует `get-all`) или Media Streams (свой файл; см. TWILIO_MEDIA_STREAMS.md).
-- **Статистика звонков — без API-запросов к аккаунту клиента:** весь lifecycle уже идёт через наш бэкенд (входящий webhook, исходящий POST /Calls + StatusCallback initiated→ringing→in-progress→completed, Termination/session.ended сессии агента с длительностями). Пишем события в свою БД → агрегаты кодом. get-all нужен только для бэкфилла. Usage API Twilio не даёт разбивку по номерам — Twilio сам рекомендует свою копию данных.
-- **Нужны новые Prisma-модели:** `TwilioAccount` (Connect субакаунты), `Campaign`, `Call` (события звонков).
-- **Следующая сессия:** планирование вехи «Twilio Connect OAuth + номер + первый звонок через AssemblyAI Voice Agent» (отложено по просьбе пользователя). Стек напоминаю: Fastify/TS + Prisma backend, React/Vite frontend — НЕ переспрашивать.
 
 ## Сессия 2026-08-23 — локальный запуск dev/prod без Docker/WSL (завершена)
 
@@ -189,76 +170,86 @@
 - ✅ **Этап 1 РЕАЛИЗОВАН** (commit `493902e`, 27.08): 5 Prisma-моделей (`TwilioAccount, PhoneNumber, ExternalLlmModel, Agent, Call`) + миграция `add_stage1_media_streams` (через `altaria.proxy.rlwy.net:52182`); фронт — `Numbers(textarea) + Models + Inbound(горизонтальная строка) + Outbound stub` + редирект `campaigns->inbound`. Кнопки Save/Publish изначально disabled (каркас).
 - ✅ **Этап 2 РЕАЛИЗОВАН** (commit `d52f544`, 27.08): backend CRUD + AssemblyAI Voice Agent bridge (Media Streams). Из плана Этапа 2 **НЕ сделано**: скачка записей из `GET /v1/sessions` в R2 (поля `audioUrlTransient/recordingR2Key/timelineJson` в `Call` есть, но ничем не заполняются — см. frontier ниже).
 
-## Сессия 2026-08-27/28 — звонки: Этап 1 + Этап 2 реализованы (verified 2026-08-28 build agent)
+## Сессия 2026-09-06 (вечер) — WS-фикс задеплоен + скрипты диагностики AssemblyAI
 
-### Что реализовано (verified по коду + git log)
-- **Этап 1 — `493902e` (27.08):** 5 Prisma-моделей (`TwilioAccount, PhoneNumber, ExternalLlmModel, Agent, Call`) + миграция `20260827053655_add_stage1_media_streams` (накатана через `altaria.proxy.rlwy.net:52182`). Фронт: `Numbers.tsx` (textarea N номеров + `TWILIO_ACCOUNT_SID/TOKEN` один раз), `Models.tsx` (LLM-модели CRUD, write-only key), `Inbound.tsx` (горизонтальная строка create agent), `Outbound.tsx` (stub), `Campaigns.tsx` (legacy → редирект на inbound). Кнопки Save/Publish изначально disabled.
-- **Этап 2 — `d52f544` (27.08):** backend CRUD + AssemblyAI Voice Agent bridge (Media Streams). Реально работающий bridge, не каркас.
-- **Миграции (все накатаны):** `init` → `add_stage1_media_streams` → `add_agent_published_config` (`20260827123908`) → `add_agent_max_duration` (`20260827133749`).
+### WS-правки задеплоены (commit `a027bf9`)
+- Автодеплой Railway не срабатывал: **Railway GitHub App потерял доступ к репо** (вероятно, слетел при удалении дубль-сервиса). Пользователь переподключил repo → деплой `dc907688` SUCCESS = `a027bf9` (проверено через GraphQL API Railway: `deployment(id){meta{commitHash}}`).
+- GraphQL Railway: работает через `~/.railway/config.json` → `user.accessToken` → `https://backboard.railway.app/graphql/v2` (node-скриптом; `railway api` из PS 5.1 ломает кавычки; `projects` требует GitHub-OAuth вход, точечные запросы по ID работают).
+- MCP Railway умер в конце сессии (token expired) — CLI (`railway whoami`) живёт отдельно, работает.
+- Смоук: `/auth/me` 401 ок. `graphify update .` → 407 узлов, 547 рёбер.
 
-### Backend (verified файлы/эндпоинты)
-- `routes/agents.routes.ts`: `GET/POST/PUT/DELETE /api/agents` + `POST /api/agents/:id/publish` (создаёт/обновляет агента в AssemblyAI через `assemblyai/client.ts`, хранит `assemblyAgentId` + `publishedConfig` JSON; `decrypt(external.apiKeyEnc)` при публикации custom LLM).
-- `routes/twilio.routes.ts`: CRUD `/api/twilio-account` + `/api/phone-numbers` (шифрует `authTokenEnc`, валидирует E.164 через `GET api.twilio.com/.../IncomingPhoneNumbers`).
-- `routes/twilioMedia.routes.ts`: `GET/POST /twilio/voice` (TwiML: `<Connect><Stream>` или `<Dial>` busy-fallback), `GET /media-stream` (WS bridge ↔ AssemblyAI agents WS, relay `audio/pcmu` base64), `GET /api/calls`. Debug: `/debug/twilio-hits`, `/debug/calls`.
-- `routes/llmModels.routes.ts`: CRUD `/api/llm-models` (шифрует `apiKeyEnc`; `PUT` с пустым key → resend старого расшифрованного).
-- `server.ts`: `/debug/requests` — **логирует ВСЕ POST** (глобальный hit-log, добавлен `d9b4056`) — DEBUG-артефакт.
-- `assemblyai/client.ts`: обёртка AssemblyAI `/v1/agents` (токен `Bearer` — только для Voice Agent API).
-- `utils/crypto.ts`: **AES-256-GCM + `SESSION_SECRET`** — шифрование `authTokenEnc`/`apiKeyEnc` РЕАЛЬНО работает (схема-комментарий «plain stage 1 / encrypted stage 2» в `schema.prisma` — **устарел, удалить**).
+### Скрипты диагностики AssemblyAI (в `scripts/`, НЕ закоммичены)
+- `list-aai-agents.mjs` — `GET /v1/agents` + кросс-чек с БД (`Agent.assemblyAgentId`): живые/удалённые remote-агенты, MISSING REMOTE у БД-строк, remote-сироты без БД-строк. Ключ: env или `backend/.env`. Prisma через `createRequire('../backend/package.json')` (нет root package.json, ESM не читает NODE_PATH).
+- `list-agent-sessions.mjs <agentName> [limit]` — имя агента → БД → `assemblyAgentId` → `GET /v1/sessions?agent_id=...`: таблица сессий (id, время, длительность, статус, close_reason).
+- **Фидбек в AssemblyAI docs отправлен:** дока list-agents врёт — пишет `items:[]`, реально API возвращает `{agents:[...], has_more, response_metadata.next_cursor}`. Скрипт читает `agents ?? items`.
+- Deps-паттерн для обоих: `createRequire(new URL('../backend/package.json', import.meta.url))`.
 
-### Детали (fix-коммиты 27-28.08, verified по логу)
-- `48ac6ff` `feat(inbound)`: `maxDurationSeconds` (60-10800) + generic `end_call` tool (auto hangup через bridge-таймер).
-- `b32d7d2`: voice шлётся как `{voice_id}` объект в `/v1/agents`.
-- `2a7cae6`: `pcmu` ставится при создании агента, не в `session.update`.
-- `339ed10`: outbound test-call (lookup по `From`) — частично.
-- `1092271`/`cc68c6a`/`13d479d`/`132e2bc`/`3979042`/`1acf7e9`/`dc92660`/`d9b4056`: webhook-логи, E.164 нормализация, GET+POST voice, trailing-slash, WS incoming log, глобальный POST-log — **отладочные**, убрать до прода.
+### Реальное состояние аккаунта AssemblyAI (2026-09-06)
+- 3 remote-агента: `alexandra` (`539cdd58-...`, опубликован 06.09 17:14, синк с БД ОК), `agent6` (`3737cfae-...`), `agent5` (`aed3037c-...`) — **два последних сироты (нет строк в БД), кандидаты на удаление**.
+- Сессии: звонок пользователя 06.09 17:31 → `sess_6fcf...`, 11.4s, completed (client_end), agent=alexandra — **мост Twilio↔AAI работает end-to-end**.
+- Voice Agent WS-мост: `session.update {agent_id}` — подтверждено рабочим на проде.
 
-### Frontier (что НЕ сделано — verify перед следующей сессией)
-1. **Запись звонков не реализована:** нет `GET /v1/sessions` опроса, нет скачки `audio.ogg` в R2/Volume. Поля `Call.audioUrlTransient/recordingR2Key/timelineJson` пустуют. Самый большой оставшийся кусок Этапа 2.
-2. ✅ **Debug-эндпоинты за-gate-ены** (2026-08-28, build agent): `server.ts` global POST-лог + `/debug/requests`, `twilioMedia` `/debug/twilio-hits`+`/debug/calls` — регистрируются только при `NODE_ENV !== "production"`. На проде (Railway `NODE_ENV=production`) не загружаются. `config.nodeEnv` добавлено в `config.ts`.
-3. **fallbackStrategy:** активен только `forward`; `agent_pool`/`queue`/`voicemail` не реализованы (по плану — только forward на Этапе 1, но поле есть).
-4. **Outbound:** фронт stub, бэкенд только test-call lookup. Полный outbound (targets CSV, callerId, Start) — следующая веха.
-5. **Деплой voice-бэкенда:** коммиты 27-28.08 ещё НЕ подтверждены как задеплоенные в Railway — нужен `git push` (автодеплой `backend` после удаления лишнего сервиса `assemblyAiProject`) или `railway up`. Проверить статус.
-6. **Ротация `GOOGLE_CLIENT_SECRET`** (засветился ранее) — по желанию.
-7. ✅ **Схема-комментарии** `authTokenEnc`/`apiKeyEnc` поправлены (2026-08-28, build agent): AES-256-GCM via `utils/crypto.ts` (шифрование уже работает).
+### Осталось
+- **Закоммитить `scripts/` (2 файла) + удалить сирот agent5/agent6 из AssemblyAI** (незакрытые хвосты этой сессии)
+- Записи звонков → R2: `GET /v1/sessions/{id}` → artifacts (audio OGG pre-signed URL ~TTL, timeline JSON, metadata) — поля `audioUrlTransient/recordingR2Key/timelineJson` в `Call` не заполняются. Скрипт-основа уже есть (`list-agent-sessions.mjs` показывает session id).
+- GOOGLE_CLIENT_SECRET — не ротирован (пользователь сделает сам)
+- MCP Railway: перезапустить/перелогинить (token expired)
 
-### Проверки (recommendations, выполнены 2026-08-28 build agent)
-- `cd backend; npx prisma migrate status` (via proxy) → **4 миграции up to date** ✅
-- `npm --prefix backend test` → **10 passed** ✅
-- `npx tsc --noEmit` (backend) → **чисто** ✅
-- `npm --prefix frontend run build` → **284 kB, success** ✅
-- Debug-эндпоинты за-gate-ены (см. frontier 2) ✅
-  - Схема-комментарии поправлены (см. frontier 7) ✅
+## Сессия 2026-09-06 (утро) — SESSION_SECRET на проде + проверка старых хвостов
+- **assemblyAiProject дубль-сервис:** уже удалён пользователем ранее — в проекте `callmax` только `Postgres` + `backend`. Хвост закрыт.
+- **GOOGLE_CLIENT_SECRET НЕ ротирован** — тот же `GOCSPX-...` на проде Railway и в `backend/.env`. Пользователь сделает сам позже. Git-история чиста (секрет только в gitignored `.env`).
+- **SESSION_SECRET ротирован ✅:** на проде был плейсхолдер `generate-me-with-openssl-rand-hex-32`. Сгенерирован 64-hex через `RNGCryptoServiceProvider` (PS 5.1: `RandomNumberGenerator::Fill` и `::Create` не работают — использовать `New-Object System.Security.Cryptography.RNGCryptoServiceProvider`). Установлен через Railway MCP → редеплой SUCCESS (15:47 UTC), смоук `/auth/me` 401 ок. Все сесси инвалидированы (перелогин один раз).
+- Хвосты: GOOGLE_CLIENT_SECRET (юзер), ASSEMBLYAI_API_KEY тоже засветился в чате (ротация по желанию).
 
-## Сессия 2026-08-28 (build agent, продолжение) — диагностика звонка agent6 + /twilio/status + починка .mjs
+## Сессия 2026-09-04 — CORS + дашборд-баги + EN (завершена, commit `211cd37`)
+- **CORS резал все мутации на проде:** дефолт `@fastify/cors@11` = `GET,HEAD,POST` — `DELETE`/`PUT` падали на preflight (`callmax.pages.dev → backend-callmax-env`). Фикс: явные `methods` в `backend/src/server.ts`. Проверено `app.inject` (204 + ACAM с DELETE).
+- **Numbers:** SID префиллится из сохранённого аккаунта (обновление только токена разблокирует Save); `load()` на `allSettled` (один упавший GET не прячет второй список); `Deleting...` на кнопке.
+- **Inbound edit:** PUT-код был верен; добавлен показ `warning` (БД сохранена, синк в AssemblyAI упал).
+- **Дашборд RU→EN** (layout + Numbers/Inbound/Models/Overview/Outbound/Analytics/Settings; лендинг/Login/доки остались RU).
+- Проверено: `vite build` ok, `vitest` 10/10. Push `211cd37` → Pages пересоберётся сам; Railway должен задеплоить бэк (если нет — `railway up --service backend`, дубль `assemblyAiProject` перехватывает webhook).
+### Осталось (актуально на 06.09)
+- ~~Удалить лишний сервис `assemblyAiProject`~~ ✅ уже удалён пользователем
+- **GOOGLE_CLIENT_SECRET** — не ротирован (тот же на проде и локально), пользователь сделает сам; `ASSEMBLYAI_API_KEY` тоже засвечен — по желанию
+- НЕ закоммичено: `twilioMedia.routes.ts` (WS-правки), `tsconfig.app.tsbuildinfo`
+- Скачка записей `GET /v1/sessions` → R2 (поля `audioUrlTransient/recordingR2Key/timelineJson` в `Call` не заполняются)
 
-### Контекст
-Пользователь: входящий звонок на Twilio-номер `+14143386255` (агент `agent6`) воспроизвёл «роботизированный голос» вместо greeting агента. Прислал лог звонка SID `CA3b8a760a9ee3abd96534269e38a960bb` (From=To=+14143386255). Захотел понять: наш агент ответил или бот Twilio, и как получить больше логов.
+## Сессия 2026-09-07 — Twilio auto webhooks (VoiceUrl + StatusCallback + CallerNameLookup)
 
-### Диагноз (root cause)
-- **Наш агент НЕ отвечал.** В БД `Call` нет строки с `twilioCallSid=CA3b8a760…` → webhook `/twilio/voice` этот вызов не обрабатывал (код ВСЕГДА создаёт строку, даже в ветке no-agent). «Робот» — дефолт Twilio, не наш агент.
-- `agent6` полностью корректен: `status=active`, `assemblyAgentId=3737cfae-…` (опубликован ✅), `defaultNumber=+14143386255`, `voice=alba`, `llmMode=managed`. Тестовые звонки из `test_api_hit.mjs` (`CAtestFull123`, `CAf2f958…` и т.д., все с `agentId=agent6`) ЛЕЖАТ в БД → webhook + поиск агента работают, когда вызов доходит.
-- Значит реальный входящий не дошёл до `/twilio/voice`. Причина: либо backend был недоступен (деплой) в момент звонка, либо это артефакт самозвонка из `test_api_hit.mjs` (From=To).
-- **Проверено пользователем:** «A call comes in» в Twilio Console = `https://backend-callmax-env.up.railway.app/twilio/voice` (верно).
+### Цель
+Убрать ручную настройку webhook'ов в Twilio Console. Пользователь вводит SID/Token + номера → бэкенд сам выставляет `VoiceUrl`, `StatusCallback`, `VoiceCallerIdLookup` на каждом номере через Twilio REST API.
 
-### Что сделано в этой сессии
-1. **`backend/src/routes/twilioMedia.routes.ts` — добавлен `GET/POST /twilio/status`** (Twilio Status Callback). Логирует `callSid/CallStatus/from/to/duration` и на терминальных статусах (`completed/failed/busy/no-answer/canceled`) проставляет их в строку `Call` + `durationSeconds` (видно в `/dashboard` → Calls). Не трогает голосовой хендлер. `tsc` чисто.
-2. **Зафиксировано в AGENTS/Twilio:** «Call status changes» НАДО ставить на `/twilio/status` (POST), НЕ на `/twilio/voice` (иначе status-callback попадёт в голосовой хендлер и создаст мусорные строки). «Primary handler fails» — можно пусто/дублировать, бесполезно для логов.
-3. **Починка `.mjs`:**
-   - `check_latest5.mjs` — переписан: теперь просто `prisma.call.findMany` (последние 10) с именем агента. Без расшифровки Twilio-токена (раньше ломался на импорте `.ts` + плейсхолдер-секрете).
-   - `test_api_hit.mjs` — переписан: симулирует Twilio voice-webhook POST (`From/To=+14143386255`, `CallSid=TEST…`) в `BACKEND_URL` (default `http://localhost:3000`), затем поллит БД на созданную строку. Без Twilio-creds, без гейтнутых `/debug/*`. `node --check` ок на обоих.
+### Что реализовано (все 10 шагов плана `.opencode/plans/2026-09-07_120000-twilio-auto-webhooks.md`)
 
-### Коммит / деплой
-- До этого в сессии (build agent) уже запушено: `6aced6c` (debug gating/config) + `62cca1e` (agent edit + delete с AssemblyAI remote cleanup) → `d9b4056..62cca1e main`. Cloudflare + Railway автодеплой.
-- НОВЫЙ коммит (этот): `/twilio/status` + починка `.mjs` + этот session-memory. После push Railway задеплоит `/twilio/status` автоматом (path-фильтр backend/).
+**Backend:**
+1. **Prisma**: `PhoneNumber.callerNameLookup Boolean @default(false)` — миграция `20260907124649_add_caller_name_lookup` применена.
+2. **`backend/src/config.ts`**: добавлен `twilioApiBase` (default `https://api.twilio.com`).
+3. **`backend/src/twilio/client.ts`**: тонкий REST-клиент (fetch + Basic auth `sid:token`) — `findIncomingPhoneNumber` (GET by E.164) + `updateIncomingPhoneNumber` (POST form-urlencoded `VoiceUrl`, `StatusCallback`, `VoiceCallerIdLookup`). `TwilioApiError` с кодом/сообщением.
+4. **`backend/src/twilio/webhooks.ts`**: хелперы `buildVoiceUrl`, `buildStatusUrl`, `isOurWebhook`, `isForeignWebhook`.
+5. **`backend/src/routes/twilio.routes.ts`**:
+   - `POST /api/phone-numbers` — переработан: `GET IncomingPhoneNumbers?PhoneNumber=...` → если чужой VoiceUrl → `foreign_webhook` (409), если наш/пустой → `updateIncomingPhoneNumber` + save `twilioSid` + `callerNameLookup`. 207 multi-status для батчей. Пауза 50ms между запросами (avoid 429).
+   - `POST /:id/reconfigure` — для существующих номеров без `twilioSid` или без наших webhook'ов. 409 если чужой.
+   - `POST /:id/override` — force-перезапись чужого webhook (после UI-подтверждения).
+   - `PUT /:id` — toggle `callerNameLookup` + sync в Twilio.
+   - `GET /api/phone-numbers` — отдаёт `callerNameLookup` + `twilioSid` (UI сам решает про badge).
+6. **`.env.example`**: добавлен комментированный `TWILIO_API_BASE`.
 
-### Следующая сессия (продолжение проверки звонков)
-- **Шаг 1:** пользователь ставит в Twilio Console «Call status changes» → `https://backend-callmax-env.up.railway.app/twilio/status` (HTTP POST).
-- **Шаг 2:** перезвонить на `+14143386255` **с другого телефона** (не From=To). Ожидаем: агент `agent6` голосом `alba` отвечает greeting.
-- **Шаг 3:** проверить `/dashboard` → Calls: строка с агентом `agent6`, статус от Twilio (completed/failed/busy/no-answer).
-- **Если не работает:** смотреть Railway logs на `twilio voice incoming` / `twilio status callback` (но Railway MCP сейчас `Unauthorized` — пользователю надо ре-авторизовать `railway` CLI или смотреть в Railway Dashboard). Также убедиться, что `agent6` опубликован (assemblyAgentId задан) и номер привязан.
-- `check_latest5.mjs` / `test_api_hit.mjs` — локальные диагностические скрипты (нужен `DATABASE_URL` + запущенный backend для `test_api_hit`).
+**Frontend:**
+7. **`frontend/src/lib/api.ts`**: `addPhoneNumbers(phoneNumbers, callerNameLookup?)`, `reconfigurePhoneNumber(id)`, `overridePhoneNumber(id)`, `updatePhoneNumber(id, { callerNameLookup, friendlyName })`. Типы обновлены.
+8. **`frontend/src/theme/button/Button.tsx`**: добавлен `loading?: boolean` prop + спиннер.
+9. **`frontend/src/pages/dashboard/Numbers.tsx`**:
+   - Булк-форма: чекбокс **Caller Name Lookup** (CNAM).
+   - Таблица: колонка **Caller Name Lookup** (чекбокс per-row, debounced PUT).
+   - Колонка **Webhook**: если нет `twilioSid` → badge «Not configured» + кнопка «Configure now» (`reconfigure`); если 409 → баннер с URL + кнопка «Override».
+   - Кнопка Delete использует `loading` спиннер.
+10. **README.md**: добавлена секция «Twilio Phone Numbers — автонастройка webhooks», обновлён статус.
 
-### Заметки
-- Railway MCP `Unauthorized` — нельзя читать Railway logs напрямую из агента.
-- Twilio-токен в БД шифруется `SESSION_SECRET` прод-секретом; локально расшифровать нельзя (локальный `SESSION_SECRET` другой, нет `TWILIO_*` creds в `.env`).
-- Режим: ponytail full + build mode активен. Debug-эндпоинты (`/debug/*`, global POST-log) за-gate-ены на `NODE_ENV!=="production"`.
+**Верификация:**
+- `backend: npm run build` — OK (prisma generate + tsc)
+- `frontend: npm run build` — OK (tsc + vite build, 288 kB gzip 88 kB)
+
+### Открытые вопросы / follow-up (ponytail: deferred)
+- **Тесты**: `// ponytail: tests deferred — add vitest fetch-mock suite when first caller hits a real edge case`. Спека в плане.
+- **CNAM на Twilio**: если у юзера нет подключённого CNAM Lookup add-on, Twilio может вернуть ошибку/проигнорировать флаг. Проверить живым тестом; UX: если `update` упал именно на `VoiceCallerIdLookup=true` → ставим voice/status, флаг сохраняем локально, UI «Caller Name Lookup not provisioned in your Twilio account».
+- **Backfill**: кнопка в UI (не silent auto-fix). Если >50% номеров «не настроены» — добавить миграционный скрипт.
+- **EU region** (`api.eu.twilio.com`) — отложено.
+- **Twilio Connect OAuth / subaccounts** — out of scope (one-account-per-user остаётся).

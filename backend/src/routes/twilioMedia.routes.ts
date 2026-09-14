@@ -2,6 +2,9 @@ import type { FastifyPluginAsync } from "fastify";
 import type { Config } from "../config.js";
 import { prisma } from "../db/client.js";
 import { authGuard } from "../auth/middleware.js";
+import { normalizeOptParam, parseCallPrice, parseDirectionParam, shouldLookupCallerName, type DirectionFilter } from "../twilio/callDetails.js";
+import { fetchCallerName, fetchCallPrice } from "../twilio/client.js";
+import { decrypt } from "../utils/crypto.js";
 import WebSocket from "ws";
 
 // Twilio Media Streams ↔ AssemblyAI Voice Agent bridge (Media Streams, not SIP)
@@ -45,6 +48,8 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     const toNorm = to.startsWith("+") ? to : to ? `+${to}` : "";
     const fromLookup = fromNorm;
     const toLookup = toNorm;
+    const fromCountry = normalizeOptParam(body?.FromCountry ?? query?.FromCountry);
+    const callerName = normalizeOptParam(body?.CallerName ?? query?.CallerName);
     app.log.info({ body, query, callSid, from: fromLookup, to: toLookup, headers: req.headers }, "twilio voice incoming");
     const hit: Record<string, unknown> = { ts: new Date().toISOString(), body, query, to: toLookup, from: fromLookup, callSid, toRaw, fromRaw };
     twilioHits.push(hit as never);
@@ -59,8 +64,8 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
         agent = await prisma.agent.findFirst({ where: { userId: pn.userId, status: "active", assemblyAgentId: { not: null } }, orderBy: { updatedAt: "desc" } });
       }
     }
-    // fallback for outbound test: lookup by From if To not matched (e.g., From=+14143..., To=+995...)
-    if (!agent && from) {
+    // fallback for outbound test: lookup by From only when To matched nothing (e.g., From=+14143..., To=+995...)
+    if (!pn && from) {
       const pnFrom = await prisma.phoneNumber.findFirst({ where: { phoneNumber: from } });
       if (pnFrom) {
         pn = pnFrom;
@@ -91,9 +96,13 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
               status: "no-agent",
               from: from || "unknown",
               to: to || pn?.phoneNumber || "",
+              fromCountry,
+              callerName,
             },
           });
-        } catch {}
+        } catch (e) {
+          app.log.warn({ callSid, err: String(e) }, "twilio voice no-agent audit write failed");
+        }
       }
       reply.type("text/xml");
       return twimlResponse(`<Say>Agent not configured. Please contact support.</Say><Hangup/>`);
@@ -117,6 +126,8 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
               status: "busy-forwarded",
               from: from || "unknown",
               to: to || pn?.phoneNumber || "",
+              fromCountry,
+              callerName,
             },
           });
           reply.type("text/xml");
@@ -142,8 +153,27 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
           status: "in-progress",
           from: from || "unknown",
           to: to || pn?.phoneNumber || "",
+          fromCountry,
+          callerName,
         },
       });
+    }
+
+    // ponytail: CNAM dip result usually arrives as CallerName in the webhook;
+    // Lookup v2 is only the fallback when the flag is on but the name came back empty (US/NANP only).
+    if (shouldLookupCallerName(callerName, pn?.callerNameLookup ?? false, fromNorm)) {
+      void (async () => {
+        try {
+          const acc = await prisma.twilioAccount.findUnique({ where: { userId: agent.userId } });
+          if (!acc) return;
+          const name = await fetchCallerName(
+            config, acc.accountSid, decrypt(acc.authTokenEnc, config.sessionSecret), fromNorm,
+          );
+          if (name) await prisma.call.update({ where: { id: call.id }, data: { callerName: name } });
+        } catch (e) {
+          app.log.warn({ callId: call.id, err: String(e) }, "caller name lookup failed");
+        }
+      })();
     }
 
     // ponytail: & must be &amp; inside XML attr, else Twilio 12100 parse failure
@@ -161,6 +191,52 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
 
   // Twilio Status Callback — fires on call status changes (initiated/ringing/answered/completed/failed/busy/no-answer).
   // Logs Twilio's view of the call and records terminal status into the Call row (visible in /dashboard Calls).
+  // ponytail: in-memory retries only (30s, 5min). A restart between call end and backfill
+  // leaves cost NULL — acceptable per spec; a future backfill script can cover WHERE cost IS NULL.
+  function backfillCallCost(
+    callId: string,
+    userId: string,
+    callSid: string,
+    attempt: number,
+  ): void {
+    const delays = [0, 30_000, 300_000];
+    const run = async () => {
+      try {
+        const acc = await prisma.twilioAccount.findUnique({ where: { userId } });
+        if (!acc) return;
+        const data = await fetchCallPrice(
+          config, acc.accountSid, decrypt(acc.authTokenEnc, config.sessionSecret), callSid,
+        );
+        const parsed = parseCallPrice(data);
+        if (parsed) {
+          await prisma.call.update({
+            where: { id: callId }, data: { cost: parsed.cost, costUnit: parsed.costUnit },
+          });
+          return;
+        }
+        if (attempt + 1 < delays.length) scheduleNext();
+        else app.log.warn({ callId, callSid }, "call price still null after retries");
+      } catch (e) {
+        const status = (e as { status?: number }).status;
+        if (status !== undefined && status >= 400 && status < 500 && status !== 429) {
+          app.log.warn({ callId, callSid, err: String(e) }, "call price fetch refused, not retrying");
+          return;
+        }
+        if (attempt + 1 < delays.length) scheduleNext();
+        else app.log.warn({ callId, callSid, err: String(e) }, "call price fetch failed after retries");
+      }
+    };
+    const scheduleNext = () => {
+      const t = setTimeout(() => backfillCallCost(callId, userId, callSid, attempt + 1), delays[attempt + 1]);
+      if (typeof (t as unknown as { unref?: unknown }).unref === "function") {
+        (t as unknown as { unref: () => void }).unref();
+      }
+    };
+    // ponytail: the first call runs now (delays[0] = 0 documents that); delayed invocations
+    // re-enter here after their timeout and must also run — hence unconditional.
+    void run();
+  }
+
   async function handleTwilioStatus(req: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply) {
     const b = (req.body as Record<string, string> | undefined) ?? {};
     const callSid = String(b?.CallSid ?? "");
@@ -172,7 +248,17 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     const terminal = ["completed", "failed", "busy", "no-answer", "canceled"];
     if (callSid && terminal.includes(status)) {
       try {
-        await prisma.call.updateMany({ where: { twilioCallSid: callSid }, data: { status, durationSeconds: duration } });
+        const existing = await prisma.call.findFirst({ where: { twilioCallSid: callSid } });
+        if (!existing) { reply.type("text/xml"); return twimlResponse(""); }
+        const patch: Record<string, unknown> = { status, durationSeconds: duration };
+        // ponytail: status callback repeats geo/CNAM params — only fill gaps, never overwrite voice-time values.
+        const statusCountry = normalizeOptParam(b?.FromCountry);
+        const statusCaller = normalizeOptParam(b?.CallerName);
+        if (!existing.fromCountry && statusCountry) patch.fromCountry = statusCountry;
+        if (!existing.callerName && statusCaller) patch.callerName = statusCaller;
+        await prisma.call.update({ where: { id: existing.id }, data: patch });
+        // ponytail: price is absent from webhooks — lazy backfill from the Call Resource, never blocking the 200.
+        if (!existing.cost) backfillCallCost(existing.id, existing.userId, callSid, 0);
       } catch (e) {
         app.log.warn({ callSid, err: String(e) }, "twilio status update failed");
       }
@@ -493,11 +579,18 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
   });
 
   // Simple calls list for dashboard (inbound analytics placeholder)
-  app.get("/api/calls", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req) => {
+  app.get("/api/calls", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
     const url = new URL(req.url, `http://${req.headers.host}`);
+    let direction: DirectionFilter;
+    try {
+      direction = parseDirectionParam(url.searchParams.get("direction"));
+    } catch {
+      return reply.code(400).send({ error: "invalid direction (expected inbound|outbound)", code: "invalid_direction" });
+    }
     const agentId = url.searchParams.get("agentId");
     const where: Record<string, unknown> = { userId: req.userId! };
     if (agentId) where.agentId = agentId;
+    if (direction !== "all") where.direction = direction;
     const calls = await prisma.call.findMany({ where: where as never, orderBy: { createdAt: "desc" }, take: 50, include: { agent: { select: { name: true } } } });
     return { calls };
   });

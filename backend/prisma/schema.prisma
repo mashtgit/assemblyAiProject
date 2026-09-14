@@ -117,6 +117,10 @@ model Call {
   status            String // queued | ringing | in-progress | completed | failed | no-answer | busy-forwarded
   from              String
   to                String
+  fromCountry       String?
+  callerName        String?
+  cost              String?
+  costUnit          String?
   durationSeconds   Int?
   transcriptText    String?  @db.Text
   timelineJson      Json?

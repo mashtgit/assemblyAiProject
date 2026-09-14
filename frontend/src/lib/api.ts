@@ -103,7 +103,13 @@ export const api = {
   publishAgent: (id: string) =>
     request<{ agent: Agent; assemblyAgentId: string }>(`/api/agents/${id}/publish`, { method: "POST" }),
 
-  getCalls: (agentId?: string) => request<{ calls: CallRow[] }>(`/api/calls${agentId ? `?agentId=${agentId}` : ""}`),
+  getCalls: (direction?: "inbound" | "outbound", agentId?: string) => {
+    const q = new URLSearchParams();
+    if (direction) q.set("direction", direction);
+    if (agentId) q.set("agentId", agentId);
+    const qs = q.toString();
+    return request<{ calls: CallRow[] }>(`/api/calls${qs ? `?${qs}` : ""}`);
+  },
 };
 
 // ponytail: minimal types for stage2
@@ -134,6 +140,12 @@ export type CallRow = {
   id: string;
   from: string;
   to: string;
+  fromCountry: string | null;
+  callerName: string | null;
+  cost: string | null;
+  costUnit: string | null;
+  durationSeconds: number | null;
+  transcriptText: string | null;
   status: string;
   direction: string;
   createdAt: string;

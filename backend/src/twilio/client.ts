@@ -67,3 +67,41 @@ export async function updateIncomingPhoneNumber(
   const d = await res.json() as { sid: string; phone_number: string; voice_url: string | null; status_callback: string | null; voice_caller_id_lookup?: boolean; friendly_name: string | null };
   return { sid: d.sid, phoneNumber: d.phone_number, voiceUrl: d.voice_url, statusCallback: d.status_callback, voiceCallerIdLookup: Boolean(d.voice_caller_id_lookup), friendlyName: d.friendly_name };
 }
+
+export interface CallPrice {
+  price: string | null;
+  priceUnit: string | null;
+  duration: string | null;
+}
+
+export async function fetchCallPrice(
+  cfg: Config, accountSid: string, authToken: string, callSid: string,
+): Promise<CallPrice> {
+  const url = `${cfg.twilioApiBase}/2010-04-01/Accounts/${accountSid}/Calls/${encodeURIComponent(callSid)}.json`;
+  const res = await fetch(url, { headers: { authorization: basicAuthHeader(accountSid, authToken) } });
+  if (!res.ok) {
+    const j = await res.json().catch(() => ({})) as { code?: number; message?: string };
+    throw new TwilioApiError(res.status, j.code ?? null, j.message ?? `twilio ${res.status}`);
+  }
+  const d = await res.json() as { price?: unknown; price_unit?: unknown; duration?: unknown };
+  return {
+    price: typeof d.price === "string" ? d.price : null,
+    priceUnit: typeof d.price_unit === "string" ? d.price_unit : null,
+    duration: typeof d.duration === "string" ? d.duration : null,
+  };
+}
+
+export async function fetchCallerName(
+  _cfg: Config, accountSid: string, authToken: string, e164: string,
+): Promise<string | null> {
+  // ponytail: Lookup v2 is a fixed host, not twilioApiBase (no EU variant for v2 lookup documented).
+  const url = `https://lookups.twilio.com/v2/PhoneNumbers/${encodeURIComponent(e164)}?Fields=caller_name`;
+  const res = await fetch(url, { headers: { authorization: basicAuthHeader(accountSid, authToken) } });
+  if (!res.ok) {
+    const j = await res.json().catch(() => ({})) as { code?: number; message?: string };
+    throw new TwilioApiError(res.status, j.code ?? null, j.message ?? `twilio ${res.status}`);
+  }
+  const d = await res.json() as { caller_name?: { caller_name?: unknown } | null };
+  const name = d.caller_name?.caller_name;
+  return typeof name === "string" && name.trim() !== "" ? name : null;
+}

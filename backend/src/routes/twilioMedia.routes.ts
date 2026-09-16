@@ -4,6 +4,7 @@ import { prisma } from "../db/client.js";
 import { authGuard } from "../auth/middleware.js";
 import { normalizeOptParam, parseCallPrice, parseDirectionParam, shouldLookupCallerName, type DirectionFilter } from "../twilio/callDetails.js";
 import { fetchCallerName, fetchCallPrice } from "../twilio/client.js";
+import { joinTranscriptSentences, startCallRecording, submitBatchTranscription } from "../twilio/voiceConfigs.js";
 import { decrypt } from "../utils/crypto.js";
 import WebSocket from "ws";
 
@@ -157,6 +158,23 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
           callerName,
         },
       });
+      // ponytail: start Twilio recording ONLY on the create path — retries hit the
+      // findFirst branch above and must not start a second recording. Fire-and-forget:
+      // the TwiML response below must go out even if the Recording API is down.
+      if (agent.callRecord && agent.recordingConfigId && callSid) {
+        void (async () => {
+          try {
+            const acc = await prisma.twilioAccount.findUnique({ where: { userId: agent.userId } });
+            if (!acc) return;
+            await startCallRecording(
+              config, acc.accountSid, decrypt(acc.authTokenEnc, config.sessionSecret),
+              callSid, agent.recordingConfigId!, `${config.publicBaseUrl}/twilio/recording-callback`,
+            );
+          } catch (e) {
+            app.log.warn({ callSid, err: String(e) }, "call recording start failed");
+          }
+        })();
+      }
     }
 
     // ponytail: CNAM dip result usually arrives as CallerName in the webhook;
@@ -269,6 +287,79 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
 
   app.get("/twilio/status", handleTwilioStatus);
   app.post("/twilio/status", handleTwilioStatus);
+
+  // Recording status callback (RecordingStatusCallbackEvent=completed only).
+  // Stores the RecordingSid, then submits batch transcription when the agent wants it.
+  async function handleRecordingCallback(req: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply) {
+    const b = (req.body as Record<string, string> | undefined) ?? {};
+    const callSid = String(b?.CallSid ?? "");
+    const recordingSid = String(b?.RecordingSid ?? "");
+    const status = String(b?.RecordingStatus ?? "");
+    app.log.info({ callSid, recordingSid, status }, "twilio recording callback");
+    if (callSid && recordingSid && status === "completed") {
+      try {
+        const existing = await prisma.call.findFirst({ where: { twilioCallSid: callSid } });
+        if (existing) {
+          await prisma.call.update({ where: { id: existing.id }, data: { twilioRecordingSid: recordingSid } });
+          // ponytail: transcription submit is fire-and-forget (never block the 200);
+          // failures land in logs, the RE sid stays on the row for a manual retry.
+          if (existing.agentId) {
+            void (async () => {
+              try {
+                const agent = await prisma.agent.findUnique({ where: { id: existing.agentId! } });
+                if (!agent?.callTranscript || !agent.transcriptionConfigId) return;
+                const acc = await prisma.twilioAccount.findUnique({ where: { userId: existing.userId } });
+                if (!acc) return;
+                await submitBatchTranscription(
+                  acc.accountSid, decrypt(acc.authTokenEnc, config.sessionSecret),
+                  agent.transcriptionConfigId, recordingSid, existing.from, existing.to,
+                );
+              } catch (e) {
+                app.log.warn({ callSid, recordingSid, err: String(e) }, "batch transcription submit failed");
+              }
+            })();
+          }
+        }
+      } catch (e) {
+        app.log.warn({ callSid, err: String(e) }, "twilio recording callback update failed");
+      }
+    }
+    reply.type("text/xml");
+    return twimlResponse("");
+  }
+
+  app.get("/twilio/recording-callback", handleRecordingCallback);
+  app.post("/twilio/recording-callback", handleRecordingCallback);
+  app.get("/twilio/recording-callback/", handleRecordingCallback);
+  app.post("/twilio/recording-callback/", handleRecordingCallback);
+
+  // Batch transcription webhook (JSON body from voice.twilio.com).
+  // ponytail: store the transcript even if the agent flag was turned off mid-flight —
+  // the job was already paid for on the user's Twilio bill.
+  async function handleTranscriptCallback(req: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply) {
+    const b = (req.body as { status?: unknown; sourceId?: unknown; sentences?: Array<{ text?: unknown }> } | undefined) ?? {};
+    const status = String(b?.status ?? "");
+    const sourceId = String(b?.sourceId ?? "");
+    app.log.info({ status, sourceId }, "twilio transcript callback");
+    if (status === "completed" && sourceId) {
+      try {
+        const text = joinTranscriptSentences({ sentences: b.sentences });
+        if (text) {
+          await prisma.call.updateMany({ where: { twilioRecordingSid: sourceId }, data: { transcriptText: text } });
+        }
+      } catch (e) {
+        app.log.warn({ sourceId, err: String(e) }, "twilio transcript store failed");
+      }
+    } else if (status === "failed") {
+      app.log.warn({ sourceId }, "twilio batch transcription failed");
+    }
+    return reply.code(200).send({ received: true });
+  }
+
+  app.get("/twilio/transcript", handleTranscriptCallback);
+  app.post("/twilio/transcript", handleTranscriptCallback);
+  app.get("/twilio/transcript/", handleTranscriptCallback);
+  app.post("/twilio/transcript/", handleTranscriptCallback);
 
   // WebSocket endpoint for Twilio Media Streams (bidirectional)
   // Fastify websocket plugin must be registered before this (in server.ts)

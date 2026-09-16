@@ -87,13 +87,13 @@ export const api = {
   getAgents: () => request<{ agents: Agent[] }>("/api/agents"),
   getAgent: (id: string) => request<{ agent: Agent & { publishedConfig?: unknown; publishedAt?: string } }>(`/api/agents/${id}`),
   createAgent: (data: Record<string, unknown>) =>
-    request<{ agent: Agent }>("/api/agents", {
+    request<{ agent: Agent; autoEnabled?: string[]; autoDisabled?: string[] }>("/api/agents", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(data),
     }),
   updateAgent: (id: string, data: Record<string, unknown>) =>
-    request<{ agent: Agent; warning?: string }>(`/api/agents/${id}`, {
+    request<{ agent: Agent; warning?: string; autoEnabled?: string[]; autoDisabled?: string[] }>(`/api/agents/${id}`, {
       method: "PUT",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(data),
@@ -129,6 +129,7 @@ export type Agent = {
   maxDurationSeconds: number;
   fallbackStrategy: string;
   callRecord: boolean;
+  callTranscript: boolean;
   assemblyAgentId: string | null;
   publishedConfig?: unknown;
   publishedAt?: string | null;

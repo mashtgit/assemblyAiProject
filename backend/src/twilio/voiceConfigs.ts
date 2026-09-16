@@ -1,0 +1,177 @@
+import type { Config } from "../config.js";
+import { TwilioApiError } from "./client.js";
+
+// Shared per-account voice configs, auto-provisioned by the backend.
+// ponytail: one shared config per account (not per agent) — on-demand transcription
+// needs no attach/detach, so sharing removes an entire class of conflicts.
+// Our configs are found by unique_name; anything else in the account is never touched.
+export const RECORDING_CONFIG_NAME = "callmax-rec";
+export const TRANSCRIPTION_CONFIG_NAME = "callmax-trx";
+
+const VOICE_BASE = "https://voice.twilio.com";
+
+function basicAuthHeader(sid: string, token: string): string {
+  return "Basic " + Buffer.from(`${sid}:${token}`).toString("base64");
+}
+
+async function throwIfError(res: Response, what: string): Promise<never> {
+  const j = await res.json().catch(() => ({})) as { code?: number; message?: string };
+  throw new TwilioApiError(res.status, j.code ?? null, j.message ?? `${what} ${res.status}`);
+}
+
+// --- flag transitions (pure: transcript requires record) ---
+export interface MediaFlags {
+  callRecord: boolean;
+  callTranscript: boolean;
+}
+
+export interface ResolvedMediaFlags extends MediaFlags {
+  autoEnabled: string[];
+  autoDisabled: string[];
+}
+
+export function resolveMediaFlags(existing: MediaFlags, requested: MediaFlags): ResolvedMediaFlags {
+  if (existing.callRecord && !requested.callRecord) {
+    // record turned off -> transcript cannot survive without a recording
+    return {
+      callRecord: false,
+      callTranscript: false,
+      autoEnabled: [],
+      autoDisabled: requested.callTranscript ? ["callTranscript"] : [],
+    };
+  }
+  const callTranscript = requested.callTranscript;
+  const callRecord = requested.callRecord || callTranscript;
+  return {
+    callRecord,
+    callTranscript,
+    autoEnabled: callTranscript && !requested.callRecord ? ["callRecord"] : [],
+    autoDisabled: [],
+  };
+}
+
+// --- transcript webhook payload ---
+export function joinTranscriptSentences(payload: { sentences?: Array<{ text?: unknown }> }): string {
+  const list = payload.sentences ?? [];
+  return list
+    .map((s) => (typeof s.text === "string" ? s.text.trim() : ""))
+    .filter((t) => t !== "")
+    .join(" ");
+}
+
+// --- voice configuration provisioning ---
+interface VoiceConfigSummary {
+  id: string;
+  unique_name: string;
+  configuration: Record<string, unknown>;
+}
+
+async function listVoiceConfigs(
+  kind: "Recording" | "Transcription", accountSid: string, authToken: string,
+): Promise<VoiceConfigSummary[]> {
+  const res = await fetch(`${VOICE_BASE}/v2/Configurations/${kind}?pageSize=100`, {
+    headers: { authorization: basicAuthHeader(accountSid, authToken) },
+  });
+  if (!res.ok) await throwIfError(res, `list ${kind} configs`);
+  const data = await res.json() as { content?: VoiceConfigSummary[] };
+  return data.content ?? [];
+}
+
+export async function ensureRecordingConfig(
+  accountSid: string, authToken: string, statusCallbackUrl: string,
+): Promise<{ id: string; created: boolean }> {
+  const found = (await listVoiceConfigs("Recording", accountSid, authToken))
+    .find((c) => c.unique_name === RECORDING_CONFIG_NAME);
+  if (found) return { id: found.id, created: false };
+  const res = await fetch(`${VOICE_BASE}/v2/Configurations/Recording`, {
+    method: "POST",
+    headers: { authorization: basicAuthHeader(accountSid, authToken), "content-type": "application/json" },
+    body: JSON.stringify({
+      unique_name: RECORDING_CONFIG_NAME,
+      description: "CallMax shared recording configuration (auto-provisioned)",
+      configuration: {
+        configurationType: "Recording",
+        // ponytail: dual always — batch transcription requires dual-channel anyway
+        compositionPolicy: { channels: "dual", trim: "do-not-trim", track: "both" },
+        callRecordingStatusCallback: { url: statusCallbackUrl, method: "POST", events: ["completed"] },
+      },
+    }),
+  });
+  if (!res.ok) await throwIfError(res, "create recording config");
+  const data = await res.json() as { id: string };
+  return { id: data.id, created: true };
+}
+
+export async function ensureTranscriptionConfig(
+  accountSid: string, authToken: string, statusCallbackUrl: string,
+): Promise<{ id: string; created: boolean }> {
+  const found = (await listVoiceConfigs("Transcription", accountSid, authToken))
+    .find((c) => c.unique_name === TRANSCRIPTION_CONFIG_NAME);
+  if (found) return { id: found.id, created: false };
+  const res = await fetch(`${VOICE_BASE}/v2/Configurations/Transcription`, {
+    method: "POST",
+    headers: { authorization: basicAuthHeader(accountSid, authToken), "content-type": "application/json" },
+    body: JSON.stringify({
+      unique_name: TRANSCRIPTION_CONFIG_NAME,
+      description: "CallMax shared batch transcription (auto-provisioned)",
+      configuration: {
+        configurationType: "Transcription",
+        transcriptionEngine: "twilio_managed",
+        // ponytail: speechModel omitted — Twilio sets it automatically for twilio_managed
+        language: "en-US",
+        transcriptionStatusCallback: { url: statusCallbackUrl, method: "POST" },
+        participantDefaults: [
+          { audioChannelIndex: 1, type: "AI_AGENT" },
+          { audioChannelIndex: 2, type: "CUSTOMER" },
+        ],
+      },
+    }),
+  });
+  if (!res.ok) await throwIfError(res, "create transcription config");
+  const data = await res.json() as { id: string };
+  return { id: data.id, created: true };
+}
+
+// --- call-time recording + transcription ---
+export async function startCallRecording(
+  cfg: Config, accountSid: string, authToken: string,
+  callSid: string, recordingConfigId: string, statusCallbackUrl: string,
+): Promise<{ sid: string }> {
+  const url = `${cfg.twilioApiBase}/2010-04-01/Accounts/${accountSid}/Calls/${encodeURIComponent(callSid)}/Recordings.json`;
+  const body = new URLSearchParams({
+    RecordingConfigurationId: recordingConfigId,
+    RecordingStatusCallback: statusCallbackUrl,
+    RecordingStatusCallbackEvent: "completed",
+    RecordingStatusCallbackMethod: "POST",
+  });
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { authorization: basicAuthHeader(accountSid, authToken), "content-type": "application/x-www-form-urlencoded" },
+    body,
+  });
+  if (!res.ok) await throwIfError(res, "start call recording");
+  const data = await res.json() as { sid: string };
+  return { sid: data.sid };
+}
+
+export async function submitBatchTranscription(
+  accountSid: string, authToken: string,
+  transcriptionConfigId: string, sourceRecordingSid: string,
+  customerAddress: string, agentAddress: string,
+): Promise<{ id: string }> {
+  const res = await fetch(`${VOICE_BASE}/v3/Transcriptions`, {
+    method: "POST",
+    headers: { authorization: basicAuthHeader(accountSid, authToken), "content-type": "application/json" },
+    body: JSON.stringify({
+      transcriptionConfigurationId: transcriptionConfigId,
+      sourceId: sourceRecordingSid,
+      participants: [
+        { audioChannelIndex: 1, type: "AI_AGENT", address: agentAddress },
+        { audioChannelIndex: 2, type: "CUSTOMER", address: customerAddress },
+      ],
+    }),
+  });
+  if (!res.ok) await throwIfError(res, "submit batch transcription");
+  const data = await res.json() as { transcription: { id: string } };
+  return { id: data.transcription.id };
+}

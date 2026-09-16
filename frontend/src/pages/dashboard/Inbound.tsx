@@ -28,6 +28,7 @@ export default function Inbound() {
   const [maxDuration, setMaxDuration] = useState(180);
   const [fallback, setFallback] = useState("forward");
   const [callRecord, setCallRecord] = useState(false);
+  const [callTranscript, setCallTranscript] = useState(false);
 
   async function load() {
     try {
@@ -76,6 +77,7 @@ export default function Inbound() {
     setMaxDuration(a.maxDurationSeconds);
     setFallback(a.fallbackStrategy);
     setCallRecord(a.callRecord);
+    setCallTranscript(a.callTranscript);
     setEditingId(a.id);
     setShowForm(true);
   }
@@ -84,7 +86,7 @@ export default function Inbound() {
     setName(""); setGreeting(""); setPrompt("");
     setDefaultNumberId(""); setReserveNumberId("");
     setVoice("alba"); setLlmValue("managed");
-    setMaxConcurrent(1); setMaxDuration(180); setFallback("forward"); setCallRecord(false);
+    setMaxConcurrent(1); setMaxDuration(180); setFallback("forward"); setCallRecord(false); setCallTranscript(false);
     setEditingId(null);
   }
 
@@ -92,6 +94,11 @@ export default function Inbound() {
     setErr("");
     const llm = resolveLlm();
     if (maxDuration < 60 || maxDuration > 10800) { setErr("maxDuration 60–10800 sec"); return; }
+    const mediaNotes = (r: { warning?: string; autoEnabled?: string[]; autoDisabled?: string[] }) => [
+      r.warning ? `Saved, but AssemblyAI sync failed: ${r.warning}` : "",
+      r.autoEnabled?.length ? `Auto-enabled: ${r.autoEnabled.join(", ")} (transcript needs recording).` : "",
+      r.autoDisabled?.length ? `Auto-disabled: ${r.autoDisabled.join(", ")} (no transcript without recording).` : "",
+    ].filter(Boolean).join(" ");
     try {
       const payload = {
         name: name.trim(),
@@ -105,12 +112,16 @@ export default function Inbound() {
         maxDurationSeconds: maxDuration,
         fallbackStrategy: fallback,
         callRecord,
+        callTranscript,
       };
       if (editingId) {
         const r = await api.updateAgent(editingId, payload);
-        if (r.warning) setErr(`Saved, but AssemblyAI sync failed: ${r.warning}`);
+        const notes = mediaNotes(r);
+        if (notes) setErr(notes);
       } else {
-        await api.createAgent(payload);
+        const r = await api.createAgent(payload);
+        const notes = mediaNotes(r);
+        if (notes) setErr(notes);
       }
       resetForm();
       setShowForm(false);
@@ -162,6 +173,7 @@ export default function Inbound() {
         maxDurationSeconds: (full as unknown as { maxDurationSeconds?: number }).maxDurationSeconds ?? 180,
         fallbackStrategy: full.fallbackStrategy,
         callRecord: full.callRecord,
+        callTranscript: full.callTranscript,
         status: full.status,
         note: "draft — not published to AssemblyAI yet",
       };
@@ -299,8 +311,16 @@ export default function Inbound() {
           </div>
           <div className="w-full flex items-center gap-2">
             <input type="checkbox" checked={callRecord} onChange={(e) => setCallRecord(e.target.checked)} />
-            <span className="text-sm">Record calls (OGG/Opus)</span>
+            <span className="text-sm">Record calls</span>
           </div>
+          <div className="w-full flex items-center gap-2">
+            <input type="checkbox" checked={callTranscript} onChange={(e) => setCallTranscript(e.target.checked)} />
+            <span className="text-sm">Call transcript</span>
+          </div>
+          <p className="text-xs text-slate-400">
+            Recording and transcription run on your Twilio account and bill there.
+            Transcript needs recording — Record is enabled automatically; unchecking Record disables Transcript.
+          </p>
           <div className="w-full flex gap-2 pt-2">
             <Button size="sm" onClick={save} disabled={!name.trim() || !greeting.trim() || !prompt.trim()}>
               {editingId ? "Save changes" : "Save (draft)"}

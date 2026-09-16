@@ -1,0 +1,176 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  RECORDING_CONFIG_NAME,
+  TRANSCRIPTION_CONFIG_NAME,
+  joinTranscriptSentences,
+  resolveMediaFlags,
+  ensureRecordingConfig,
+  ensureTranscriptionConfig,
+  startCallRecording,
+  submitBatchTranscription,
+} from "../src/twilio/voiceConfigs.js";
+
+const SID = "AC" + "a".repeat(32);
+const TOKEN = "0".repeat(32);
+const CALL_SID = "CA" + "b".repeat(32);
+const CB = "https://backend-callmax-env.up.railway.app";
+
+function json(data: unknown, status = 200) {
+  return new Response(JSON.stringify(data), { status });
+}
+
+describe("resolveMediaFlags", () => {
+  const F = { callRecord: false, callTranscript: false };
+
+  it("auto-enables record when only transcript is requested", () => {
+    const out = resolveMediaFlags(F, { callRecord: false, callTranscript: true });
+    expect(out).toEqual({ callRecord: true, callTranscript: true, autoEnabled: ["callRecord"], autoDisabled: [] });
+  });
+
+  it("cascades transcript off when record is turned off", () => {
+    const out = resolveMediaFlags(
+      { callRecord: true, callTranscript: true },
+      { callRecord: false, callTranscript: true },
+    );
+    expect(out).toEqual({ callRecord: false, callTranscript: false, autoEnabled: [], autoDisabled: ["callTranscript"] });
+  });
+
+  it("keeps record on when only transcript is turned off", () => {
+    const out = resolveMediaFlags(
+      { callRecord: true, callTranscript: true },
+      { callRecord: true, callTranscript: false },
+    );
+    expect(out).toEqual({ callRecord: true, callTranscript: false, autoEnabled: [], autoDisabled: [] });
+  });
+
+  it("leaves both off untouched", () => {
+    expect(resolveMediaFlags(F, F)).toEqual({ ...F, autoEnabled: [], autoDisabled: [] });
+  });
+
+  it("heals broken invariant transcript-without-record by enabling record", () => {
+    const out = resolveMediaFlags(
+      { callRecord: false, callTranscript: true },
+      { callRecord: false, callTranscript: true },
+    );
+    expect(out.callRecord).toBe(true);
+    expect(out.autoEnabled).toEqual(["callRecord"]);
+  });
+});
+
+describe("joinTranscriptSentences", () => {
+  it("joins sentence texts with spaces", () => {
+    expect(joinTranscriptSentences({
+      sentences: [{ text: "Hi, I'm calling." }, { text: "About my order." }],
+    })).toBe("Hi, I'm calling. About my order.");
+  });
+
+  it("returns empty string when no sentences", () => {
+    expect(joinTranscriptSentences({})).toBe("");
+    expect(joinTranscriptSentences({ sentences: [] })).toBe("");
+  });
+});
+
+describe("ensureTranscriptionConfig", () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = originalFetch; vi.restoreAllMocks(); });
+
+  it("reuses the existing shared config without POSTing", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(json({
+      content: [{ id: "voice_transcriptionconfiguration_xxx", unique_name: TRANSCRIPTION_CONFIG_NAME }],
+    }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const out = await ensureTranscriptionConfig(SID, TOKEN, `${CB}/twilio/transcript`);
+    expect(out).toEqual({ id: "voice_transcriptionconfiguration_xxx", created: false });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toContain("/v2/Configurations/Transcription");
+  });
+
+  it("creates the shared config with managed engine and AI_AGENT/CUSTOMER mapping", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json({ content: [] }))
+      .mockResolvedValueOnce(json({ id: "voice_transcriptionconfiguration_new" }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const out = await ensureTranscriptionConfig(SID, TOKEN, `${CB}/twilio/transcript`);
+    expect(out).toEqual({ id: "voice_transcriptionconfiguration_new", created: true });
+    const [url, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(url).toBe("https://voice.twilio.com/v2/Configurations/Transcription");
+    expect(init.method).toBe("POST");
+    const body = JSON.parse(String(init.body));
+    expect(body.unique_name).toBe(TRANSCRIPTION_CONFIG_NAME);
+    expect(body.configuration.configurationType).toBe("Transcription");
+    expect(body.configuration.transcriptionEngine).toBe("twilio_managed");
+    expect(body.configuration).not.toHaveProperty("speechModel");
+    expect(body.configuration.language).toBe("en-US");
+    expect(body.configuration.transcriptionStatusCallback).toEqual({ url: `${CB}/twilio/transcript`, method: "POST" });
+    expect(body.configuration.participantDefaults).toEqual([
+      { audioChannelIndex: 1, type: "AI_AGENT" },
+      { audioChannelIndex: 2, type: "CUSTOMER" },
+    ]);
+  });
+
+  it("throws with status on 401", async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      json({ code: 20003, message: "Authenticate" }, 401),
+    ) as unknown as typeof fetch;
+    await expect(ensureTranscriptionConfig(SID, TOKEN, `${CB}/twilio/transcript`))
+      .rejects.toMatchObject({ status: 401 });
+  });
+});
+
+describe("ensureRecordingConfig", () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = originalFetch; vi.restoreAllMocks(); });
+
+  it("creates a dual/both config with completed-only callback", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json({ content: [] }))
+      .mockResolvedValueOnce(json({ id: "voice_recordingconfiguration_new" }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const out = await ensureRecordingConfig(SID, TOKEN, `${CB}/twilio/recording-callback`);
+    expect(out).toEqual({ id: "voice_recordingconfiguration_new", created: true });
+    const [url, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(url).toBe("https://voice.twilio.com/v2/Configurations/Recording");
+    const body = JSON.parse(String(init.body));
+    expect(body.unique_name).toBe(RECORDING_CONFIG_NAME);
+    expect(body.configuration.compositionPolicy).toEqual({ channels: "dual", trim: "do-not-trim", track: "both" });
+    expect(body.configuration.callRecordingStatusCallback).toEqual({
+      url: `${CB}/twilio/recording-callback`, method: "POST", events: ["completed"],
+    });
+  });
+});
+
+describe("startCallRecording", () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = originalFetch; vi.restoreAllMocks(); });
+
+  it("POSTs form-encoded with the recording configuration id", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(json({ sid: "RE" + "c".repeat(32) }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const cfg = { twilioApiBase: "https://api.twilio.com" } as never;
+    const out = await startCallRecording(cfg, SID, TOKEN, CALL_SID, "voice_recordingconfiguration_xxx", `${CB}/twilio/recording-callback`);
+    expect(out).toEqual({ sid: "RE" + "c".repeat(32) });
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(`https://api.twilio.com/2010-04-01/Accounts/${SID}/Calls/${CALL_SID}/Recordings.json`);
+    expect(init.method).toBe("POST");
+    const form = new URLSearchParams(String(init.body));
+    expect(form.get("RecordingConfigurationId")).toBe("voice_recordingconfiguration_xxx");
+    expect(form.get("RecordingStatusCallback")).toBe(`${CB}/twilio/recording-callback`);
+  });
+});
+
+describe("submitBatchTranscription", () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = originalFetch; vi.restoreAllMocks(); });
+
+  it("POSTs sourceId with the transcription configuration id", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(json({ transcription: { id: "voice_transcription_xxx" } }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const out = await submitBatchTranscription(SID, TOKEN, "voice_transcriptionconfiguration_xxx", "RE" + "d".repeat(32), "+1555", "+1666");
+    expect(out).toEqual({ id: "voice_transcription_xxx" });
+    const [url, init] = fetchMock.mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("https://voice.twilio.com/v3/Transcriptions");
+    const body = JSON.parse(String(init.body));
+    expect(body.transcriptionConfigurationId).toBe("voice_transcriptionconfiguration_xxx");
+    expect(body.sourceId).toBe("RE" + "d".repeat(32));
+  });
+});

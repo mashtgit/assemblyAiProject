@@ -4,6 +4,7 @@ import { prisma } from "../db/client.js";
 import { authGuard } from "../auth/middleware.js";
 import { decrypt } from "../utils/crypto.js";
 import { createAssemblyAgent, END_CALL_TOOL, updateAssemblyAgent, deleteAssemblyAgent } from "../assemblyai/client.js";
+import { ensureRecordingConfig, ensureTranscriptionConfig, resolveMediaFlags } from "../twilio/voiceConfigs.js";
 
 const VOICES = new Set([
   "alba","eve","george","jane","jean","mary","michael","anna","charles","paul","vera","giovanni","lola","juergen","rafael","estelle",
@@ -60,6 +61,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     const maxConcurrentCalls = Number(b.maxConcurrentCalls ?? 1);
     const fallbackStrategy = String(b.fallbackStrategy ?? "forward").trim();
     const callRecord = Boolean(b.callRecord);
+    const callTranscript = Boolean(b.callTranscript);
     const maxDurationSeconds = Number(b.maxDurationSeconds ?? 180);
 
     if (!name) return reply.code(400).send({ error: "name required" });
@@ -86,6 +88,30 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       if (!pn) return reply.code(400).send({ error: "reserveNumber not found" });
     }
 
+    // Media flags: transcript requires record (auto-enable / cascade), then provision
+    // shared Twilio voice configs. Flags become true only after successful provisioning.
+    const resolved = resolveMediaFlags(
+      { callRecord: false, callTranscript: false },
+      { callRecord, callTranscript },
+    );
+    let recordingConfigId: string | null = null;
+    let transcriptionConfigId: string | null = null;
+    if (resolved.callRecord || resolved.callTranscript) {
+      const acc = await prisma.twilioAccount.findUnique({ where: { userId: req.userId! } });
+      if (!acc) return reply.code(409).send({ error: "twilio account required for recording/transcription", code: "twilio_account_missing" });
+      try {
+        const token = decrypt(acc.authTokenEnc, config.sessionSecret);
+        if (resolved.callRecord) {
+          recordingConfigId = (await ensureRecordingConfig(acc.accountSid, token, `${config.publicBaseUrl}/twilio/recording-callback`)).id;
+        }
+        if (resolved.callTranscript) {
+          transcriptionConfigId = (await ensureTranscriptionConfig(acc.accountSid, token, `${config.publicBaseUrl}/twilio/transcript`)).id;
+        }
+      } catch (err) {
+        return reply.code(502).send({ error: "twilio provisioning failed: " + String((err as Error).message) });
+      }
+    }
+
     const agent = await prisma.agent.create({
       data: {
         userId: req.userId!,
@@ -100,12 +126,15 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
         reserveNumberId,
         maxConcurrentCalls,
         fallbackStrategy,
-        callRecord,
+        callRecord: resolved.callRecord,
+        callTranscript: resolved.callTranscript,
+        recordingConfigId,
+        transcriptionConfigId,
         maxDurationSeconds,
         status: "draft",
       },
     });
-    return { agent };
+    return { agent, autoEnabled: resolved.autoEnabled, autoDisabled: resolved.autoDisabled };
   });
 
   app.put("/api/agents/:id", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
@@ -116,6 +145,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     const b = req.body as Record<string, unknown>;
     // allow partial updates — reuse validation but optional
     const updates: Record<string, unknown> = {};
+    const mediaAuto = { autoEnabled: [] as string[], autoDisabled: [] as string[] };
 
     if (b.name !== undefined) {
       const v = String(b.name).trim();
@@ -195,7 +225,35 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       if (!FALLBACKS.has(v)) return reply.code(400).send({ error: "fallbackStrategy invalid" });
       updates.fallbackStrategy = v;
     }
-    if (b.callRecord !== undefined) updates.callRecord = Boolean(b.callRecord);
+    if (b.callRecord !== undefined || b.callTranscript !== undefined) {
+      const requested = {
+        callRecord: b.callRecord !== undefined ? Boolean(b.callRecord) : existing.callRecord,
+        callTranscript: b.callTranscript !== undefined ? Boolean(b.callTranscript) : existing.callTranscript,
+      };
+      const resolved = resolveMediaFlags(
+        { callRecord: existing.callRecord, callTranscript: existing.callTranscript },
+        requested,
+      );
+      if (resolved.callRecord || resolved.callTranscript) {
+        const acc = await prisma.twilioAccount.findUnique({ where: { userId: req.userId! } });
+        if (!acc) return reply.code(409).send({ error: "twilio account required for recording/transcription", code: "twilio_account_missing" });
+        try {
+          const token = decrypt(acc.authTokenEnc, config.sessionSecret);
+          if (resolved.callRecord) {
+            updates.recordingConfigId = (await ensureRecordingConfig(acc.accountSid, token, `${config.publicBaseUrl}/twilio/recording-callback`)).id;
+          }
+          if (resolved.callTranscript) {
+            updates.transcriptionConfigId = (await ensureTranscriptionConfig(acc.accountSid, token, `${config.publicBaseUrl}/twilio/transcript`)).id;
+          }
+        } catch (err) {
+          return reply.code(502).send({ error: "twilio provisioning failed: " + String((err as Error).message) });
+        }
+      }
+      updates.callRecord = resolved.callRecord;
+      updates.callTranscript = resolved.callTranscript;
+      mediaAuto.autoEnabled = resolved.autoEnabled;
+      mediaAuto.autoDisabled = resolved.autoDisabled;
+    }
     if (b.maxDurationSeconds !== undefined) {
       const v = Number(b.maxDurationSeconds);
       if (!Number.isInteger(v) || v < 60 || v > 10800) return reply.code(400).send({ error: "maxDurationSeconds 60-10800" });
@@ -238,6 +296,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
               maxConcurrentCalls: fresh.maxConcurrentCalls,
               fallbackStrategy: fresh.fallbackStrategy,
               callRecord: fresh.callRecord,
+              callTranscript: fresh.callTranscript,
               maxDurationSeconds: fresh.maxDurationSeconds,
               assemblyAgentId: existing.assemblyAgentId,
               updatedAt: new Date().toISOString(),
@@ -245,13 +304,13 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
             await prisma.agent.update({ where: { id }, data: { publishedConfig: snapshot as never, publishedAt: new Date() } });
           } catch (err) {
             req.log.warn(err, "sync to AssemblyAI failed on PUT");
-            return reply.code(200).send({ agent: updated, warning: "DB updated but AssemblyAI sync failed: " + String((err as Error).message) });
+            return reply.code(200).send({ agent: updated, warning: "DB updated but AssemblyAI sync failed: " + String((err as Error).message), ...mediaAuto });
           }
         }
       }
     }
 
-    return { agent: updated };
+    return { agent: updated, ...mediaAuto };
   });
 
   app.delete("/api/agents/:id", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
@@ -299,6 +358,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
         maxConcurrentCalls: agent.maxConcurrentCalls,
         fallbackStrategy: agent.fallbackStrategy,
         callRecord: agent.callRecord,
+        callTranscript: agent.callTranscript,
         maxDurationSeconds: agent.maxDurationSeconds,
         publishedAt: new Date().toISOString(),
       };

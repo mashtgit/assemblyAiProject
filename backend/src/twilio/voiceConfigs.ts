@@ -83,8 +83,8 @@ function numOrNull(v: unknown): number | null {
   return typeof v === "number" && Number.isFinite(v) ? v : null;
 }
 
-// ponytail: speaker comes from participantIndex -> participants[].type (Twilio attribution);
-// channel order (1=agent?) is still an unverified assumption — see control-call check.
+// ponytail: speaker comes from participantIndex -> participants[].type (Twilio attribution).
+// Physical order: channel 1 = customer, channel 2 = agent (verified by live control call).
 export function extractTranscriptSegments(payload: {
   participants?: Array<{ type?: unknown }>;
   sentences?: TranscriptSentence[];
@@ -160,6 +160,8 @@ export async function ensureTranscriptionConfig(
   const found = (await listVoiceConfigs("Transcription", accountSid, authToken))
     .find((c) => c.unique_name === TRANSCRIPTION_CONFIG_NAME);
   // ponytail: Multilingual = Deepgram Nova 3 + language multi (Twilio Console "Multilingual language code")
+  // Physical channel order verified by live control call (2026-09-17, mirrored labels):
+  // channel 1 = customer, channel 2 = agent.
   const desired = {
     configurationType: "Transcription",
     transcriptionEngine: "deepgram",
@@ -167,20 +169,22 @@ export async function ensureTranscriptionConfig(
     language: "multi",
     transcriptionStatusCallback: { url: statusCallbackUrl, method: "POST" },
     participantDefaults: [
-      { audioChannelIndex: 1, type: "AI_AGENT" },
-      { audioChannelIndex: 2, type: "CUSTOMER" },
+      { audioChannelIndex: 1, type: "CUSTOMER" },
+      { audioChannelIndex: 2, type: "AI_AGENT" },
     ],
   };
   if (found) {
     const cur = found.configuration as {
       transcriptionEngine?: unknown; speechModel?: unknown; language?: unknown;
       transcriptionStatusCallback?: { url?: unknown };
+      participantDefaults?: unknown;
     } | undefined;
     const matches = cur
       && cur.transcriptionEngine === desired.transcriptionEngine
       && cur.speechModel === desired.speechModel
       && cur.language === desired.language
-      && cur.transcriptionStatusCallback?.url === statusCallbackUrl;
+      && cur.transcriptionStatusCallback?.url === statusCallbackUrl
+      && JSON.stringify(cur.participantDefaults) === JSON.stringify(desired.participantDefaults);
     if (matches) return { id: found.id, created: false };
     // Self-heal legacy configs (e.g. twilio_managed/en-US) in place — same unique_name, no orphans.
     const res = await fetch(`${VOICE_BASE}/v2/Configurations/Transcription/${found.id}`, {
@@ -243,8 +247,8 @@ export async function submitBatchTranscription(
       transcriptionConfigurationId: transcriptionConfigId,
       sourceId: sourceRecordingSid,
       participants: [
-        { audioChannelIndex: 1, type: "AI_AGENT", address: agentAddress },
-        { audioChannelIndex: 2, type: "CUSTOMER", address: customerAddress },
+        { audioChannelIndex: 1, type: "CUSTOMER", address: customerAddress },
+        { audioChannelIndex: 2, type: "AI_AGENT", address: agentAddress },
       ],
     }),
   });

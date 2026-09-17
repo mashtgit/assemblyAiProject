@@ -123,8 +123,8 @@ describe("ensureTranscriptionConfig", () => {
           language: "multi",
           transcriptionStatusCallback: { url: `${CB}/twilio/transcript`, method: "POST" },
           participantDefaults: [
-            { audioChannelIndex: 1, type: "AI_AGENT" },
-            { audioChannelIndex: 2, type: "CUSTOMER" },
+            { audioChannelIndex: 1, type: "CUSTOMER" },
+            { audioChannelIndex: 2, type: "AI_AGENT" },
           ],
         },
       }],
@@ -168,7 +168,7 @@ describe("ensureTranscriptionConfig", () => {
     expect(body.configuration.language).toBe("multi");
   });
 
-  it("creates the shared config with multilingual engine and AI_AGENT/CUSTOMER mapping", async () => {
+  it("creates the shared config with multilingual engine and CUSTOMER/AI_AGENT mapping", async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(json({ content: [] }))
       .mockResolvedValueOnce(json({ id: "voice_transcriptionconfiguration_new" }));
@@ -186,8 +186,42 @@ describe("ensureTranscriptionConfig", () => {
     expect(body.configuration.language).toBe("multi");
     expect(body.configuration.transcriptionStatusCallback).toEqual({ url: `${CB}/twilio/transcript`, method: "POST" });
     expect(body.configuration.participantDefaults).toEqual([
-      { audioChannelIndex: 1, type: "AI_AGENT" },
-      { audioChannelIndex: 2, type: "CUSTOMER" },
+      { audioChannelIndex: 1, type: "CUSTOMER" },
+      { audioChannelIndex: 2, type: "AI_AGENT" },
+    ]);
+  });
+
+  it("heals a config with mirrored participantDefaults via PUT", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json({
+        content: [{
+          id: "voice_transcriptionconfiguration_xxx",
+          unique_name: TRANSCRIPTION_CONFIG_NAME,
+          configuration: {
+            configurationType: "Transcription",
+            transcriptionEngine: "deepgram",
+            speechModel: "nova-3",
+            language: "multi",
+            transcriptionStatusCallback: { url: `${CB}/twilio/transcript`, method: "POST" },
+            participantDefaults: [
+              { audioChannelIndex: 1, type: "AI_AGENT" },
+              { audioChannelIndex: 2, type: "CUSTOMER" },
+            ],
+          },
+        }],
+      }))
+      .mockResolvedValueOnce(json({ id: "voice_transcriptionconfiguration_xxx" }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const out = await ensureTranscriptionConfig(SID, TOKEN, `${CB}/twilio/transcript`);
+    expect(out).toEqual({ id: "voice_transcriptionconfiguration_xxx", created: false });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [url, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(init.method).toBe("PUT");
+    expect(url).toContain("/v2/Configurations/Transcription/voice_transcriptionconfiguration_xxx");
+    const body = JSON.parse(String(init.body));
+    expect(body.configuration.participantDefaults).toEqual([
+      { audioChannelIndex: 1, type: "CUSTOMER" },
+      { audioChannelIndex: 2, type: "AI_AGENT" },
     ]);
   });
 
@@ -255,5 +289,10 @@ describe("submitBatchTranscription", () => {
     const body = JSON.parse(String(init.body));
     expect(body.transcriptionConfigurationId).toBe("voice_transcriptionconfiguration_xxx");
     expect(body.sourceId).toBe("RE" + "d".repeat(32));
+    // ponytail: physical channel order verified by live control call — 1=customer, 2=agent.
+    expect(body.participants).toEqual([
+      { audioChannelIndex: 1, type: "CUSTOMER", address: "+1555" },
+      { audioChannelIndex: 2, type: "AI_AGENT", address: "+1666" },
+    ]);
   });
 });

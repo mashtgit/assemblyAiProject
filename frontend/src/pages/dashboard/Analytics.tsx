@@ -50,6 +50,9 @@ function Totals({ calls }: { calls: CallRow[] }) {
 function CallsTable({ direction }: { direction: Tab }) {
   const [calls, setCalls] = useState<CallRow[] | null>(null);
   const [err, setErr] = useState("");
+  const [viewText, setViewText] = useState<{ from: string; text: string } | null>(null);
+  const [playId, setPlayId] = useState<string | null>(null);
+  const [playErr, setPlayErr] = useState("");
 
   useEffect(() => {
     setCalls(null);
@@ -59,6 +62,18 @@ function CallsTable({ direction }: { direction: Tab }) {
       (e) => setErr(String((e as Error)?.message ?? e)),
     );
   }, [direction]);
+
+  async function onDeleteRecording(c: CallRow) {
+    if (!confirm(`Delete recording for call from ${c.from}? Transcript stays.`)) return;
+    try { await api.deleteRecording(c.id); setCalls((prev) => prev!.map((x) => x.id === c.id ? { ...x, twilioRecordingSid: null } : x)); }
+    catch (e) { alert(String((e as Error).message)); }
+  }
+
+  async function onDeleteTranscript(c: CallRow) {
+    if (!confirm(`Delete transcript for call from ${c.from}?`)) return;
+    try { await api.deleteTranscript(c.id); setCalls((prev) => prev!.map((x) => x.id === c.id ? { ...x, transcriptText: null } : x)); }
+    catch (e) { alert(String((e as Error).message)); }
+  }
 
   if (err) return <div className="p-3 rounded-lg bg-red-50 text-red-700 text-sm">{err}</div>;
   if (calls === null) return <div className="p-6 text-slate-400">Loading...</div>;
@@ -103,14 +118,42 @@ function CallsTable({ direction }: { direction: Tab }) {
                   <td className="px-4 py-2">{formatDuration(c.durationSeconds)}</td>
                   <td className="px-4 py-2">{formatCost(c.cost, c.costUnit)}</td>
                   <td className="px-4 py-2">{c.status}</td>
-                  <td className="px-4 py-2 text-slate-400" title="Transcript fetching ships in a follow-up task">— soon</td>
-                  <td className="px-4 py-2 text-slate-400" title="Recording download ships in a follow-up task">— soon</td>
+                  <td className="px-4 py-2">
+                    {c.transcriptText
+                      ? <span className="space-x-2"><button className="underline" onClick={() => setViewText({ from: c.from, text: c.transcriptText! })}>View</button><button className="text-red-600 underline" onClick={() => onDeleteTranscript(c)}>Delete</button></span>
+                      : <span className="text-slate-400">—</span>}
+                  </td>
+                  <td className="px-4 py-2">
+                    {c.twilioRecordingSid
+                      ? <span className="space-x-2"><button className="underline" onClick={() => { setPlayErr(""); setPlayId(c.id); }}>Play</button><button className="text-red-600 underline" onClick={() => onDeleteRecording(c)}>Delete</button></span>
+                      : <span className="text-slate-400">—</span>}
+                  </td>
                 </tr>
               ))}
             </tbody>
           </table>
         </div>
       </div>
+      {viewText && (
+        <div className="fixed inset-0 bg-black/40 grid place-items-center p-4 z-50" onClick={() => setViewText(null)}>
+          <div className="bg-white rounded-xl max-w-lg w-full p-5" onClick={(e) => e.stopPropagation()}>
+            <h3 className="font-semibold mb-2">Transcript — {viewText.from}</h3>
+            <p className="text-sm whitespace-pre-wrap max-h-[50vh] overflow-auto">{viewText.text}</p>
+            <div className="flex justify-end gap-2 mt-4"><button className="px-3 py-1.5 rounded-lg border text-sm" onClick={() => { navigator.clipboard?.writeText(viewText.text).catch(() => {}); }}>Copy</button><button className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-sm" onClick={() => setViewText(null)}>Close</button></div>
+          </div>
+        </div>
+      )}
+      {playId && (
+        <div className="fixed inset-0 bg-black/40 grid place-items-center p-4 z-50" onClick={() => setPlayId(null)}>
+          <div className="bg-white rounded-xl max-w-md w-full p-5" onClick={(e) => e.stopPropagation()}>
+            <h3 className="font-semibold mb-3">Recording</h3>
+            {playErr && <p className="mb-2 text-sm text-red-700">{playErr}</p>}
+            <audio controls autoPlay preload="none" className="w-full" src={api.getRecordingUrl(playId)}
+              onError={() => setPlayErr("Recording unavailable in Twilio (deleted, still processing, or stored in external S3).")} />
+            <div className="flex justify-end mt-4"><button className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-sm" onClick={() => setPlayId(null)}>Close</button></div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

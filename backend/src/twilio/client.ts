@@ -105,3 +105,37 @@ export async function fetchCallerName(
   const name = d.caller_name?.caller_name;
   return typeof name === "string" && name.trim() !== "" ? name : null;
 }
+
+export async function fetchRecordingMedia(
+  cfg: Config, accountSid: string, authToken: string, recordingSid: string,
+): Promise<{ bytes: ArrayBuffer; contentType: string }> {
+  const url = `${cfg.twilioApiBase}/2010-04-01/Accounts/${accountSid}/Recordings/${encodeURIComponent(recordingSid)}.mp3`;
+  const res = await fetch(url, { headers: { authorization: basicAuthHeader(accountSid, authToken) } });
+  if (!res.ok) {
+    const text = await res.text().catch(() => "");
+    throw new TwilioApiError(res.status, null, text.slice(0, 200) || `recording media ${res.status}`);
+  }
+  const bytes = await res.arrayBuffer();
+  return { bytes, contentType: res.headers.get("content-type") ?? "audio/mpeg" };
+}
+
+export async function deleteTwilioRecording(
+  cfg: Config, accountSid: string, authToken: string, recordingSid: string,
+): Promise<void> {
+  const url = `${cfg.twilioApiBase}/2010-04-01/Accounts/${accountSid}/Recordings/${encodeURIComponent(recordingSid)}.json`;
+  const res = await fetch(url, {
+    method: "DELETE",
+    headers: { authorization: basicAuthHeader(accountSid, authToken) },
+  });
+  if (res.status === 404) return; // idempotent: already deleted in Console
+  if (!res.ok) {
+    const j = await res.json().catch(() => ({})) as { code?: number; message?: string };
+    throw new TwilioApiError(res.status, j.code ?? null, j.message ?? `delete recording ${res.status}`);
+  }
+}
+
+export function mapRecordingProxyError(twilioStatus: number): { http: number; code: string; message: string } {
+  if (twilioStatus === 404) return { http: 404, code: "recording_not_found", message: "Recording not available in Twilio (deleted, still processing, or stored in external S3)." };
+  if (twilioStatus === 401 || twilioStatus === 403) return { http: 502, code: "twilio_auth_failed", message: "Twilio rejected our media request. Re-save your SID/token in Numbers." };
+  return { http: 502, code: "twilio_media_failed", message: "Twilio media fetch failed." };
+}

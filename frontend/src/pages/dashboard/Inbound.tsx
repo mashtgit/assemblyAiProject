@@ -320,6 +320,7 @@ export default function Inbound() {
           <p className="text-xs text-slate-400">
             Recording and transcription run on your Twilio account and bill there.
             Transcript needs recording — Record is enabled automatically; unchecking Record disables Transcript.
+            Requires Twilio External storage = disabled; external/S3 recordings can't play or transcribe via sourceId.
           </p>
           <div className="w-full flex gap-2 pt-2">
             <Button size="sm" onClick={save} disabled={!name.trim() || !greeting.trim() || !prompt.trim()}>

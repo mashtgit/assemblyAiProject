@@ -1,9 +1,10 @@
 import type { FastifyPluginAsync } from "fastify";
+import { Prisma } from "@prisma/client";
 import type { Config } from "../config.js";
 import { prisma } from "../db/client.js";
 import { authGuard } from "../auth/middleware.js";
 import { normalizeOptParam, parseCallPrice, parseDirectionParam, shouldLookupCallerName, type DirectionFilter } from "../twilio/callDetails.js";
-import { fetchCallerName, fetchCallPrice } from "../twilio/client.js";
+import { fetchCallerName, fetchCallPrice, deleteTwilioRecording, fetchRecordingMedia, mapRecordingProxyError } from "../twilio/client.js";
 import { joinTranscriptSentences, startCallRecording, submitBatchTranscription } from "../twilio/voiceConfigs.js";
 import { decrypt } from "../utils/crypto.js";
 import WebSocket from "ws";
@@ -684,5 +685,50 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     if (direction !== "all") where.direction = direction;
     const calls = await prisma.call.findMany({ where: where as never, orderBy: { createdAt: "desc" }, take: 50, include: { agent: { select: { name: true } } } });
     return { calls };
+  });
+
+  app.get("/api/calls/:id/recording", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const call = await prisma.call.findFirst({ where: { id, userId: req.userId! } });
+    if (!call?.twilioRecordingSid) return reply.code(404).send({ error: "no recording for this call", code: "no_recording" });
+    const acc = await prisma.twilioAccount.findUnique({ where: { userId: req.userId! } });
+    if (!acc) return reply.code(409).send({ error: "twilio account missing", code: "twilio_account_missing" });
+    try {
+      const { bytes, contentType } = await fetchRecordingMedia(
+        config, acc.accountSid, decrypt(acc.authTokenEnc, config.sessionSecret), call.twilioRecordingSid,
+      );
+      return reply.header("content-type", contentType).header("content-disposition", "inline").send(Buffer.from(bytes));
+    } catch (e) {
+      const status = (e as { status?: number }).status ?? 500;
+      const m = mapRecordingProxyError(status);
+      return reply.code(m.http).send({ error: m.message, code: m.code });
+    }
+  });
+
+  app.delete("/api/calls/:id/recording", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const call = await prisma.call.findFirst({ where: { id, userId: req.userId! } });
+    if (!call) return reply.code(404).send({ error: "not found", code: "not_found" });
+    if (!call.twilioRecordingSid) return { ok: true, alreadyDeleted: true };
+    const acc = await prisma.twilioAccount.findUnique({ where: { userId: req.userId! } });
+    if (!acc) return reply.code(409).send({ error: "twilio account missing", code: "twilio_account_missing" });
+    try {
+      await deleteTwilioRecording(config, acc.accountSid, decrypt(acc.authTokenEnc, config.sessionSecret), call.twilioRecordingSid);
+    } catch (e) {
+      const status = (e as { status?: number }).status ?? 500;
+      return reply.code(502).send({ error: "Twilio delete failed: " + String((e as Error).message), code: "twilio_delete_failed", twilioStatus: status });
+    }
+    await prisma.call.update({ where: { id }, data: { twilioRecordingSid: null, audioUrlTransient: null } });
+    return { ok: true };
+  });
+
+  app.delete("/api/calls/:id/transcript", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const call = await prisma.call.findFirst({ where: { id, userId: req.userId! } });
+    if (!call) return reply.code(404).send({ error: "not found", code: "not_found" });
+    if (!call.transcriptText && !call.timelineJson) return { ok: true, alreadyDeleted: true };
+    // ponytail: timelineJson is Json? — Prisma.DbNull clears it (undefined would be a no-op).
+    await prisma.call.update({ where: { id }, data: { transcriptText: null, timelineJson: Prisma.DbNull } });
+    return { ok: true };
   });
 };

@@ -110,6 +110,12 @@ export const api = {
     const qs = q.toString();
     return request<{ calls: CallRow[] }>(`/api/calls${qs ? `?${qs}` : ""}`);
   },
+
+  getRecordingUrl: (id: string) => `${API_BASE}/api/calls/${encodeURIComponent(id)}/recording`,
+  deleteRecording: (id: string) =>
+    request<{ ok: true; alreadyDeleted?: boolean }>(`/api/calls/${encodeURIComponent(id)}/recording`, { method: "DELETE" }),
+  deleteTranscript: (id: string) =>
+    request<{ ok: true; alreadyDeleted?: boolean }>(`/api/calls/${encodeURIComponent(id)}/transcript`, { method: "DELETE" }),
 };
 
 // ponytail: minimal types for stage2
@@ -147,6 +153,8 @@ export type CallRow = {
   costUnit: string | null;
   durationSeconds: number | null;
   transcriptText: string | null;
+  twilioRecordingSid: string | null;
+  timelineJson: unknown | null;
   status: string;
   direction: string;
   createdAt: string;

@@ -107,24 +107,49 @@ export async function ensureTranscriptionConfig(
 ): Promise<{ id: string; created: boolean }> {
   const found = (await listVoiceConfigs("Transcription", accountSid, authToken))
     .find((c) => c.unique_name === TRANSCRIPTION_CONFIG_NAME);
-  if (found) return { id: found.id, created: false };
+  // ponytail: Multilingual = Deepgram Nova 3 + language multi (Twilio Console "Multilingual language code")
+  const desired = {
+    configurationType: "Transcription",
+    transcriptionEngine: "deepgram",
+    speechModel: "nova-3",
+    language: "multi",
+    transcriptionStatusCallback: { url: statusCallbackUrl, method: "POST" },
+    participantDefaults: [
+      { audioChannelIndex: 1, type: "AI_AGENT" },
+      { audioChannelIndex: 2, type: "CUSTOMER" },
+    ],
+  };
+  if (found) {
+    const cur = found.configuration as {
+      transcriptionEngine?: unknown; speechModel?: unknown; language?: unknown;
+      transcriptionStatusCallback?: { url?: unknown };
+    } | undefined;
+    const matches = cur
+      && cur.transcriptionEngine === desired.transcriptionEngine
+      && cur.speechModel === desired.speechModel
+      && cur.language === desired.language
+      && cur.transcriptionStatusCallback?.url === statusCallbackUrl;
+    if (matches) return { id: found.id, created: false };
+    // Self-heal legacy configs (e.g. twilio_managed/en-US) in place — same unique_name, no orphans.
+    const res = await fetch(`${VOICE_BASE}/v2/Configurations/Transcription/${found.id}`, {
+      method: "PUT",
+      headers: { authorization: basicAuthHeader(accountSid, authToken), "content-type": "application/json" },
+      body: JSON.stringify({
+        unique_name: TRANSCRIPTION_CONFIG_NAME,
+        description: "CallMax shared batch transcription (auto-provisioned, multilingual)",
+        configuration: desired,
+      }),
+    });
+    if (!res.ok) await throwIfError(res, "update transcription config");
+    return { id: found.id, created: false };
+  }
   const res = await fetch(`${VOICE_BASE}/v2/Configurations/Transcription`, {
     method: "POST",
     headers: { authorization: basicAuthHeader(accountSid, authToken), "content-type": "application/json" },
     body: JSON.stringify({
       unique_name: TRANSCRIPTION_CONFIG_NAME,
-      description: "CallMax shared batch transcription (auto-provisioned)",
-      configuration: {
-        configurationType: "Transcription",
-        transcriptionEngine: "twilio_managed",
-        // ponytail: speechModel omitted — Twilio sets it automatically for twilio_managed
-        language: "en-US",
-        transcriptionStatusCallback: { url: statusCallbackUrl, method: "POST" },
-        participantDefaults: [
-          { audioChannelIndex: 1, type: "AI_AGENT" },
-          { audioChannelIndex: 2, type: "CUSTOMER" },
-        ],
-      },
+      description: "CallMax shared batch transcription (auto-provisioned, multilingual)",
+      configuration: desired,
     }),
   });
   if (!res.ok) await throwIfError(res, "create transcription config");

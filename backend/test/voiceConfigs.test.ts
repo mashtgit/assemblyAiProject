@@ -74,9 +74,23 @@ describe("ensureTranscriptionConfig", () => {
   const originalFetch = globalThis.fetch;
   afterEach(() => { globalThis.fetch = originalFetch; vi.restoreAllMocks(); });
 
-  it("reuses the existing shared config without POSTing", async () => {
+  it("reuses the existing multilingual config without PUTing", async () => {
     const fetchMock = vi.fn().mockResolvedValue(json({
-      content: [{ id: "voice_transcriptionconfiguration_xxx", unique_name: TRANSCRIPTION_CONFIG_NAME }],
+      content: [{
+        id: "voice_transcriptionconfiguration_xxx",
+        unique_name: TRANSCRIPTION_CONFIG_NAME,
+        configuration: {
+          configurationType: "Transcription",
+          transcriptionEngine: "deepgram",
+          speechModel: "nova-3",
+          language: "multi",
+          transcriptionStatusCallback: { url: `${CB}/twilio/transcript`, method: "POST" },
+          participantDefaults: [
+            { audioChannelIndex: 1, type: "AI_AGENT" },
+            { audioChannelIndex: 2, type: "CUSTOMER" },
+          ],
+        },
+      }],
     }));
     globalThis.fetch = fetchMock as unknown as typeof fetch;
     const out = await ensureTranscriptionConfig(SID, TOKEN, `${CB}/twilio/transcript`);
@@ -85,7 +99,39 @@ describe("ensureTranscriptionConfig", () => {
     expect(String(fetchMock.mock.calls[0][0])).toContain("/v2/Configurations/Transcription");
   });
 
-  it("creates the shared config with managed engine and AI_AGENT/CUSTOMER mapping", async () => {
+  it("migrates a legacy twilio_managed config to multilingual via PUT", async () => {
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(json({
+        content: [{
+          id: "voice_transcriptionconfiguration_xxx",
+          unique_name: TRANSCRIPTION_CONFIG_NAME,
+          configuration: {
+            configurationType: "Transcription",
+            transcriptionEngine: "twilio_managed",
+            language: "en-US",
+            transcriptionStatusCallback: { url: `${CB}/twilio/transcript`, method: "POST" },
+            participantDefaults: [
+              { audioChannelIndex: 1, type: "AI_AGENT" },
+              { audioChannelIndex: 2, type: "CUSTOMER" },
+            ],
+          },
+        }],
+      }))
+      .mockResolvedValueOnce(json({ id: "voice_transcriptionconfiguration_xxx" }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    const out = await ensureTranscriptionConfig(SID, TOKEN, `${CB}/twilio/transcript`);
+    expect(out).toEqual({ id: "voice_transcriptionconfiguration_xxx", created: false });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const [url, init] = fetchMock.mock.calls[1] as [string, RequestInit];
+    expect(url).toBe("https://voice.twilio.com/v2/Configurations/Transcription/voice_transcriptionconfiguration_xxx");
+    expect(init.method).toBe("PUT");
+    const body = JSON.parse(String(init.body));
+    expect(body.configuration.transcriptionEngine).toBe("deepgram");
+    expect(body.configuration.speechModel).toBe("nova-3");
+    expect(body.configuration.language).toBe("multi");
+  });
+
+  it("creates the shared config with multilingual engine and AI_AGENT/CUSTOMER mapping", async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(json({ content: [] }))
       .mockResolvedValueOnce(json({ id: "voice_transcriptionconfiguration_new" }));
@@ -98,9 +144,9 @@ describe("ensureTranscriptionConfig", () => {
     const body = JSON.parse(String(init.body));
     expect(body.unique_name).toBe(TRANSCRIPTION_CONFIG_NAME);
     expect(body.configuration.configurationType).toBe("Transcription");
-    expect(body.configuration.transcriptionEngine).toBe("twilio_managed");
-    expect(body.configuration).not.toHaveProperty("speechModel");
-    expect(body.configuration.language).toBe("en-US");
+    expect(body.configuration.transcriptionEngine).toBe("deepgram");
+    expect(body.configuration.speechModel).toBe("nova-3");
+    expect(body.configuration.language).toBe("multi");
     expect(body.configuration.transcriptionStatusCallback).toEqual({ url: `${CB}/twilio/transcript`, method: "POST" });
     expect(body.configuration.participantDefaults).toEqual([
       { audioChannelIndex: 1, type: "AI_AGENT" },

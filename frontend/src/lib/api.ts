@@ -154,9 +154,20 @@ export type CallRow = {
   durationSeconds: number | null;
   transcriptText: string | null;
   twilioRecordingSid: string | null;
-  timelineJson: unknown | null;
+  timelineJson: TranscriptSegment[] | null;
   status: string;
   direction: string;
   createdAt: string;
   agent?: { name: string } | null;
+};
+
+// ponytail: mirrors backend TranscriptSegment (stored in Call.timelineJson); guard with isSegments before use.
+export type TranscriptSegment = {
+  speaker: "agent" | "customer" | null;
+  channel: number | null;
+  text: string;
+  confidence: number | null;
+  language: string | null;
+  start: number | null;
+  end: number | null;
 };

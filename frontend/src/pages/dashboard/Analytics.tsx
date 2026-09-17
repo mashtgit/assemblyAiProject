@@ -1,7 +1,34 @@
 import { useEffect, useState } from "react";
-import { api, type CallRow } from "../../lib/api";
+import { api, type CallRow, type TranscriptSegment } from "../../lib/api";
 
 type Tab = "inbound" | "outbound";
+
+function isSegments(v: unknown): v is TranscriptSegment[] {
+  return Array.isArray(v) && v.every((s) =>
+    typeof s === "object" && s !== null && typeof (s as { text?: unknown }).text === "string");
+}
+
+type Turn = { speaker: "agent" | "customer" | null; text: string; minConf: number | null; langs: string[] };
+
+// ponytail: merge consecutive same-speaker segments into turns — a dialog of turns reads, a flat list doesn't.
+function toTurns(segs: TranscriptSegment[]): Turn[] {
+  const turns: Turn[] = [];
+  for (const s of segs) {
+    const last = turns[turns.length - 1];
+    if (last && last.speaker === s.speaker) {
+      last.text += " " + s.text;
+      if (s.confidence !== null) last.minConf = last.minConf === null ? s.confidence : Math.min(last.minConf, s.confidence);
+      if (s.language && !last.langs.includes(s.language)) last.langs.push(s.language);
+    } else {
+      turns.push({ speaker: s.speaker, text: s.text, minConf: s.confidence, langs: s.language ? [s.language] : [] });
+    }
+  }
+  return turns;
+}
+
+function speakerLabel(speaker: Turn["speaker"]): string {
+  return speaker === "agent" ? "Agent" : speaker === "customer" ? "Customer" : "—";
+}
 
 function formatCost(cost: string | null, unit: string | null): string {
   if (!cost) return "—";
@@ -50,7 +77,7 @@ function Totals({ calls }: { calls: CallRow[] }) {
 function CallsTable({ direction }: { direction: Tab }) {
   const [calls, setCalls] = useState<CallRow[] | null>(null);
   const [err, setErr] = useState("");
-  const [viewText, setViewText] = useState<{ from: string; text: string } | null>(null);
+  const [viewText, setViewText] = useState<{ from: string; text: string; segments: TranscriptSegment[] | null } | null>(null);
   const [playId, setPlayId] = useState<string | null>(null);
   const [playErr, setPlayErr] = useState("");
 
@@ -71,7 +98,7 @@ function CallsTable({ direction }: { direction: Tab }) {
 
   async function onDeleteTranscript(c: CallRow) {
     if (!confirm(`Delete transcript for call from ${c.from}?`)) return;
-    try { await api.deleteTranscript(c.id); setCalls((prev) => prev!.map((x) => x.id === c.id ? { ...x, transcriptText: null } : x)); }
+    try { await api.deleteTranscript(c.id); setCalls((prev) => prev!.map((x) => x.id === c.id ? { ...x, transcriptText: null, timelineJson: null } : x)); }
     catch (e) { alert(String((e as Error).message)); }
   }
 
@@ -120,7 +147,7 @@ function CallsTable({ direction }: { direction: Tab }) {
                   <td className="px-4 py-2">{c.status}</td>
                   <td className="px-4 py-2">
                     {c.transcriptText
-                      ? <span className="space-x-2"><button className="underline" onClick={() => setViewText({ from: c.from, text: c.transcriptText! })}>View</button><button className="text-red-600 underline" onClick={() => onDeleteTranscript(c)}>Delete</button></span>
+                      ? <span className="space-x-2"><button className="underline" onClick={() => setViewText({ from: c.from, text: c.transcriptText!, segments: isSegments(c.timelineJson) ? c.timelineJson : null })}>View</button><button className="text-red-600 underline" onClick={() => onDeleteTranscript(c)}>Delete</button></span>
                       : <span className="text-slate-400">—</span>}
                   </td>
                   <td className="px-4 py-2">
@@ -138,8 +165,23 @@ function CallsTable({ direction }: { direction: Tab }) {
         <div className="fixed inset-0 bg-black/40 grid place-items-center p-4 z-50" onClick={() => setViewText(null)}>
           <div className="bg-white rounded-xl max-w-lg w-full p-5" onClick={(e) => e.stopPropagation()}>
             <h3 className="font-semibold mb-2">Transcript — {viewText.from}</h3>
-            <p className="text-sm whitespace-pre-wrap max-h-[50vh] overflow-auto">{viewText.text}</p>
-            <div className="flex justify-end gap-2 mt-4"><button className="px-3 py-1.5 rounded-lg border text-sm" onClick={() => { navigator.clipboard?.writeText(viewText.text).catch(() => {}); }}>Copy</button><button className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-sm" onClick={() => setViewText(null)}>Close</button></div>
+            {viewText.segments && viewText.segments.length > 0 ? (
+              <div className="space-y-3 max-h-[50vh] overflow-auto">
+                {toTurns(viewText.segments).map((t, i) => (
+                  <div key={i} className={t.minConf !== null && t.minConf < 0.6 ? "opacity-70 italic" : ""}
+                    title={t.minConf !== null && t.minConf < 0.6 ? `Low recognition confidence (${Math.round(t.minConf * 100)}%)` : undefined}>
+                    <p className="text-xs font-semibold text-slate-500">
+                      {speakerLabel(t.speaker)}
+                      {t.langs.length > 0 && <span className="ml-1 font-normal">[{t.langs.join(", ")}]</span>}
+                    </p>
+                    <p className="text-sm whitespace-pre-wrap">{t.text}</p>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-sm whitespace-pre-wrap max-h-[50vh] overflow-auto">{viewText.text}</p>
+            )}
+            <div className="flex justify-end gap-2 mt-4"><button className="px-3 py-1.5 rounded-lg border text-sm" onClick={() => { const copy = viewText.segments && viewText.segments.length > 0 ? toTurns(viewText.segments).map((t) => `${speakerLabel(t.speaker)}: ${t.text}`).join("\n") : viewText.text; navigator.clipboard?.writeText(copy).catch(() => {}); }}>Copy</button><button className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-sm" onClick={() => setViewText(null)}>Close</button></div>
           </div>
         </div>
       )}

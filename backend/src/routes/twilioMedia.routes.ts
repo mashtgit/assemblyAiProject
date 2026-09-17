@@ -5,7 +5,7 @@ import { prisma } from "../db/client.js";
 import { authGuard } from "../auth/middleware.js";
 import { normalizeOptParam, parseCallPrice, parseDirectionParam, shouldLookupCallerName, type DirectionFilter } from "../twilio/callDetails.js";
 import { fetchCallerName, fetchCallPrice, deleteTwilioRecording, fetchRecordingMedia, mapRecordingProxyError } from "../twilio/client.js";
-import { joinTranscriptSentences, startCallRecording, submitBatchTranscription } from "../twilio/voiceConfigs.js";
+import { extractTranscriptSegments, joinTranscriptSentences, startCallRecording, submitBatchTranscription } from "../twilio/voiceConfigs.js";
 import { decrypt } from "../utils/crypto.js";
 import WebSocket from "ws";
 
@@ -338,7 +338,11 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
   // ponytail: store the transcript even if the agent flag was turned off mid-flight —
   // the job was already paid for on the user's Twilio bill.
   async function handleTranscriptCallback(req: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply) {
-    const b = (req.body as { status?: unknown; sourceId?: unknown; sentences?: Array<{ text?: unknown }> } | undefined) ?? {};
+    const b = (req.body as {
+      status?: unknown; sourceId?: unknown;
+      participants?: Array<{ type?: unknown }>;
+      sentences?: Array<{ text?: unknown; audioChannelIndex?: unknown; participantIndex?: unknown; confidence?: unknown; languageCode?: unknown; startTimeSeconds?: unknown; endTimeSeconds?: unknown }>;
+    } | undefined) ?? {};
     const status = String(b?.status ?? "");
     const sourceId = String(b?.sourceId ?? "");
     app.log.info({ status, sourceId }, "twilio transcript callback");
@@ -346,7 +350,9 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       try {
         const text = joinTranscriptSentences({ sentences: b.sentences });
         if (text) {
-          await prisma.call.updateMany({ where: { twilioRecordingSid: sourceId }, data: { transcriptText: text } });
+          // ponytail: timelineJson doubles as speaker segments (no migration); flat text stays for old rows.
+          const segments = extractTranscriptSegments({ participants: b.participants, sentences: b.sentences });
+          await prisma.call.updateMany({ where: { twilioRecordingSid: sourceId }, data: { transcriptText: text, timelineJson: segments as unknown as Prisma.InputJsonValue } });
         }
       } catch (e) {
         app.log.warn({ sourceId, err: String(e) }, "twilio transcript store failed");

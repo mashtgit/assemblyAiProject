@@ -59,6 +59,58 @@ export function joinTranscriptSentences(payload: { sentences?: Array<{ text?: un
     .join(" ");
 }
 
+export interface TranscriptSegment {
+  speaker: "agent" | "customer" | null;
+  channel: number | null;
+  text: string;
+  confidence: number | null;
+  language: string | null;
+  start: number | null;
+  end: number | null;
+}
+
+interface TranscriptSentence {
+  text?: unknown;
+  audioChannelIndex?: unknown;
+  participantIndex?: unknown;
+  confidence?: unknown;
+  languageCode?: unknown;
+  startTimeSeconds?: unknown;
+  endTimeSeconds?: unknown;
+}
+
+function numOrNull(v: unknown): number | null {
+  return typeof v === "number" && Number.isFinite(v) ? v : null;
+}
+
+// ponytail: speaker comes from participantIndex -> participants[].type (Twilio attribution);
+// channel order (1=agent?) is still an unverified assumption — see control-call check.
+export function extractTranscriptSegments(payload: {
+  participants?: Array<{ type?: unknown }>;
+  sentences?: TranscriptSentence[];
+}): TranscriptSegment[] {
+  const parts = payload.participants ?? [];
+  const out: TranscriptSegment[] = [];
+  for (const s of payload.sentences ?? []) {
+    if (typeof s.text !== "string" || s.text.trim() === "") continue;
+    let speaker: TranscriptSegment["speaker"] = null;
+    const p = typeof s.participantIndex === "number" ? parts[s.participantIndex] : undefined;
+    const t = p?.type;
+    if (t === "AI_AGENT" || t === "HUMAN_AGENT") speaker = "agent";
+    else if (t === "CUSTOMER") speaker = "customer";
+    out.push({
+      speaker,
+      channel: numOrNull(s.audioChannelIndex),
+      text: s.text.trim(),
+      confidence: numOrNull(s.confidence),
+      language: typeof s.languageCode === "string" ? s.languageCode : null,
+      start: numOrNull(s.startTimeSeconds),
+      end: numOrNull(s.endTimeSeconds),
+    });
+  }
+  return out;
+}
+
 // --- voice configuration provisioning ---
 interface VoiceConfigSummary {
   id: string;

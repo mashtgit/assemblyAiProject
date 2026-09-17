@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   RECORDING_CONFIG_NAME,
   TRANSCRIPTION_CONFIG_NAME,
+  extractTranscriptSegments,
   joinTranscriptSentences,
   resolveMediaFlags,
   ensureRecordingConfig,
@@ -67,6 +68,42 @@ describe("joinTranscriptSentences", () => {
   it("returns empty string when no sentences", () => {
     expect(joinTranscriptSentences({})).toBe("");
     expect(joinTranscriptSentences({ sentences: [] })).toBe("");
+  });
+});
+
+describe("extractTranscriptSegments", () => {
+  const participants = [
+    { type: "AI_AGENT", address: "+10000000001", audioChannelIndex: 1 },
+    { type: "CUSTOMER", address: "+10000000002", audioChannelIndex: 2 },
+  ];
+
+  it("maps participantIndex to agent/customer speakers", () => {
+    expect(extractTranscriptSegments({
+      participants,
+      sentences: [
+        { text: "Wie kann ich helfen?", participantIndex: 0, audioChannelIndex: 1, confidence: 0.9, languageCode: "de", startTimeSeconds: 0.1, endTimeSeconds: 1.5 },
+        { text: "Guten Tag.", participantIndex: 1, audioChannelIndex: 2, confidence: 0.4, languageCode: "de", startTimeSeconds: 1.6, endTimeSeconds: 2.2 },
+      ],
+    })).toEqual([
+      { speaker: "agent", channel: 1, text: "Wie kann ich helfen?", confidence: 0.9, language: "de", start: 0.1, end: 1.5 },
+      { speaker: "customer", channel: 2, text: "Guten Tag.", confidence: 0.4, language: "de", start: 1.6, end: 2.2 },
+    ]);
+  });
+
+  it("leaves speaker null when participants are missing, keeps channel", () => {
+    expect(extractTranscriptSegments({
+      sentences: [{ text: "Hello?", audioChannelIndex: 2 }],
+    })).toEqual([
+      { speaker: null, channel: 2, text: "Hello?", confidence: null, language: null, start: null, end: null },
+    ]);
+  });
+
+  it("skips empty/non-string texts and returns [] when no sentences", () => {
+    expect(extractTranscriptSegments({
+      participants,
+      sentences: [{ text: "  " }, { text: 42 }, {}],
+    })).toEqual([]);
+    expect(extractTranscriptSegments({})).toEqual([]);
   });
 });
 

@@ -21,17 +21,26 @@ if (!apiKey) {
   process.exit(1);
 }
 
-// --- remote agents ---
-const res = await fetch('https://agents.assemblyai.com/v1/agents', {
-  headers: { authorization: apiKey },
-});
-if (!res.ok) {
-  console.error(`GET /v1/agents failed ${res.status}: ${await res.text()}`);
-  process.exit(1);
+// --- remote agents (cursor pagination: real API returns {agents, has_more, response_metadata.next_cursor}) ---
+const items = [];
+let cursor = '';
+for (let page = 0; page < 20; page++) {
+  const url = new URL('https://agents.assemblyai.com/v1/agents');
+  url.searchParams.set('limit', '100');
+  if (cursor) url.searchParams.set('cursor', cursor);
+  const res = await fetch(url, {
+    headers: { authorization: apiKey },
+  });
+  if (!res.ok) {
+    console.error(`GET /v1/agents failed ${res.status}: ${await res.text()}`);
+    process.exit(1);
+  }
+  // docs say {items:[...]}, real API returns {agents:[...]} — accept both
+  const data = await res.json();
+  items.push(...(data.agents ?? data.items ?? []));
+  cursor = data.response_metadata?.next_cursor ?? '';
+  if (!data.has_more || !cursor) break;
 }
-// docs say {items:[...]}, real API returns {agents:[...]} — accept both
-const data = await res.json();
-const items = data.agents ?? data.items ?? [];
 const live = items.filter((a) => !a.deleted_at);
 const deleted = items.filter((a) => a.deleted_at);
 

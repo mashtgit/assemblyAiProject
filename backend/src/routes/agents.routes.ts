@@ -3,7 +3,7 @@ import type { Config } from "../config.js";
 import { prisma } from "../db/client.js";
 import { authGuard } from "../auth/middleware.js";
 import { decrypt } from "../utils/crypto.js";
-import { createAssemblyAgent, END_CALL_TOOL, updateAssemblyAgent, deleteAssemblyAgent } from "../assemblyai/client.js";
+import { createAssemblyAgent, END_CALL_TOOL, updateAssemblyAgent, deleteAssemblyAgent, ensureRemoteAgent } from "../assemblyai/client.js";
 import { ensureRecordingConfig, ensureTranscriptionConfig, resolveMediaFlags } from "../twilio/voiceConfigs.js";
 
 const VOICES = new Set([
@@ -275,7 +275,9 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
         if (fresh) {
           const llm = buildLlm(fresh as never, fresh.externalLlmModel as never, config);
           try {
-            await updateAssemblyAgent(config, existing.assemblyAgentId, {
+            // self-healing: stale assemblyAgentId (404) -> recreate remotely, persist new id
+            const ensured = await ensureRemoteAgent(config, existing.assemblyAgentId, {
+              name: fresh.name,
               systemPrompt: fresh.systemPrompt,
               greeting: fresh.greeting,
               voice: fresh.voice,
@@ -298,10 +300,17 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
               callRecord: fresh.callRecord,
               callTranscript: fresh.callTranscript,
               maxDurationSeconds: fresh.maxDurationSeconds,
-              assemblyAgentId: existing.assemblyAgentId,
+              assemblyAgentId: ensured.id,
               updatedAt: new Date().toISOString(),
             };
-            await prisma.agent.update({ where: { id }, data: { publishedConfig: snapshot as never, publishedAt: new Date() } });
+            const patch: Record<string, unknown> = { publishedConfig: snapshot as never, publishedAt: new Date() };
+            let note: string | undefined;
+            if (ensured.recreated) {
+              patch.assemblyAgentId = ensured.id;
+              note = `Remote agent was missing in AssemblyAI, re-created (new id ${ensured.id}).`;
+            }
+            await prisma.agent.update({ where: { id }, data: patch });
+            if (note) return reply.code(200).send({ agent: updated, warning: note, ...mediaAuto });
           } catch (err) {
             req.log.warn(err, "sync to AssemblyAI failed on PUT");
             return reply.code(200).send({ agent: updated, warning: "DB updated but AssemblyAI sync failed: " + String((err as Error).message), ...mediaAuto });
@@ -374,7 +383,8 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
         const updated = await prisma.agent.update({ where: { id }, data: { assemblyAgentId: aaiId, status: "active", publishedConfig: { ...snapshot, assemblyAgentId: aaiId } as never, publishedAt: new Date() } });
         return { agent: updated, assemblyAgentId: aaiId };
       } else {
-        await updateAssemblyAgent(config, agent.assemblyAgentId, {
+        // self-healing: stale assemblyAgentId (404) -> recreate remotely, persist new id
+        const ensured = await ensureRemoteAgent(config, agent.assemblyAgentId, {
           name: agent.name,
           systemPrompt: agent.systemPrompt,
           greeting: agent.greeting,
@@ -382,8 +392,8 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
           llm,
           tools: [END_CALL_TOOL],
         });
-        const updated = await prisma.agent.update({ where: { id }, data: { status: "active", publishedConfig: { ...snapshot, assemblyAgentId: agent.assemblyAgentId } as never, publishedAt: new Date() } });
-        return { agent: updated, assemblyAgentId: agent.assemblyAgentId };
+        const updated = await prisma.agent.update({ where: { id }, data: { assemblyAgentId: ensured.id, status: "active", publishedConfig: { ...snapshot, assemblyAgentId: ensured.id } as never, publishedAt: new Date() } });
+        return { agent: updated, assemblyAgentId: ensured.id };
       }
     } catch (err) {
       req.log.error(err, "publish failed");

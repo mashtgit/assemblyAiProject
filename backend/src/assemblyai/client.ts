@@ -98,6 +98,58 @@ export async function updateAssemblyAgent(
   return res.json();
 }
 
+export function isAgentNotFound(err: unknown): boolean {
+  const msg = String((err as Error)?.message ?? err ?? "");
+  return msg.includes("agent_not_found") || msg.includes("failed 404") || msg.includes(" 404");
+}
+
+export type EnsureDeps = {
+  update: (config: Config, agentId: string, params: Partial<{
+    name: string; systemPrompt: string; greeting: string; voice: string; llm: LlmEntry[]; tools?: unknown[];
+  }>) => Promise<unknown>;
+  create: (config: Config, params: {
+    name: string; systemPrompt: string; greeting: string; voice: string; llm: LlmEntry[]; tools?: unknown[];
+  }) => Promise<{ id: string; raw: unknown }>;
+  get: (config: Config, agentId: string) => Promise<unknown>;
+};
+
+// Update the stored agent, self-healing a stale assemblyAgentId:
+// on 404 verify with GET (transient blip -> retry once), recreate only if really gone.
+export async function ensureRemoteAgent(
+  config: Config,
+  assemblyAgentId: string | null,
+  params: {
+    name: string; systemPrompt: string; greeting: string; voice: string; llm: LlmEntry[]; tools?: unknown[];
+  },
+  deps: EnsureDeps = { update: updateAssemblyAgent, create: createAssemblyAgent, get: getAssemblyAgent },
+): Promise<{ id: string; recreated: boolean }> {
+  if (!assemblyAgentId) {
+    const { id } = await deps.create(config, params);
+    return { id, recreated: true };
+  }
+  const updateParams = { ...params };
+  try {
+    await deps.update(config, assemblyAgentId, updateParams);
+    return { id: assemblyAgentId, recreated: false };
+  } catch (err) {
+    if (!isAgentNotFound(err)) throw err;
+  }
+  // 404: confirm via GET before recreating (avoids dupes on transient blips).
+  let exists = false;
+  try {
+    await deps.get(config, assemblyAgentId);
+    exists = true;
+  } catch {
+    exists = false;
+  }
+  if (exists) {
+    await deps.update(config, assemblyAgentId, updateParams);
+    return { id: assemblyAgentId, recreated: false };
+  }
+  const { id } = await deps.create(config, params);
+  return { id, recreated: true };
+}
+
 export async function deleteAssemblyAgent(config: Config, agentId: string): Promise<void> {
   if (!config.assemblyAiApiKey) throw new Error("ASSEMBLYAI_API_KEY missing");
   const res = await aaiFetch(config.aaiEndpointHost, `/v1/agents/${agentId}`, config.assemblyAiApiKey, {

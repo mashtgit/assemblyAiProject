@@ -20,7 +20,7 @@ async function aaiFetch(
 export const END_CALL_TOOL = {
   type: "function" as const,
   name: "end_call",
-  description: "End the call. Call this when the conversation should be ended per system prompt instructions.",
+  description: "End the phone call. Call this when the caller says goodbye or the conversation should end per system prompt instructions.",
   parameters: {
     type: "object" as const,
     properties: {

@@ -134,6 +134,23 @@ export async function deleteTwilioRecording(
   }
 }
 
+export async function hangupTwilioCall(
+  cfg: Config, accountSid: string, authToken: string, callSid: string,
+): Promise<void> {
+  const url = `${cfg.twilioApiBase}/2010-04-01/Accounts/${accountSid}/Calls/${encodeURIComponent(callSid)}.json`;
+  const body = new URLSearchParams({ Status: "completed" });
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { authorization: basicAuthHeader(accountSid, authToken), "content-type": "application/x-www-form-urlencoded" },
+    body,
+  });
+  if (res.status === 404) return; // already ended in Twilio Console
+  if (!res.ok) {
+    const j = await res.json().catch(() => ({})) as { code?: number; message?: string };
+    throw new TwilioApiError(res.status, j.code ?? null, j.message ?? `hangup call ${res.status}`);
+  }
+}
+
 export function mapRecordingProxyError(twilioStatus: number): { http: number; code: string; message: string } {
   if (twilioStatus === 404) return { http: 404, code: "recording_not_found", message: "Recording not available in Twilio (deleted, still processing, or stored in external S3)." };
   if (twilioStatus === 401 || twilioStatus === 403) return { http: 502, code: "twilio_auth_failed", message: "Twilio rejected our media request. Re-save your SID/token in Numbers." };

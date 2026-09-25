@@ -4,7 +4,7 @@ import type { Config } from "../config.js";
 import { prisma } from "../db/client.js";
 import { authGuard } from "../auth/middleware.js";
 import { normalizeOptParam, parseCallPrice, parseDirectionParam, shouldLookupCallerName, type DirectionFilter } from "../twilio/callDetails.js";
-import { fetchCallerName, fetchCallPrice, deleteTwilioRecording, fetchRecordingMedia, mapRecordingProxyError } from "../twilio/client.js";
+import { fetchCallerName, fetchCallPrice, deleteTwilioRecording, fetchRecordingMedia, mapRecordingProxyError, hangupTwilioCall } from "../twilio/client.js";
 import { extractTranscriptSegments, joinTranscriptSentences, startCallRecording, submitBatchTranscription } from "../twilio/voiceConfigs.js";
 import { decrypt } from "../utils/crypto.js";
 import WebSocket from "ws";
@@ -491,11 +491,18 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       const aaiWs = new WebSocket(aaiUrl, {
         headers: { Authorization: `Bearer ${config.assemblyAiApiKey}` },
       });
+      const agentUserId = agent.userId;
 
       let aaiReady = false;
       let twilioStreamSid: string | null = null;
       const pendingQueue: string[] = [];
       let maxDurationTimer: NodeJS.Timeout | null = null;
+      // ponytail: single-flight teardown — every end path (end_call, max-duration,
+      // Twilio stop/close, AAI close) funnels here so PSTN hangup + session.end run once.
+      let ending = false;
+      let twilioCallSid: string | null = null;
+      let pendingEndCall: string | null = null;
+      let goodbyeTimer: NodeJS.Timeout | null = null;
 
       // Helper to send to AAI when ready
       function sendToAai(obj: unknown) {
@@ -506,6 +513,54 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
 
       function clearMaxDurationTimer() {
         if (maxDurationTimer) { clearTimeout(maxDurationTimer); maxDurationTimer = null; }
+      }
+
+      function clearGoodbyeTimer() {
+        if (goodbyeTimer) { clearTimeout(goodbyeTimer); goodbyeTimer = null; }
+      }
+
+      function markCompleted() {
+        prisma.call.updateMany({ where: { id: callId, status: "in-progress" }, data: { status: "completed" } }).catch(() => {});
+      }
+
+      // Fire-and-forget PSTN hangup — never blocks teardown, 404 = already ended.
+      function hangupPstn(reason: string) {
+        void (async () => {
+          try {
+            let sid = twilioCallSid;
+            let userId = agentUserId;
+            if (!sid) {
+              const row = await prisma.call.findUnique({ where: { id: callId } });
+              if (!row?.twilioCallSid) return;
+              sid = row.twilioCallSid;
+              userId = row.userId;
+            }
+            const acc = await prisma.twilioAccount.findUnique({ where: { userId } });
+            if (!acc) return;
+            await hangupTwilioCall(config, acc.accountSid, decrypt(acc.authTokenEnc, config.sessionSecret), sid);
+          } catch (e) {
+            app.log.warn({ callId, reason, err: String(e) }, "PSTN hangup failed");
+          }
+        })();
+      }
+
+      function teardown(reason: string) {
+        if (ending) return;
+        ending = true;
+        clearMaxDurationTimer();
+        clearGoodbyeTimer();
+        app.log.info({ callId, reason }, "teardown -> session.end + PSTN hangup");
+        try {
+          if (aaiWs.readyState === WebSocket.OPEN) sendToAai({ type: "session.end" });
+        } catch {}
+        try { socket.send(JSON.stringify({ event: "clear", streamSid: twilioStreamSid })); } catch {}
+        hangupPstn(reason);
+        markCompleted();
+        // session.ended closes sockets; fallback forces them shut if it never arrives.
+        setTimeout(() => {
+          try { socket.close(); } catch {}
+          try { aaiWs.close(); } catch {}
+        }, 1500).unref?.();
       }
 
       aaiWs.on("open", () => {
@@ -537,13 +592,8 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
           if (maxDur >= 60 && maxDur <= 10800) {
             clearMaxDurationTimer();
             maxDurationTimer = setTimeout(() => {
-              app.log.info({ callId, maxDur }, "maxDuration reached -> session.end");
-              sendToAai({ type: "session.end" });
-              // also clear Twilio after short delay
-              setTimeout(() => {
-                try { socket.send(JSON.stringify({ event: "clear", streamSid: twilioStreamSid })); } catch {}
-                prisma.call.updateMany({ where: { id: callId, status: "in-progress" }, data: { status: "completed" } }).catch(() => {});
-              }, 300);
+              app.log.info({ callId, maxDur }, "maxDuration reached -> teardown");
+              teardown("max-duration");
             }, maxDur * 1000);
           }
         } else if (t === "tool.call") {
@@ -552,16 +602,29 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
           const args = (msg as { arguments?: unknown }).arguments ?? {};
           app.log.info({ callId, name, args }, "AAI tool.call");
           if (name === "end_call") {
-            clearMaxDurationTimer();
-            // acknowledge tool then end session — per docs tool.result needs call_id + JSON string
+            // send result now (latest docs: no reply.done wait), hang up after the
+            // goodbye reply finishes — reply.done handler calls teardown.
             if (callIdTool) {
               sendToAai({ type: "tool.result", call_id: callIdTool, result: JSON.stringify({ status: "ok" }) });
             }
-            sendToAai({ type: "session.end" });
-            prisma.call.updateMany({ where: { id: callId, status: "in-progress" }, data: { status: "completed" } }).catch(() => {});
+            pendingEndCall = callIdTool || "end_call";
+            clearGoodbyeTimer();
+            goodbyeTimer = setTimeout(() => {
+              app.log.warn({ callId }, "goodbye reply.done never arrived -> forced teardown");
+              teardown("end_call-timeout");
+            }, 12000);
+            markCompleted();
           } else {
             // unknown tool — reply with error to avoid hanging
             if (callIdTool) sendToAai({ type: "tool.result", call_id: callIdTool, result: JSON.stringify({ error: "unknown tool" }), is_error: true } as unknown);
+          }
+        } else if (t === "reply.done") {
+          // end_call grace: let the agent speak its goodbye, then hang up.
+          if (pendingEndCall) {
+            const status = String((msg as { status?: string }).status ?? "");
+            app.log.info({ callId, status }, "goodbye reply.done -> teardown");
+            pendingEndCall = null;
+            teardown("end_call");
           }
         } else if (t === "reply.audio") {
           // forward to Twilio: { event: "media", media: { payload: base64 } }
@@ -582,9 +645,12 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
           }
         } else if (t === "session.ended") {
           clearMaxDurationTimer();
+          clearGoodbyeTimer();
+          ending = true;
           app.log.info({ callId, msg }, "AAI session.ended");
+          hangupPstn("session.ended");
           prisma.call
-            .update({ where: { id: callId }, data: { status: "completed", assemblySessionId: String(msg.session_id ?? "") } })
+            .update({ where: { id: callId }, data: { status: "completed", assemblySessionId: String((msg as { session_id?: string }).session_id ?? "") } })
             .catch(() => {});
           try {
             socket.close();
@@ -599,21 +665,13 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       });
 
       aaiWs.on("close", () => {
-        clearMaxDurationTimer();
         app.log.info({ callId }, "AAI ws closed");
-        try {
-          socket.close();
-        } catch {}
-        prisma.call
-          .updateMany({ where: { id: callId, status: "in-progress" }, data: { status: "completed" } })
-          .catch(() => {});
+        teardown("aai-close");
       });
 
       aaiWs.on("error", (err) => {
         app.log.error(err, "AAI ws error");
-        try {
-          socket.close();
-        } catch {}
+        teardown("aai-error");
       });
 
       // Apply start info (query case: start arrived after setup; lazy case: before).
@@ -621,8 +679,11 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       hookApi = {
         onStart() {
           if (pendingStartInfo?.streamSid) twilioStreamSid = pendingStartInfo.streamSid;
-          if (pendingStartInfo?.callSid && callId) {
-            prisma.call.update({ where: { id: callId }, data: { twilioCallSid: pendingStartInfo.callSid } }).catch(() => {});
+          if (pendingStartInfo?.callSid) {
+            twilioCallSid = pendingStartInfo.callSid;
+            if (callId) {
+              prisma.call.update({ where: { id: callId }, data: { twilioCallSid: pendingStartInfo.callSid } }).catch(() => {});
+            }
           }
           pendingStartInfo = null;
         },
@@ -631,36 +692,11 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
           sendToAai({ type: "input.audio", audio: payload });
         },
         onStop() {
-          // graceful end
-          sendToAai({ type: "session.end" });
-          // also close after short delay to allow session.ended
-          setTimeout(() => {
-            try {
-              aaiWs.close();
-            } catch {}
-            try {
-              socket.close();
-            } catch {}
-          }, 800);
-          prisma.call
-            .updateMany({ where: { id: callId, status: "in-progress" }, data: { status: "completed" } })
-            .catch(() => {});
+          // Twilio hung up first — graceful end, wait for session.ended via teardown.
+          teardown("twilio-stop");
         },
         onClose() {
-          clearMaxDurationTimer();
-          try {
-            if (aaiWs.readyState === WebSocket.OPEN) {
-              aaiWs.send(JSON.stringify({ type: "session.end" }));
-              setTimeout(() => {
-                try {
-                  aaiWs.close();
-                } catch {}
-              }, 500);
-            }
-          } catch {}
-          prisma.call
-            .updateMany({ where: { id: callId, status: "in-progress" }, data: { status: "completed" } })
-            .catch(() => {});
+          teardown("twilio-close");
         },
       };
       hookApi.onStart();

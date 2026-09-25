@@ -150,6 +150,13 @@ export async function ensureRemoteAgent(
   return { id, recreated: true };
 }
 
+// Any DB edit on a published agent must sync the remote config —
+// a field allowlist would silently miss future knobs (e.g. `name` was missed before).
+// The sync PUT is idempotent, so syncing on local-only changes is just one cheap call.
+export function remoteSyncNeeded(updates: Record<string, unknown>): boolean {
+  return Object.keys(updates).length > 0;
+}
+
 export async function deleteAssemblyAgent(config: Config, agentId: string): Promise<void> {
   if (!config.assemblyAiApiKey) throw new Error("ASSEMBLYAI_API_KEY missing");
   const res = await aaiFetch(config.aaiEndpointHost, `/v1/agents/${agentId}`, config.assemblyAiApiKey, {

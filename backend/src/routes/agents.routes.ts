@@ -3,7 +3,7 @@ import type { Config } from "../config.js";
 import { prisma } from "../db/client.js";
 import { authGuard } from "../auth/middleware.js";
 import { decrypt } from "../utils/crypto.js";
-import { createAssemblyAgent, END_CALL_TOOL, updateAssemblyAgent, deleteAssemblyAgent, ensureRemoteAgent } from "../assemblyai/client.js";
+import { createAssemblyAgent, END_CALL_TOOL, updateAssemblyAgent, deleteAssemblyAgent, ensureRemoteAgent, remoteSyncNeeded } from "../assemblyai/client.js";
 import { ensureRecordingConfig, ensureTranscriptionConfig, resolveMediaFlags } from "../twilio/voiceConfigs.js";
 
 const VOICES = new Set([
@@ -267,10 +267,11 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
 
     const updated = await prisma.agent.update({ where: { id }, data: updates });
 
-    // ponytail: if agent already published (assemblyAgentId) and systemPrompt/voice/llm changed, sync to AssemblyAI in background
+    // ponytail: any edit on a published agent syncs the remote config (remoteSyncNeeded).
+    // The stored agent only holds prompt/voice/llm/tools — local-only fields make the
+    // sync PUT a harmless no-op that also refreshes publishedConfig.
     if (existing.assemblyAgentId) {
-      const needsSync = ["systemPrompt","greeting","voice","llmMode","llmGatewayModelId","externalLlmModelId"].some((k) => k in updates);
-      if (needsSync) {
+      if (remoteSyncNeeded(updates)) {
         const fresh = await prisma.agent.findUnique({ where: { id }, include: { externalLlmModel: true, defaultNumber: true, reserveNumber: true } });
         if (fresh) {
           const llm = buildLlm(fresh as never, fresh.externalLlmModel as never, config);

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ensureRemoteAgent } from "../src/assemblyai/client.js";
+import { ensureRemoteAgent, remoteSyncNeeded } from "../src/assemblyai/client.js";
 
 const notFound = () =>
   new Error('AssemblyAI update agent failed 404: {"code":"agent_not_found","message":"Agent not found"}');
@@ -44,13 +44,26 @@ describe("ensureRemoteAgent", () => {
     expect(out).toEqual({ id: "fresh-id", recreated: true });
   });
 
-  it("retries update once when 404 looks transient (GET finds the agent)", async () => {
-    const update = vi.fn().mockRejectedValueOnce(notFound()).mockResolvedValueOnce({});
+  it("retries update once when 404 looks transient (GET finds the agent)", async () => {    const update = vi.fn().mockRejectedValueOnce(notFound()).mockResolvedValueOnce({});
     const get = vi.fn().mockResolvedValue({ id: "live-id" });
     const create = vi.fn();
     const out = await ensureRemoteAgent({} as never, "live-id", params, { update, create, get } as never);
     expect(out).toEqual({ id: "live-id", recreated: false });
     expect(update).toHaveBeenCalledTimes(2);
     expect(create).not.toHaveBeenCalled();
+  });
+});
+
+describe("remoteSyncNeeded", () => {
+  it("is false when nothing changed", () => {
+    expect(remoteSyncNeeded({})).toBe(false);
+  });
+
+  it("is true for a name-only change", () => {
+    expect(remoteSyncNeeded({ name: "renamed" })).toBe(true);
+  });
+
+  it("is true even for local-only fields (sync is a cheap idempotent PUT)", () => {
+    expect(remoteSyncNeeded({ maxDurationSeconds: 120 })).toBe(true);
   });
 });

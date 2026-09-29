@@ -4,6 +4,7 @@ import { prisma } from "../db/client.js";
 import { authGuard } from "../auth/middleware.js";
 import { decrypt } from "../utils/crypto.js";
 import { createAssemblyAgent, END_CALL_TOOL, updateAssemblyAgent, deleteAssemblyAgent, ensureRemoteAgent, remoteSyncNeeded } from "../assemblyai/client.js";
+import { isAllowedGatewayModelId } from "../assemblyai/gatewayModels.js";
 import { ensureRecordingConfig, ensureTranscriptionConfig, resolveMediaFlags } from "../twilio/voiceConfigs.js";
 
 const VOICES = new Set([
@@ -28,6 +29,16 @@ function buildLlm(
     return [{ base_url: external.baseUrl, model: external.modelId, api_key: key }];
   }
   return [];
+}
+
+async function isGatewayModelAllowed(modelId: string): Promise<boolean> {
+  try {
+    const row = await prisma.gatewayLlmModel.findUnique({ where: { modelId } });
+    if (row) return row.toolUse;
+  } catch {
+    // ponytail: table not yet migrated -> static whitelist fallback, never 500 the save
+  }
+  return isAllowedGatewayModelId(modelId);
 }
 
 export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, { config }) => {
@@ -70,6 +81,9 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     if (!VOICES.has(voice)) return reply.code(400).send({ error: `voice must be one of ${[...VOICES].join(", ")}` });
     if (!LLM_MODES.has(llmMode)) return reply.code(400).send({ error: "llmMode invalid" });
     if (llmMode === "gateway" && !llmGatewayModelId) return reply.code(400).send({ error: "llmGatewayModelId required for gateway" });
+    if (llmMode === "gateway" && llmGatewayModelId && !(await isGatewayModelAllowed(llmGatewayModelId))) {
+      return reply.code(400).send({ error: `unknown gateway model ${llmGatewayModelId}`, code: "unknown_gateway_model" });
+    }
     if (llmMode === "custom") {
       if (!externalLlmModelId) return reply.code(400).send({ error: "externalLlmModelId required for custom" });
       const ex = await prisma.externalLlmModel.findFirst({ where: { id: externalLlmModelId, userId: req.userId! } });
@@ -176,6 +190,9 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       if (v === "gateway") {
         const gid = b.llmGatewayModelId ? String(b.llmGatewayModelId).trim() : null;
         if (!gid) return reply.code(400).send({ error: "llmGatewayModelId required" });
+        if (!(await isGatewayModelAllowed(gid))) {
+          return reply.code(400).send({ error: `unknown gateway model ${gid}`, code: "unknown_gateway_model" });
+        }
         updates.llmGatewayModelId = gid;
         updates.externalLlmModelId = null;
       }
@@ -189,7 +206,13 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       }
     } else {
       // mode not changed but sub-fields might be updated
-      if (b.llmGatewayModelId !== undefined && existing.llmMode === "gateway") updates.llmGatewayModelId = String(b.llmGatewayModelId).trim() || null;
+      if (b.llmGatewayModelId !== undefined && existing.llmMode === "gateway") {
+        const gid = String(b.llmGatewayModelId).trim() || null;
+        if (gid && !(await isGatewayModelAllowed(gid))) {
+          return reply.code(400).send({ error: `unknown gateway model ${gid}`, code: "unknown_gateway_model" });
+        }
+        updates.llmGatewayModelId = gid;
+      }
       if (b.externalLlmModelId !== undefined && existing.llmMode === "custom") {
         const eid = String(b.externalLlmModelId).trim() || null;
         if (eid) {

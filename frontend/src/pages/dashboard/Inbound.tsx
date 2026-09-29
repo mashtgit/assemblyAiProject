@@ -3,13 +3,13 @@ import { Button } from "../../theme";
 import { api, type Agent } from "../../lib/api";
 
 const VOICES = ["alba","eve","george","jane","jean","mary","michael","anna","charles","paul","vera","giovanni","lola","juergen","rafael","estelle"] as const;
-const GATEWAY_MODELS = ["claude-sonnet-4-6","gpt-5-mini","gemini-2.5-pro","gpt-5.2","claude-opus-4-6","qwen3-32b"];
 
 export default function Inbound() {
   const [showForm, setShowForm] = useState(false);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [phones, setPhones] = useState<{ id: string; phoneNumber: string }[]>([]);
   const [models, setModels] = useState<{ id: string; name: string; modelId: string }[]>([]);
+  const [gatewayModels, setGatewayModels] = useState<{ modelId: string; name: string }[]>([]);
   const [err, setErr] = useState("");
   const [loading, setLoading] = useState(true);
   const [viewJson, setViewJson] = useState<{ name: string; json: unknown } | null>(null);
@@ -40,10 +40,11 @@ export default function Inbound() {
       return;
     }
     setLoading(false);
-    // phones/models are secondary — a failure here must NOT block the list refresh (delete fix)
-    Promise.allSettled([api.getPhoneNumbers(), api.getLlmModels()]).then(([p, m]) => {
+    // phones/models/gateway-models are secondary — a failure here must NOT block the list refresh (delete fix)
+    Promise.allSettled([api.getPhoneNumbers(), api.getLlmModels(), api.getGatewayModels()]).then(([p, m, g]) => {
       if (p.status === "fulfilled") setPhones(p.value.phoneNumbers);
       if (m.status === "fulfilled") setModels(m.value.models.map((x) => ({ id: x.id, name: x.name, modelId: x.modelId })));
+      if (g.status === "fulfilled") setGatewayModels(g.value.models.map((x) => ({ modelId: x.modelId, name: x.name })));
     });
   }
 
@@ -51,7 +52,7 @@ export default function Inbound() {
 
   function resolveLlm() {
     if (llmValue === "managed") return { llmMode: "managed" as const };
-    if (GATEWAY_MODELS.includes(llmValue)) return { llmMode: "gateway" as const, llmGatewayModelId: llmValue };
+    if (gatewayModels.some((m) => m.modelId === llmValue)) return { llmMode: "gateway" as const, llmGatewayModelId: llmValue };
     // custom model id
     const found = models.find((x) => x.id === llmValue);
     if (found) return { llmMode: "custom" as const, externalLlmModelId: llmValue };
@@ -225,7 +226,7 @@ export default function Inbound() {
                     <td className="px-4 py-2 font-medium">{a.name}</td>
                     <td className="px-4 py-2"><span className="inline-flex px-2 py-0.5 rounded bg-slate-100 text-xs">{a.voice}</span></td>
                     <td className="px-4 py-2"><span className={`inline-flex px-2 py-0.5 rounded-full text-xs ${a.status === "active" ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>{a.status}{a.assemblyAgentId ? " • aai" : ""}</span></td>
-                    <td className="px-4 py-2 text-xs">{a.llmMode === "managed" ? "default" : a.llmMode === "gateway" ? a.llmGatewayModelId : models.find((m) => m.id === a.externalLlmModelId)?.name ?? "custom"}</td>
+                    <td className="px-4 py-2 text-xs">{a.llmMode === "managed" ? "default" : a.llmMode === "gateway" ? (() => { const g = gatewayModels.find((m) => m.modelId === a.llmGatewayModelId); return g ? `${g.name} (${g.modelId})` : (a.llmGatewayModelId ?? "gateway"); })() : models.find((m) => m.id === a.externalLlmModelId)?.name ?? "custom"}</td>
                     <td className="px-4 py-2 font-mono text-xs">{a.defaultNumber?.phoneNumber ?? "—"}</td>
                     <td className="px-4 py-2 font-mono text-xs">{a.reserveNumber?.phoneNumber ?? "—"}</td>
                     <td className="px-4 py-2 text-center text-xs">{a.maxDurationSeconds ?? 180}s</td>
@@ -269,7 +270,9 @@ export default function Inbound() {
             <select value={llmValue} onChange={(e) => setLlmValue(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm">
               <optgroup label="Managed"><option value="managed">default (AssemblyAI managed)</option></optgroup>
               <optgroup label="LLM Gateway (AssemblyAI)">
-                {GATEWAY_MODELS.map((m) => <option key={m} value={m}>{m}</option>)}
+                {gatewayModels.length === 0
+                  ? <option value="" disabled>No gateway models — check backend seed</option>
+                  : gatewayModels.map((m) => <option key={m.modelId} value={m.modelId}>{m.name} ({m.modelId})</option>)}
               </optgroup>
               {models.length > 0 && <optgroup label="Your models (/dashboard/models)">
                 {models.map((m) => <option key={m.id} value={m.id}>{m.name} ({m.modelId})</option>)}

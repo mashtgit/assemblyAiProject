@@ -83,6 +83,9 @@ export const api = {
     }),
   deleteLlmModel: (id: string) => request<{ ok: true }>(`/api/llm-models/${id}`, { method: "DELETE" }),
 
+  // AssemblyAI LLM Gateway whitelist (from DB, seeded)
+  getGatewayModels: () => request<{ models: { modelId: string; name: string; creator: string; toolUse: boolean }[] }>("/api/llm-gateway-models"),
+
   // Agents
   getAgents: () => request<{ agents: Agent[] }>("/api/agents"),
   getAgent: (id: string) => request<{ agent: Agent & { publishedConfig?: unknown; publishedAt?: string } }>(`/api/agents/${id}`),

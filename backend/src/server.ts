@@ -7,6 +7,7 @@ import { loadConfig } from "./config.js";
 import { agentsRoutes } from "./routes/agents.routes.js";
 import authRoutes from "./routes/auth.routes.js";
 import { llmModelsRoutes } from "./routes/llmModels.routes.js";
+import { llmGatewayRoutes } from "./routes/llmGateway.routes.js";
 import { twilioRoutes } from "./routes/twilio.routes.js";
 import { twilioMediaRoutes } from "./routes/twilioMedia.routes.js";
 
@@ -38,6 +39,7 @@ async function main() {
   await app.register(authRoutes, { config });
   await app.register(twilioRoutes, { config });
   await app.register(llmModelsRoutes, { config });
+  await app.register(llmGatewayRoutes, { config });
   await app.register(agentsRoutes, { config });
   await app.register(twilioMediaRoutes, { config });
 

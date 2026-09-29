@@ -73,6 +73,19 @@ model ExternalLlmModel {
   @@index([userId])
 }
 
+// AssemblyAI LLM Gateway whitelist — curated models with stream + tools + tool_choice.
+// Seeded by migration; Inbound dropdown reads ONLY this table (no hardcoded lists).
+// modelId is the official Gateway ID (case-sensitive, e.g. "qwen3-32B").
+model GatewayLlmModel {
+  id        String   @id @default(cuid())
+  modelId   String   @unique
+  name      String
+  creator   String
+  toolUse   Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+}
+
 model Agent {
   id                 String            @id @default(cuid())
   userId             String

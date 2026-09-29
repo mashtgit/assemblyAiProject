@@ -113,8 +113,10 @@ export type EnsureDeps = {
   get: (config: Config, agentId: string) => Promise<unknown>;
 };
 
-// Update the stored agent, self-healing a stale assemblyAgentId:
-// on 404 verify with GET (transient blip -> retry once), recreate only if really gone.
+// Update the stored agent, self-healing a stale assemblyAgentId.
+// GET-first: AAI PUT returns 2xx even for deleted agents (seen 2026-09-29 —
+// snapshots were written for an id that GET/list 404d), so a PUT status alone
+// can't prove the agent exists. Verify with GET before updating; on 404 create.
 export async function ensureRemoteAgent(
   config: Config,
   assemblyAgentId: string | null,
@@ -127,6 +129,13 @@ export async function ensureRemoteAgent(
     const { id } = await deps.create(config, params);
     return { id, recreated: true };
   }
+  try {
+    await deps.get(config, assemblyAgentId);
+  } catch (err) {
+    if (!isAgentNotFound(err)) throw err;
+    const { id } = await deps.create(config, params);
+    return { id, recreated: true };
+  }
   const updateParams = { ...params };
   try {
     await deps.update(config, assemblyAgentId, updateParams);
@@ -134,20 +143,16 @@ export async function ensureRemoteAgent(
   } catch (err) {
     if (!isAgentNotFound(err)) throw err;
   }
-  // 404: confirm via GET before recreating (avoids dupes on transient blips).
-  let exists = false;
+  // Update 404d after GET said it exists (transient?) — verify once more before recreating.
   try {
     await deps.get(config, assemblyAgentId);
-    exists = true;
-  } catch {
-    exists = false;
-  }
-  if (exists) {
     await deps.update(config, assemblyAgentId, updateParams);
     return { id: assemblyAgentId, recreated: false };
+  } catch (err) {
+    if (!isAgentNotFound(err)) throw err;
+    const { id } = await deps.create(config, params);
+    return { id, recreated: true };
   }
-  const { id } = await deps.create(config, params);
-  return { id, recreated: true };
 }
 
 // Any DB edit on a published agent must sync the remote config —

@@ -22,17 +22,37 @@ describe("ensureRemoteAgent", () => {
   });
 
   it("updates in place when the remote agent exists", async () => {
+    const get = vi.fn().mockResolvedValue({ id: "live-id" });
     const update = vi.fn().mockResolvedValue({});
     const create = vi.fn();
-    const out = await ensureRemoteAgent({} as never, "live-id", params, { update, create } as never);
+    const out = await ensureRemoteAgent({} as never, "live-id", params, { update, create, get } as never);
     expect(out).toEqual({ id: "live-id", recreated: false });
     expect(create).not.toHaveBeenCalled();
   });
 
+  it("recreates without updating when GET says the agent is gone (PUT 2xx can't be trusted)", async () => {
+    const get = vi.fn().mockRejectedValue(new Error("get agent 404"));
+    const update = vi.fn();
+    const create = vi.fn().mockResolvedValue({ id: "fresh-id", raw: {} });
+    const out = await ensureRemoteAgent({} as never, "stale-id", params, { update, create, get } as never);
+    expect(out).toEqual({ id: "fresh-id", recreated: true });
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it("rethrows non-404 GET errors without updating or creating", async () => {
+    const get = vi.fn().mockRejectedValue(new Error("get agent 502"));
+    const update = vi.fn();
+    const create = vi.fn();
+    await expect(ensureRemoteAgent({} as never, "live-id", params, { update, create, get } as never)).rejects.toThrow("502");
+    expect(update).not.toHaveBeenCalled();
+    expect(create).not.toHaveBeenCalled();
+  });
+
   it("rethrows non-404 update errors without creating", async () => {
+    const get = vi.fn().mockResolvedValue({ id: "live-id" });
     const update = vi.fn().mockRejectedValue(new Error("AssemblyAI update agent failed 502: boom"));
     const create = vi.fn();
-    await expect(ensureRemoteAgent({} as never, "live-id", params, { update, create } as never)).rejects.toThrow("502");
+    await expect(ensureRemoteAgent({} as never, "live-id", params, { update, create, get } as never)).rejects.toThrow("502");
     expect(create).not.toHaveBeenCalled();
   });
 

@@ -503,6 +503,11 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       let twilioCallSid: string | null = null;
       let pendingEndCall: string | null = null;
       let goodbyeTimer: NodeJS.Timeout | null = null;
+      // ponytail: per-call audio/turn counters — the bridge was blind here:
+      // the 2026-09-29 silent call showed audio_duration null with zero logged
+      // evidence whether Twilio media arrived or AAI transcribed/replied.
+      let inboundFrames = 0;
+      let outboundChunks = 0;
 
       // Helper to send to AAI when ready
       function sendToAai(obj: unknown) {
@@ -549,7 +554,10 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
         ending = true;
         clearMaxDurationTimer();
         clearGoodbyeTimer();
-        app.log.info({ callId, reason }, "teardown -> session.end + PSTN hangup");
+        app.log.info({ callId, reason, inboundFrames, outboundChunks }, "teardown -> session.end + PSTN hangup");
+        if (inboundFrames === 0) {
+          app.log.warn({ callId, reason }, "no inbound Twilio media frames received during call");
+        }
         try {
           if (aaiWs.readyState === WebSocket.OPEN) sendToAai({ type: "session.end" });
         } catch {}
@@ -618,11 +626,14 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
             // unknown tool — reply with error to avoid hanging
             if (callIdTool) sendToAai({ type: "tool.result", call_id: callIdTool, result: JSON.stringify({ error: "unknown tool" }), is_error: true } as unknown);
           }
+        } else if (t === "transcript.user") {
+          app.log.info({ callId, text: String((msg as { text?: string }).text ?? "").slice(0, 160) }, "AAI transcript.user");
+        } else if (t === "reply.started") {
+          app.log.info({ callId }, "AAI reply.started");
         } else if (t === "reply.done") {
           // end_call grace: let the agent speak its goodbye, then hang up.
+          app.log.info({ callId, status: String((msg as { status?: string }).status ?? "completed") }, "AAI reply.done");
           if (pendingEndCall) {
-            const status = String((msg as { status?: string }).status ?? "");
-            app.log.info({ callId, status }, "goodbye reply.done -> teardown");
             pendingEndCall = null;
             teardown("end_call");
           }
@@ -630,6 +641,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
           // forward to Twilio: { event: "media", media: { payload: base64 } }
           const b64 = String((msg as { data?: string }).data ?? (msg as { audio?: string }).audio ?? "");
           if (b64 && twilioStreamSid) {
+            outboundChunks++;
             socket.send(
               JSON.stringify({
                 event: "media",
@@ -689,6 +701,10 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
         },
         onMedia(payload: string) {
           // relay to AAI as input.audio {audio: payload}
+          inboundFrames++;
+          if (inboundFrames === 1 || inboundFrames % 500 === 0) {
+            app.log.info({ callId, inboundFrames }, "inbound Twilio media flowing");
+          }
           sendToAai({ type: "input.audio", audio: payload });
         },
         onStop() {
@@ -702,7 +718,10 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       hookApi.onStart();
 
       // replay media buffered before setup + stop that arrived early
-      for (const payload of earlyMedia.splice(0)) sendToAai({ type: "input.audio", audio: payload });
+      for (const payload of earlyMedia.splice(0)) {
+        inboundFrames++;
+        sendToAai({ type: "input.audio", audio: payload });
+      }
       if (pendingStop) {
         pendingStop = false;
         hookApi.onStop();

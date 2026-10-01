@@ -60,9 +60,23 @@ export async function createAssemblyAgent(
   });
   if (!res.ok) {
     const txt = await res.text();
+    console.warn(`[aai] POST /v1/agents -> ${res.status}: ${txt.slice(0, 300)}`);
     throw new Error(`AssemblyAI create agent failed ${res.status}: ${txt}`);
   }
   const data = (await res.json()) as { id: string };
+  console.info(`[aai] POST /v1/agents -> ${res.status} id=${data.id}`);
+  // verify-after-create: a 201 id that reads back 404 is a ghost — fail loudly
+  // instead of storing an assemblyAgentId that AssemblyAI will never resolve.
+  const verify = await aaiFetch(config.aaiEndpointHost, `/v1/agents/${data.id}`, config.assemblyAiApiKey, {
+    method: "GET",
+  });
+  console.info(`[aai] GET /v1/agents/${data.id} -> ${verify.status} (verify-after-create)`);
+  if (!verify.ok) {
+    const txt = await verify.text();
+    throw new Error(
+      `AssemblyAI created id ${data.id} is not readable (verify GET ${verify.status}: ${txt.slice(0, 200)})`,
+    );
+  }
   return { id: data.id, raw: data };
 }
 
@@ -93,8 +107,10 @@ export async function updateAssemblyAgent(
   });
   if (!res.ok) {
     const txt = await res.text();
+    console.warn(`[aai] PUT /v1/agents/${agentId} -> ${res.status}: ${txt.slice(0, 300)}`);
     throw new Error(`AssemblyAI update agent failed ${res.status}: ${txt}`);
   }
+  console.info(`[aai] PUT /v1/agents/${agentId} -> ${res.status}`);
   return res.json();
 }
 
@@ -188,4 +204,16 @@ export async function listAssemblyVoices(config: Config): Promise<unknown> {
   const res = await aaiFetch(config.aaiEndpointHost, "/v1/voices", config.assemblyAiApiKey, { method: "GET" });
   if (!res.ok) throw new Error(`voices ${res.status}`);
   return res.json();
+}
+
+// Boot snapshot: which agent ids does THIS key/host see right now?
+// Read-only, best-effort — caller must never fail boot because of it.
+export async function fetchLiveAgentIds(config: Config): Promise<Array<{ id: string; name: string }>> {
+  if (!config.assemblyAiApiKey) return [];
+  const res = await aaiFetch(config.aaiEndpointHost, "/v1/agents?limit=100", config.assemblyAiApiKey, {
+    method: "GET",
+  });
+  if (!res.ok) throw new Error(`list agents ${res.status}`);
+  const data = (await res.json()) as { agents?: Array<{ id: string; name: string }>; items?: Array<{ id: string; name: string }> };
+  return (data.agents ?? data.items ?? []).map((a) => ({ id: a.id, name: a.name }));
 }

@@ -19,6 +19,7 @@ async function main() {
     {
       aaiHost: config.aaiEndpointHost,
       aaiKeyLast4: config.assemblyAiApiKey ? `...${config.assemblyAiApiKey.slice(-4)}` : "MISSING",
+      aaiKeyLen: config.assemblyAiApiKey.length,
       nodeEnv: config.nodeEnv,
     },
     "assemblyai config",
@@ -53,6 +54,16 @@ async function main() {
   await app.register(twilioMediaRoutes, { config });
 
   await app.listen({ port: config.port, host: "0.0.0.0" });
+
+  // ponytail: ghost-agent diagnosis — which remote ids does THIS runtime see?
+  // After listen (never delays readiness), best-effort, no secrets in output.
+  try {
+    const { fetchLiveAgentIds } = await import("./assemblyai/client.js");
+    const live = await fetchLiveAgentIds(config);
+    app.log.info({ liveAgentIds: live.map((a) => `${a.name}:${a.id.slice(0, 14)}`) }, "assemblyai boot snapshot");
+  } catch (err) {
+    app.log.warn({ err: String((err as Error).message) }, "assemblyai boot snapshot failed");
+  }
 }
 
 main().catch((err) => {

@@ -1,5 +1,15 @@
 // Diagnostic: list agents deployed in the AssemblyAI account (GET /v1/agents).
 // Usage: node scripts/list-aai-agents.mjs  (from repo root; key from backend/.env)
+//
+// IMPORTANT: agents.assemblyai.com is GEO-ROUTED — the same key shows the EU
+// store from EU geo and the US store from US geo (separate data!). The prod
+// backend (Railway US-East) sees the US store; this PC (EU) sees the EU store.
+//   AAI_HOST=agents.eu.assemblyai.com node scripts/list-aai-agents.mjs  # EU view (explicit)
+//   AAI_HOST=agents.assemblyai.com node scripts/list-aai-agents.mjs      # geo default
+// DB source: Prisma uses DATABASE_URL (real env wins over backend/.env, which
+// now points at the DEV database callmax_dev). For PROD cross-check:
+//   DATABASE_URL=postgresql://postgres:<PWD>@altaria.proxy.rlwy.net:52182/railway node scripts/list-aai-agents.mjs
+//
 // Cross-checks each remote agent against our DB Agent rows by assemblyAgentId.
 
 import { readFileSync } from 'node:fs';
@@ -21,11 +31,27 @@ if (!apiKey) {
   process.exit(1);
 }
 
+// Which region view + which DB are we inspecting? (no secrets printed)
+const aaiHost = process.env.AAI_HOST || 'agents.assemblyai.com';
+let dbUrl = process.env.DATABASE_URL || '';
+if (!dbUrl) {
+  try {
+    const env = readFileSync(new URL('../backend/.env', import.meta.url), 'utf8');
+    dbUrl = env.match(/^DATABASE_URL=(.+)$/m)?.[1]?.trim() || '';
+  } catch {}
+}
+let dbLabel = '?';
+try {
+  const u = new URL(dbUrl);
+  dbLabel = `${u.hostname}/${u.pathname.slice(1)}`;
+} catch {}
+console.log(`AAI host: ${aaiHost} | DB: ${dbLabel}\n`);
+
 // --- remote agents (cursor pagination: real API returns {agents, has_more, response_metadata.next_cursor}) ---
 const items = [];
 let cursor = '';
 for (let page = 0; page < 20; page++) {
-  const url = new URL('https://agents.assemblyai.com/v1/agents');
+  const url = new URL(`https://${aaiHost}/v1/agents`);
   url.searchParams.set('limit', '100');
   if (cursor) url.searchParams.set('cursor', cursor);
   const res = await fetch(url, {
@@ -61,7 +87,7 @@ try {
     const tag = a.assemblyAgentId
       ? remoteIds.has(a.assemblyAgentId)
         ? 'OK (remote exists)'
-        : 'MISSING REMOTE (deleted in AssemblyAI?)'
+        : 'MISSING REMOTE (deleted, or lives in the other region — this host is geo-routed)'
       : 'no assemblyAgentId (draft, not published)';
     console.log(`  ${a.name} [${a.id}] -> ${tag}`);
   }

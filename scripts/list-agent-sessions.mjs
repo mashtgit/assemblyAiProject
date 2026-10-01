@@ -3,6 +3,11 @@
 //   node scripts/list-agent-sessions.mjs alexandra
 //   node scripts/list-agent-sessions.mjs alexandra 25
 //
+// Same geo caveats as list-aai-agents.mjs: AAI_HOST selects the view
+// (agents.assemblyai.com = geo default, agents.eu.assemblyai.com = EU),
+// DATABASE_URL env overrides backend/.env (which now points at DEV callmax_dev).
+// For PROD rows: DATABASE_URL=postgresql://postgres:<PWD>@altaria.proxy.rlwy.net:52182/railway ...
+//
 // Flow: DB name -> assemblyAgentId -> GET /v1/sessions?agent_id=<uuid>&limit=N
 // Sessions live on the AssemblyAI side (created automatically per call).
 
@@ -49,7 +54,9 @@ try {
   console.log(`  assemblyAgentId: ${agent.assemblyAgentId}\n`);
 
   // fetch sessions for this remote agent
-  const url = new URL('https://agents.assemblyai.com/v1/sessions');
+  const aaiHost = process.env.AAI_HOST || 'agents.assemblyai.com';
+  console.log(`AAI host: ${aaiHost} (geo-routed default; EU = agents.eu.assemblyai.com)\n`);
+  const url = new URL(`https://${aaiHost}/v1/sessions`);
   url.searchParams.set('agent_id', agent.assemblyAgentId);
   url.searchParams.set('limit', String(limit));
 
@@ -70,7 +77,7 @@ try {
       const end = s.ended_at ? new Date(s.ended_at).toISOString().slice(11, 19) : '-';
       console.log(`  ${s.id}  ${when} -> ${end}  ${dur}  ${s.status}${s.public_close_reason ? ` (${s.public_close_reason})` : ''}`);
     }
-    console.log(`\nArtifacts (audio/timeline/metadata): GET https://agents.assemblyai.com/v1/sessions/<session_id>`);
+    console.log(`\nArtifacts (audio/timeline/metadata): GET https://${aaiHost}/v1/sessions/<session_id>`);
   }
 } finally {
   await p.$disconnect();

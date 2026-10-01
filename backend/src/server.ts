@@ -15,11 +15,15 @@ async function main() {
   const config = loadConfig();
   const app = Fastify({ logger: true });
   // ponytail: boot identity for ghost-agent diagnosis — host + key last4 only, never the secret
+  const { createHash } = await import("node:crypto");
   app.log.info(
     {
       aaiHost: config.aaiEndpointHost,
       aaiKeyLast4: config.assemblyAiApiKey ? `...${config.assemblyAiApiKey.slice(-4)}` : "MISSING",
       aaiKeyLen: config.assemblyAiApiKey.length,
+      aaiKeySha: config.assemblyAiApiKey
+        ? createHash("sha256").update(config.assemblyAiApiKey).digest("hex").slice(0, 16)
+        : "MISSING",
       nodeEnv: config.nodeEnv,
     },
     "assemblyai config",

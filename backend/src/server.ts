@@ -14,6 +14,15 @@ import { twilioMediaRoutes } from "./routes/twilioMedia.routes.js";
 async function main() {
   const config = loadConfig();
   const app = Fastify({ logger: true });
+  // ponytail: boot identity for ghost-agent diagnosis — host + key last4 only, never the secret
+  app.log.info(
+    {
+      aaiHost: config.aaiEndpointHost,
+      aaiKeyLast4: config.assemblyAiApiKey ? `...${config.assemblyAiApiKey.slice(-4)}` : "MISSING",
+      nodeEnv: config.nodeEnv,
+    },
+    "assemblyai config",
+  );
 
   await app.register(cors, {
     origin: config.frontendUrl,

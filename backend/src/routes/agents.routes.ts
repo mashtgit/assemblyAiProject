@@ -41,6 +41,22 @@ async function isGatewayModelAllowed(modelId: string): Promise<boolean> {
   return isAllowedGatewayModelId(modelId);
 }
 
+// Publish DB patch: assemblyAgentId changes ONLY when the remote agent was
+// recreated (stale 404). A plain update keeps the id — the number binding and
+// call routing depend on it.
+export function buildPublishUpdate(
+  snapshot: Record<string, unknown>,
+  ensured: { id: string; recreated: boolean },
+): Record<string, unknown> {
+  const data: Record<string, unknown> = {
+    status: "active",
+    publishedConfig: { ...snapshot, assemblyAgentId: ensured.id } as never,
+    publishedAt: new Date(),
+  };
+  if (ensured.recreated) data.assemblyAgentId = ensured.id;
+  return data;
+}
+
 export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, { config }) => {
   app.get("/api/agents", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req) => {
     const list = await prisma.agent.findMany({
@@ -330,6 +346,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
             const patch: Record<string, unknown> = { publishedConfig: snapshot as never, publishedAt: new Date() };
             let note: string | undefined;
             if (ensured.recreated) {
+              req.log.warn({ oldId: existing.assemblyAgentId, newId: ensured.id, host: config.aaiEndpointHost }, "aai agent recreated (GET 404 on this host)");
               patch.assemblyAgentId = ensured.id;
               note = `Remote agent was missing in AssemblyAI, re-created (new id ${ensured.id}).`;
             }
@@ -416,7 +433,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
           llm,
           tools: [END_CALL_TOOL],
         });
-        const updated = await prisma.agent.update({ where: { id }, data: { assemblyAgentId: ensured.id, status: "active", publishedConfig: { ...snapshot, assemblyAgentId: ensured.id } as never, publishedAt: new Date() } });
+        const updated = await prisma.agent.update({ where: { id }, data: buildPublishUpdate(snapshot, ensured) });
         return { agent: updated, assemblyAgentId: ensured.id };
       }
     } catch (err) {

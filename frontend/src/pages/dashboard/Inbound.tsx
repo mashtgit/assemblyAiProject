@@ -234,7 +234,9 @@ export default function Inbound() {
                       <Button size="sm" variant="ghost" onClick={() => openConfig(a)} title={(a as unknown as { publishedConfig?: unknown }).publishedConfig ? "Show export JSON" : "Not published yet"}>
                         JSON
                       </Button>
-                      <Button size="sm" variant="secondary" onClick={() => publish(a.id)} title={a.status === "active" ? "Re-publish to AssemblyAI (re-sync remote config)" : "Publish to AssemblyAI"}>Publish</Button>
+                      {!(a.status === "active" && a.assemblyAgentId) && (
+                        <Button size="sm" variant="secondary" onClick={() => publish(a.id)} title="Publish to AssemblyAI">Publish</Button>
+                      )}
                       <Button size="sm" variant="ghost" onClick={() => editAgent(a)}>Edit</Button>
                       <Button size="sm" variant="ghost" onClick={() => setConfirmDel(a)}>Delete</Button>
                     </td>

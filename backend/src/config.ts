@@ -38,7 +38,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       clientSecret: required("GOOGLE_CLIENT_SECRET"),
       redirectUri: required("GOOGLE_REDIRECT_URI"),
     },
-    aaiEndpointHost: env.AAI_ENDPOINT_HOST ?? "agents.assemblyai.com",
+    aaiEndpointHost: env.AAI_ENDPOINT_HOST ?? "agents.us.assemblyai.com",
     nodeEnv: env.NODE_ENV ?? "development",
     assemblyAiApiKey: env.ASSEMBLYAI_API_KEY ?? env.AAI_API_KEY ?? "",
     publicBaseUrl: env.PUBLIC_BASE_URL ?? env.BACKEND_URL ?? `https://backend-callmax-env.up.railway.app`,

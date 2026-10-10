@@ -5,6 +5,7 @@ import {
   extractTranscriptSegments,
   isCompletedStatus,
   isFailedStatus,
+  isTerminalCallStatus,
   isNotEligibleError,
   joinTranscriptSentences,
   resolveMediaFlags,
@@ -88,6 +89,18 @@ describe("transcript status casing (Twilio webhook lowercase vs GET uppercase)",
     expect(isFailedStatus("failed")).toBe(true);
     expect(isFailedStatus("FAILED")).toBe(true);
     expect(isFailedStatus("completed")).toBe(false);
+  });
+
+  it("treats voice CallStatus terminal values case-insensitively", () => {
+    expect(isTerminalCallStatus("completed")).toBe(true);
+    expect(isTerminalCallStatus("COMPLETED")).toBe(true);
+    expect(isTerminalCallStatus("Failed")).toBe(true);
+    expect(isTerminalCallStatus("BUSY")).toBe(true);
+    expect(isTerminalCallStatus("no-answer")).toBe(true);
+    expect(isTerminalCallStatus("Canceled")).toBe(true);
+    expect(isTerminalCallStatus("ringing")).toBe(false);
+    expect(isTerminalCallStatus("in-progress")).toBe(false);
+    expect(isTerminalCallStatus(undefined)).toBe(false);
   });
 });
 

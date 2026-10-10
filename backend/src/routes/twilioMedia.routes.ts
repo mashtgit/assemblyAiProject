@@ -6,7 +6,7 @@ import { authGuard } from "../auth/middleware.js";
 import { normalizeOptParam, parseCallPrice, parseDirectionParam, shouldLookupCallerName, type DirectionFilter } from "../twilio/callDetails.js";
 import { fetchCallerName, fetchCallPrice, deleteTwilioRecording, fetchRecordingMedia, mapRecordingProxyError, hangupTwilioCall } from "../twilio/client.js";
 import { verifyTwilioFormWebhook, verifyTwilioJsonWebhook } from "../twilio/signature.js";
-import { extractTranscriptSegments, isCompletedStatus, isFailedStatus, joinTranscriptSentences, startCallRecording, startCallRecordingResilient, submitBatchTranscription } from "../twilio/voiceConfigs.js";
+import { extractTranscriptSegments, isCompletedStatus, isFailedStatus, isTerminalCallStatus, joinTranscriptSentences, normalizeCallStatus, startCallRecording, startCallRecordingResilient, submitBatchTranscription } from "../twilio/voiceConfigs.js";
 import { decrypt } from "../utils/crypto.js";
 import WebSocket from "ws";
 
@@ -337,12 +337,12 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     const to = String(b?.To ?? "");
     const duration = b?.CallDuration ? Number(b.CallDuration) : undefined;
     app.log.info({ callSid, status, from, to, duration }, "twilio status callback");
-    const terminal = ["completed", "failed", "busy", "no-answer", "canceled"];
-    if (callSid && terminal.includes(status)) {
+    const statusNorm = normalizeCallStatus(status);
+    if (callSid && isTerminalCallStatus(statusNorm)) {
       try {
         const existing = await prisma.call.findFirst({ where: { twilioCallSid: callSid } });
         if (!existing) { reply.type("text/xml"); return twimlResponse(""); }
-        const patch: Record<string, unknown> = { status, durationSeconds: duration };
+        const patch: Record<string, unknown> = { status: statusNorm, durationSeconds: duration };
         // ponytail: status callback repeats geo/CNAM params — only fill gaps, never overwrite voice-time values.
         const statusCountry = normalizeOptParam(b?.FromCountry);
         const statusCaller = normalizeOptParam(b?.CallerName);

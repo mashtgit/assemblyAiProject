@@ -61,6 +61,18 @@ export function isFailedStatus(status: unknown): boolean {
   return String(status ?? "").toLowerCase() === "failed";
 }
 
+// --- voice CallStatus webhook ---
+// Same casing trap as transcript statuses: compare + store lowercased.
+const TERMINAL_CALL_STATUSES = ["completed", "failed", "busy", "no-answer", "canceled"];
+
+export function normalizeCallStatus(status: unknown): string {
+  return String(status ?? "").toLowerCase();
+}
+
+export function isTerminalCallStatus(status: unknown): boolean {
+  return TERMINAL_CALL_STATUSES.includes(normalizeCallStatus(status));
+}
+
 export function joinTranscriptSentences(payload: { sentences?: Array<{ text?: unknown }> }): string {
   const list = payload.sentences ?? [];
   return list

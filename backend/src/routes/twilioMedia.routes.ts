@@ -417,42 +417,46 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       participants?: Array<{ type?: unknown }>;
       sentences?: Array<{ text?: unknown; audioChannelIndex?: unknown; participantIndex?: unknown; confidence?: unknown; languageCode?: unknown; startTimeSeconds?: unknown; endTimeSeconds?: unknown }>;
     } | undefined) ?? {};
-    // Step 1 (log-only): JSON callbacks carry no AccountSid — tenant is
-    // resolved via sourceId -> Call.twilioRecordingSid -> TwilioAccount, and
-    // the bodySHA256-scheme signature is only OBSERVED, never enforced yet.
-    // After a live call shows `ok:true` in logs, this becomes a hard 403.
+    // Strict: JSON callbacks carry no AccountSid — tenant is resolved via
+    // sourceId -> Call.twilioRecordingSid -> TwilioAccount, signature uses the
+    // bodySHA256 scheme (HMAC-SHA1 over full URL incl. ?bodySHA256 query).
+    // Verified live 2026-10-10: real Twilio callbacks pass with
+    // {ok:true, bodySHA256Matches:true}. Fail CLOSED on bad signature, fail
+    // OPEN on infra exceptions (a DB blip must not drop a paid transcript).
     if (req.method === "POST") {
-      void (async () => {
-        try {
-          const rawBody = (req as unknown as { rawBodyString?: string }).rawBodyString ?? "";
-          const fullUrl = `${config.publicBaseUrl}${req.raw.url ?? req.url}`;
-          const signature = String(req.headers["x-twilio-signature"] ?? "");
-          const srcId = String((b as Record<string, unknown>)?.sourceId ?? "");
-          const res = await verifyTwilioJsonWebhook({
-            fullUrl,
-            rawBody,
-            signature,
-            lookupAuthToken: async () => {
-              if (!srcId) return null;
-              const call = await prisma.call.findFirst({ where: { twilioRecordingSid: srcId } });
-              if (!call) return null;
-              const acc = await prisma.twilioAccount.findUnique({ where: { userId: call.userId } });
-              if (!acc) return null;
-              try {
-                return decrypt(acc.authTokenEnc, config.sessionSecret);
-              } catch {
-                return null;
-              }
-            },
-          });
-          req.log.info(
-            { sourceId: srcId || null, check: res, hasSignature: Boolean(signature), hasQuery: fullUrl.includes("bodySHA256") },
-            "twilio transcript signature probe (log-only)",
+      try {
+        const rawBody = (req as unknown as { rawBodyString?: string }).rawBodyString ?? "";
+        const fullUrl = `${config.publicBaseUrl}${req.raw.url ?? req.url}`;
+        const signature = String(req.headers["x-twilio-signature"] ?? "");
+        const srcId = String((b as Record<string, unknown>)?.sourceId ?? "");
+        const res = await verifyTwilioJsonWebhook({
+          fullUrl,
+          rawBody,
+          signature,
+          lookupAuthToken: async () => {
+            if (!srcId) return null;
+            const call = await prisma.call.findFirst({ where: { twilioRecordingSid: srcId } });
+            if (!call) return null;
+            const acc = await prisma.twilioAccount.findUnique({ where: { userId: call.userId } });
+            if (!acc) return null;
+            try {
+              return decrypt(acc.authTokenEnc, config.sessionSecret);
+            } catch {
+              return null;
+            }
+          },
+        });
+        if (!res.ok) {
+          req.log.warn(
+            { sourceId: srcId || null, reason: res.reason, hasSignature: Boolean(signature), hasQuery: fullUrl.includes("bodySHA256") },
+            "twilio transcript signature rejected",
           );
-        } catch (e) {
-          req.log.warn({ err: String(e) }, "transcript signature probe failed");
+          return reply.code(403).send({ error: "invalid Twilio signature", code: "invalid_twilio_signature" });
         }
-      })();
+        req.log.info({ sourceId: srcId, bodySHA256Matches: res.bodySHA256Matches }, "twilio transcript signature verified");
+      } catch (e) {
+        req.log.warn({ err: String(e) }, "transcript signature check infra failure — allowing (fail open)");
+      }
     }
     const status = String(b?.status ?? "");
     const sourceId = String(b?.sourceId ?? "");

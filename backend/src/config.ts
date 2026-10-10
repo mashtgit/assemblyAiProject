@@ -41,7 +41,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     aaiEndpointHost: env.AAI_ENDPOINT_HOST ?? "agents.us.assemblyai.com",
     nodeEnv: env.NODE_ENV ?? "development",
     assemblyAiApiKey: env.ASSEMBLYAI_API_KEY ?? env.AAI_API_KEY ?? "",
-    publicBaseUrl: env.PUBLIC_BASE_URL ?? env.BACKEND_URL ?? `https://backend-callmax-env.up.railway.app`,
+    publicBaseUrl: env.PUBLIC_BASE_URL ?? (() => { throw new Error("Missing required env var: PUBLIC_BASE_URL"); })(),
     twilioApiBase: env.TWILIO_API_BASE ?? "https://api.twilio.com",
   };
 }

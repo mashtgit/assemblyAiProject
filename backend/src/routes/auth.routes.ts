@@ -1,4 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
+import crypto from "node:crypto";
 import type { Config } from "../config.js";
 import { prisma } from "../db/client.js";
 import { authGuard } from "../auth/middleware.js";
@@ -28,14 +29,22 @@ const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, { config }
     },
   };
 
+  // OAuth state против login-CSRF: случайное значение в httpOnly-cookie
+  // на 10 минут, сверяется с ?state= от Google перед обменом code.
+  const OAUTH_STATE_COOKIE = "oauth_state" as const;
+  const OAUTH_STATE_TTL_SECONDS = 600;
+
   // Шаг 1: редирект на Google.
-  // ponytail: state не проверяется — логин-CSRF низкого риска; добавить
-  // state-cookie при необходимости жёстче.
   app.get(
     "/auth/google",
     { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } },
     async (_req, reply) => {
-      reply.redirect(buildGoogleAuthUrl(config.google, ""));
+      const state = crypto.randomBytes(16).toString("hex");
+      reply.setCookie(OAUTH_STATE_COOKIE, state, {
+        ...sessionCookie.options,
+        maxAge: OAUTH_STATE_TTL_SECONDS,
+      });
+      reply.redirect(buildGoogleAuthUrl(config.google, state));
     },
   );
 
@@ -44,10 +53,15 @@ const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, { config }
     "/auth/google/callback",
     { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } },
     async (req, reply) => {
-    const { code } = req.query as { code?: string };
-    if (!code) {
-      return reply.code(400).send({ error: "missing code" });
-    }
+      const { code, state: got } = req.query as { code?: string; state?: string };
+      const want = req.cookies?.[OAUTH_STATE_COOKIE];
+      if (!got || !want || got !== want) {
+        return reply.code(400).send({ error: "invalid state" });
+      }
+      reply.clearCookie(OAUTH_STATE_COOKIE, sessionCookie.options);
+      if (!code) {
+        return reply.code(400).send({ error: "missing code" });
+      }
     try {
       const idToken = await exchangeCodeForIdToken(config.google, code);
       const profile = await verifyGoogleIdToken(config.google, idToken);

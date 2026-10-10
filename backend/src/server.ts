@@ -59,7 +59,28 @@ async function main() {
   await app.register(agentsRoutes, { config });
   await app.register(twilioMediaRoutes, { config });
 
+  app.get("/healthz", async () => ({ ok: true }));
+
   await app.listen({ port: config.port, host: "0.0.0.0" });
+
+  // ponytail: dynamic import like the boot snapshot below — avoids
+  // constructing PrismaClient at import time (before loadConfig validates env).
+  for (const sig of ["SIGTERM", "SIGINT"] as const) {
+    process.on(sig, async () => {
+      app.log.info({ sig }, "shutdown");
+      try {
+        await app.close();
+      } finally {
+        try {
+          const { disconnectDb } = await import("./db/client.js");
+          await disconnectDb();
+        } catch {
+          // DB already down — still must exit.
+        }
+        process.exit(0);
+      }
+    });
+  }
 
   // ponytail: ghost-agent diagnosis — which remote ids does THIS runtime see?
   // After listen (never delays readiness), best-effort, no secrets in output.

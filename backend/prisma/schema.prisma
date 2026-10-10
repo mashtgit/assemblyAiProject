@@ -153,4 +153,5 @@ model Call {
   @@index([phoneNumberId])
   @@index([status])
   @@index([createdAt])
+  @@index([twilioRecordingSid])
 }

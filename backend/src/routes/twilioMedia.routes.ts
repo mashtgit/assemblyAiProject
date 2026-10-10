@@ -17,6 +17,21 @@ function twimlResponse(xml: string): string {
   return `<?xml version="1.0" encoding="UTF-8"?><Response>${xml}</Response>`;
 }
 
+// Lazy cost backfill predicate (Task 8): terminal calls older than 5 min with
+// no cost never got priced (e.g. restart ate the in-memory retries) — refetch
+// on next dashboard read, fire-and-forget. Pure for testability.
+export function shouldBackfillCost(
+  call: { status: unknown; cost: unknown; updatedAt: Date | string; twilioCallSid: unknown },
+  nowMs = Date.now(),
+): boolean {
+  if (call.cost != null) return false;
+  if (!isTerminalCallStatus(call.status)) return false;
+  if (!call.twilioCallSid) return false;
+  const updated = call.updatedAt instanceof Date ? call.updatedAt.getTime() : Date.parse(call.updatedAt);
+  if (Number.isNaN(updated)) return false;
+  return nowMs - updated > 5 * 60_000;
+}
+
 const twilioHits: Array<{ ts: string; body: unknown; to: string; from: string; callSid: string }> = [];
 
 function wssUrlFromHttp(httpUrl: string, path: string): string {
@@ -859,6 +874,13 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     if (agentId) where.agentId = agentId;
     if (direction !== "all") where.direction = direction;
     const calls = await prisma.call.findMany({ where: where as never, orderBy: { createdAt: "desc" }, take: 50, include: { agent: { select: { name: true } } } });
+    // ponytail: self-healing NULL costs without queues — next dashboard read
+    // refills them in background; response never waits for Twilio.
+    for (const c of calls) {
+      if (c.twilioCallSid && shouldBackfillCost(c, Date.now())) {
+        backfillCallCost(c.id, req.userId!, c.twilioCallSid, 0);
+      }
+    }
     return { calls };
   });
 

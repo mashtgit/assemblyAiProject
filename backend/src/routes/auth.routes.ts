@@ -31,12 +31,19 @@ const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (app, { config }
   // Шаг 1: редирект на Google.
   // ponytail: state не проверяется — логин-CSRF низкого риска; добавить
   // state-cookie при необходимости жёстче.
-  app.get("/auth/google", async (_req, reply) => {
-    reply.redirect(buildGoogleAuthUrl(config.google, ""));
-  });
+  app.get(
+    "/auth/google",
+    { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } },
+    async (_req, reply) => {
+      reply.redirect(buildGoogleAuthUrl(config.google, ""));
+    },
+  );
 
   // Шаг 2: колбэк — обмен code на id_token, upsert user, session cookie.
-  app.get("/auth/google/callback", async (req, reply) => {
+  app.get(
+    "/auth/google/callback",
+    { config: { rateLimit: { max: 30, timeWindow: "1 minute" } } },
+    async (req, reply) => {
     const { code } = req.query as { code?: string };
     if (!code) {
       return reply.code(400).send({ error: "missing code" });

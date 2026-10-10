@@ -1,0 +1,70 @@
+import Fastify, { type FastifyInstance } from "fastify";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  AUTH_RATE_LIMIT_MAX,
+  RATE_LIMIT_MAX,
+  registerSecurity,
+  shouldSkipRateLimit,
+} from "../src/security.js";
+
+async function buildApp(max = 3): Promise<FastifyInstance> {
+  const app = Fastify();
+  await registerSecurity(app, { max, timeWindow: "1 minute" });
+  app.get("/ping", async () => ({ ok: true }));
+  app.post("/twilio/voice", async () => ({ ok: true }));
+  app.get("/media-stream", async () => ({ ok: true }));
+  return app;
+}
+
+const apps: FastifyInstance[] = [];
+afterEach(async () => {
+  while (apps.length) await apps.pop()?.close();
+});
+
+describe("security headers + rate-limit", () => {
+  it("exposes production defaults (300/min global, 30/min auth)", () => {
+    expect(RATE_LIMIT_MAX).toBe(300);
+    expect(AUTH_RATE_LIMIT_MAX).toBe(30);
+  });
+
+  it("sets helmet headers", async () => {
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({ method: "GET", url: "/ping" });
+    expect(res.statusCode).toBe(200);
+    expect(res.headers["x-content-type-options"]).toBe("nosniff");
+    expect(res.headers["x-frame-options"]).toBeDefined();
+  });
+
+  it("returns 429 after burst on normal routes", async () => {
+    const app = await buildApp(3);
+    apps.push(app);
+    for (let i = 0; i < 3; i++) {
+      const r = await app.inject({ method: "GET", url: "/ping" });
+      expect(r.statusCode).toBe(200);
+    }
+    const limited = await app.inject({ method: "GET", url: "/ping" });
+    expect(limited.statusCode).toBe(429);
+  });
+
+  it("skips rate-limit for Twilio webhooks and media-stream", () => {
+    expect(shouldSkipRateLimit("/twilio/voice")).toBe(true);
+    expect(shouldSkipRateLimit("/twilio/status")).toBe(true);
+    expect(shouldSkipRateLimit("/twilio/recording-callback")).toBe(true);
+    expect(shouldSkipRateLimit("/twilio/transcript?bodySHA256=abc")).toBe(true);
+    expect(shouldSkipRateLimit("/media-stream?callId=1&agentId=2")).toBe(true);
+    expect(shouldSkipRateLimit("/api/calls")).toBe(false);
+    expect(shouldSkipRateLimit("/ping")).toBe(false);
+  });
+
+  it("does not 429 Twilio/WS routes even after burst", async () => {
+    const app = await buildApp(2);
+    apps.push(app);
+    for (let i = 0; i < 5; i++) {
+      const r = await app.inject({ method: "POST", url: "/twilio/voice" });
+      expect(r.statusCode).toBe(200);
+    }
+    const ws = await app.inject({ method: "GET", url: "/media-stream" });
+    expect(ws.statusCode).toBe(200);
+  });
+});

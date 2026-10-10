@@ -4,6 +4,7 @@ import formbody from "@fastify/formbody";
 import websocket from "@fastify/websocket";
 import Fastify from "fastify";
 import { loadConfig } from "./config.js";
+import { registerSecurity } from "./security.js";
 import { agentsRoutes } from "./routes/agents.routes.js";
 import authRoutes from "./routes/auth.routes.js";
 import { llmModelsRoutes } from "./routes/llmModels.routes.js";
@@ -34,6 +35,7 @@ async function main() {
     credentials: true,
     methods: ["GET", "HEAD", "PUT", "PATCH", "POST", "DELETE", "OPTIONS"],
   });
+  await registerSecurity(app);
   await app.register(cookie);
   await app.register(formbody);
   await app.register(websocket);

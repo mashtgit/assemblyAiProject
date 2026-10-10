@@ -51,6 +51,16 @@ export function resolveMediaFlags(existing: MediaFlags, requested: MediaFlags): 
 }
 
 // --- transcript webhook payload ---
+// Twilio is inconsistent about status casing: webhook examples show lowercase
+// "completed"/"failed" while GET returns uppercase "COMPLETED". Compare case-insensitively.
+export function isCompletedStatus(status: unknown): boolean {
+  return String(status ?? "").toLowerCase() === "completed";
+}
+
+export function isFailedStatus(status: unknown): boolean {
+  return String(status ?? "").toLowerCase() === "failed";
+}
+
 export function joinTranscriptSentences(payload: { sentences?: Array<{ text?: unknown }> }): string {
   const list = payload.sentences ?? [];
   return list
@@ -214,6 +224,37 @@ export async function ensureTranscriptionConfig(
 }
 
 // --- call-time recording + transcription ---
+export function isNotEligibleError(err: unknown): boolean {
+  return /not eligible for recording/i.test(String((err as Error)?.message ?? err ?? ""));
+}
+
+// Retries startCallRecording on the webhook-time race: our Recording POST can
+// land while Twilio still has the call `ringing` (media-stream `start`/answer
+// arrives ~100ms later — seen live 2026-10-09: POST completed 22ms before
+// `start`, Twilio 400d "not eligible", no recording/transcript for the call).
+// Retries are spaced to land after answer; returns null when the call never
+// became recordable (e.g. caller hung up first) instead of throwing.
+export async function startCallRecordingResilient(
+  start: () => Promise<{ sid: string }>,
+  delaysMs: number[] = [3000, 8000, 15000],
+  sleepMs: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
+): Promise<{ sid: string } | null> {
+  try {
+    return await start();
+  } catch (err) {
+    if (!isNotEligibleError(err)) throw err;
+  }
+  for (const d of delaysMs) {
+    await sleepMs(d);
+    try {
+      return await start();
+    } catch (err) {
+      if (!isNotEligibleError(err)) throw err;
+    }
+  }
+  return null;
+}
+
 export async function startCallRecording(
   cfg: Config, accountSid: string, authToken: string,
   callSid: string, recordingConfigId: string, statusCallbackUrl: string,

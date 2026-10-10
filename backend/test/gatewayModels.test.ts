@@ -15,7 +15,7 @@ describe("gateway LLM whitelist", () => {
     expect(isAllowedGatewayModelId("qwen3-32b")).toBe(false);
   });
 
-  it("rejects models without stream/tools support", () => {
+  it("rejects unlisted models", () => {
     expect(isAllowedGatewayModelId("qwen3.5-4b-32k-fast")).toBe(false);
     expect(isAllowedGatewayModelId("gpt-oss-120b")).toBe(false);
     expect(isAllowedGatewayModelId("gpt-oss-20b")).toBe(false);

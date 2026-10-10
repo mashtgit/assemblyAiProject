@@ -3,11 +3,15 @@ import {
   RECORDING_CONFIG_NAME,
   TRANSCRIPTION_CONFIG_NAME,
   extractTranscriptSegments,
+  isCompletedStatus,
+  isFailedStatus,
+  isNotEligibleError,
   joinTranscriptSentences,
   resolveMediaFlags,
   ensureRecordingConfig,
   ensureTranscriptionConfig,
   startCallRecording,
+  startCallRecordingResilient,
   submitBatchTranscription,
 } from "../src/twilio/voiceConfigs.js";
 
@@ -68,6 +72,22 @@ describe("joinTranscriptSentences", () => {
   it("returns empty string when no sentences", () => {
     expect(joinTranscriptSentences({})).toBe("");
     expect(joinTranscriptSentences({ sentences: [] })).toBe("");
+  });
+});
+
+describe("transcript status casing (Twilio webhook lowercase vs GET uppercase)", () => {
+  it("treats COMPLETED/completed/Completed as completed", () => {
+    expect(isCompletedStatus("completed")).toBe(true);
+    expect(isCompletedStatus("COMPLETED")).toBe(true);
+    expect(isCompletedStatus("Completed")).toBe(true);
+    expect(isCompletedStatus("failed")).toBe(false);
+    expect(isCompletedStatus(undefined)).toBe(false);
+  });
+
+  it("treats FAILED/failed as failed", () => {
+    expect(isFailedStatus("failed")).toBe(true);
+    expect(isFailedStatus("FAILED")).toBe(true);
+    expect(isFailedStatus("completed")).toBe(false);
   });
 });
 
@@ -272,6 +292,52 @@ describe("startCallRecording", () => {
     const form = new URLSearchParams(String(init.body));
     expect(form.get("RecordingConfigurationId")).toBe("voice_recordingconfiguration_xxx");
     expect(form.get("RecordingStatusCallback")).toBe(`${CB}/twilio/recording-callback`);
+  });
+});
+
+describe("startCallRecordingResilient", () => {
+  const notEligible = () => Promise.reject(new Error("Requested resource is not eligible for recording"));
+
+  it("returns on first try without sleeping", async () => {
+    const slept: number[] = [];
+    const start = vi.fn().mockResolvedValue({ sid: "REok" });
+    const out = await startCallRecordingResilient(start, [3000], (ms) => { slept.push(ms); return Promise.resolve(); });
+    expect(out).toEqual({ sid: "REok" });
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(slept).toEqual([]);
+  });
+
+  it("retries not-eligible then returns", async () => {
+    const slept: number[] = [];
+    const start = vi.fn()
+      .mockRejectedValueOnce(new Error("Requested resource is not eligible for recording"))
+      .mockRejectedValueOnce(new Error("Requested resource is not eligible for recording"))
+      .mockResolvedValue({ sid: "REretry" });
+    const out = await startCallRecordingResilient(start, [3000, 8000], (ms) => { slept.push(ms); return Promise.resolve(); });
+    expect(out).toEqual({ sid: "REretry" });
+    expect(start).toHaveBeenCalledTimes(3);
+    expect(slept).toEqual([3000, 8000]);
+  });
+
+  it("rethrows non-eligible errors immediately", async () => {
+    const slept: number[] = [];
+    const start = vi.fn().mockRejectedValue(new Error("Authenticate"));
+    await expect(startCallRecordingResilient(start, [3000], (ms) => { slept.push(ms); return Promise.resolve(); }))
+      .rejects.toThrow("Authenticate");
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(slept).toEqual([]);
+  });
+
+  it("returns null when the call never becomes eligible", async () => {
+    const slept: number[] = [];
+    const out = await startCallRecordingResilient(notEligible, [3000, 8000], (ms) => { slept.push(ms); return Promise.resolve(); });
+    expect(out).toBeNull();
+    expect(slept).toEqual([3000, 8000]);
+  });
+
+  it("matches the live Twilio message", () => {
+    expect(isNotEligibleError(new Error("Requested resource is not eligible for recording"))).toBe(true);
+    expect(isNotEligibleError(new Error("Authenticate"))).toBe(false);
   });
 });
 

@@ -5,7 +5,7 @@ import { prisma } from "../db/client.js";
 import { authGuard } from "../auth/middleware.js";
 import { normalizeOptParam, parseCallPrice, parseDirectionParam, shouldLookupCallerName, type DirectionFilter } from "../twilio/callDetails.js";
 import { fetchCallerName, fetchCallPrice, deleteTwilioRecording, fetchRecordingMedia, mapRecordingProxyError, hangupTwilioCall } from "../twilio/client.js";
-import { extractTranscriptSegments, joinTranscriptSentences, startCallRecording, submitBatchTranscription } from "../twilio/voiceConfigs.js";
+import { extractTranscriptSegments, isCompletedStatus, isFailedStatus, joinTranscriptSentences, startCallRecording, startCallRecordingResilient, submitBatchTranscription } from "../twilio/voiceConfigs.js";
 import { decrypt } from "../utils/crypto.js";
 import WebSocket from "ws";
 
@@ -167,12 +167,16 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
           try {
             const acc = await prisma.twilioAccount.findUnique({ where: { userId: agent.userId } });
             if (!acc) return;
-            await startCallRecording(
+            const started = await startCallRecordingResilient(() => startCallRecording(
               config, acc.accountSid, decrypt(acc.authTokenEnc, config.sessionSecret),
               callSid, agent.recordingConfigId!, `${config.publicBaseUrl}/twilio/recording-callback`,
-            );
+            ));
+            if (!started) {
+              app.log.warn({ callSid }, "call recording never became eligible — no recording/transcript for this call");
+            }
           } catch (e) {
-            app.log.warn({ callSid, err: String(e) }, "call recording start failed");
+            const t = e as { status?: number; code?: number | null };
+            app.log.warn({ callSid, twilioStatus: t?.status, twilioCode: t?.code, err: String(e) }, "call recording start failed");
           }
         })();
       }
@@ -297,7 +301,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     const recordingSid = String(b?.RecordingSid ?? "");
     const status = String(b?.RecordingStatus ?? "");
     app.log.info({ callSid, recordingSid, status }, "twilio recording callback");
-    if (callSid && recordingSid && status === "completed") {
+    if (callSid && recordingSid && isCompletedStatus(status)) {
       try {
         const existing = await prisma.call.findFirst({ where: { twilioCallSid: callSid } });
         if (existing) {
@@ -345,20 +349,29 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     } | undefined) ?? {};
     const status = String(b?.status ?? "");
     const sourceId = String(b?.sourceId ?? "");
-    app.log.info({ status, sourceId }, "twilio transcript callback");
-    if (status === "completed" && sourceId) {
+    const sentenceCount = Array.isArray(b?.sentences) ? b.sentences.length : 0;
+    app.log.info({ status, sourceId, sentenceCount }, "twilio transcript callback");
+    if (isCompletedStatus(status) && sourceId) {
       try {
         const text = joinTranscriptSentences({ sentences: b.sentences });
         if (text) {
           // ponytail: timelineJson doubles as speaker segments (no migration); flat text stays for old rows.
           const segments = extractTranscriptSegments({ participants: b.participants, sentences: b.sentences });
-          await prisma.call.updateMany({ where: { twilioRecordingSid: sourceId }, data: { transcriptText: text, timelineJson: segments as unknown as Prisma.InputJsonValue } });
+          const updated = await prisma.call.updateMany({ where: { twilioRecordingSid: sourceId }, data: { transcriptText: text, timelineJson: segments as unknown as Prisma.InputJsonValue } });
+          app.log.info({ sourceId, updated: updated.count, chars: text.length }, "twilio transcript stored");
+          if (updated.count === 0) {
+            app.log.warn({ sourceId }, "twilio transcript matched no call row (unknown twilioRecordingSid)");
+          }
+        } else {
+          app.log.warn({ sourceId, sentenceCount }, "twilio transcript empty — nothing stored");
         }
       } catch (e) {
         app.log.warn({ sourceId, err: String(e) }, "twilio transcript store failed");
       }
-    } else if (status === "failed") {
-      app.log.warn({ sourceId }, "twilio batch transcription failed");
+    } else if (isFailedStatus(status)) {
+      app.log.warn({ sourceId, body: JSON.stringify(b).slice(0, 500) }, "twilio batch transcription failed");
+    } else if (!isCompletedStatus(status)) {
+      app.log.warn({ status, sourceId }, "twilio transcript unexpected status — ignored");
     }
     return reply.code(200).send({ received: true });
   }

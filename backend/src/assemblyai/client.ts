@@ -17,8 +17,7 @@ async function aaiFetch(
   return fetch(url, { ...init, headers });
 }
 
-export const END_CALL_TOOL = {
-  type: "function" as const,
+export const END_CALL_TOOL = {  type: "function" as const,
   name: "end_call",
   description: "End the phone call. Call this when the caller says goodbye or the conversation should end per system prompt instructions.",
   parameters: {
@@ -30,6 +29,43 @@ export const END_CALL_TOOL = {
   execution_mode: "interactive" as const,
   timeout_seconds: 30,
 };
+
+// Fail-fast probe: a stored agent whose `llm` points at the LLM Gateway is mute
+// when the account can't use that model (free plan, missing opt-in, wrong region)
+// — the greeting still plays (TTS-only) and the failure is otherwise silent.
+// One tiny chat-completion call per create/update surfaces it as a loud publish
+// error instead of a dead phone agent. Only the first entry is probed: the
+// Voice Agent API accepts a single `llm` config today.
+export async function verifyGatewayLlmAccess(llm: LlmEntry[]): Promise<void> {
+  const entry = llm[0];
+  if (!entry) return;
+  let res: Response;
+  try {
+    res = await fetch(`${entry.base_url.replace(/\/+$/, "")}/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: entry.api_key },
+      body: JSON.stringify({
+        model: entry.model,
+        messages: [{ role: "user", content: "ok" }],
+        max_tokens: 5,
+      }),
+      signal: AbortSignal.timeout(15_000),
+    });
+  } catch (err) {
+    throw new Error(
+      `LLM Gateway probe for model "${entry.model}" failed to reach ${entry.base_url}: ${String((err as Error)?.message ?? err)}`,
+    );
+  }
+  if (res.ok) return;
+  const txt = await res.text().catch(() => "");
+  throw new Error(
+    `AssemblyAI account has no usable access to LLM Gateway model "${entry.model}" ` +
+      `(probe ${res.status}: ${txt.slice(0, 200)}). ` +
+      `Check the billing plan (Gateway is unavailable on free accounts), ` +
+      `Data Controls opt-ins, and that the API key region matches ${entry.base_url}. ` +
+      `The agent would otherwise be mute after its greeting.`,
+  );
+}
 
 export async function createAssemblyAgent(
   config: Config,
@@ -43,6 +79,7 @@ export async function createAssemblyAgent(
   }
 ): Promise<{ id: string; raw: unknown }> {
   if (!config.assemblyAiApiKey) throw new Error("ASSEMBLYAI_API_KEY missing");
+  if (params.llm?.length) await verifyGatewayLlmAccess(params.llm);
   const body: Record<string, unknown> = {
     name: params.name,
     system_prompt: params.systemPrompt,
@@ -93,6 +130,7 @@ export async function updateAssemblyAgent(
   }>
 ): Promise<unknown> {
   if (!config.assemblyAiApiKey) throw new Error("ASSEMBLYAI_API_KEY missing");
+  if (params.llm !== undefined && params.llm.length) await verifyGatewayLlmAccess(params.llm);
   const body: Record<string, unknown> = {};
   if (params.name !== undefined) body.name = params.name;
   if (params.systemPrompt !== undefined) body.system_prompt = params.systemPrompt;

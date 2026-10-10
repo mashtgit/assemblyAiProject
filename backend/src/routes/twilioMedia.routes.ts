@@ -104,7 +104,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     });
   }
   // Twilio webhook — incoming call. Twilio POSTs x-www-form-urlencoded with CallSid, From, To, etc.
-  // Also handle GET for debugging and for Twilio's fallback (some configs use GET)
+  // POST-only: GET skipped signature validation, so no GET route exists.
   async function handleTwilioVoice(req: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply) {
     const body = (req.body as Record<string, string> | undefined) ?? {};
     if (req.method === "POST" && await rejectIfForgedTwilioForm(req, reply, body as Record<string, unknown>)) return;
@@ -275,10 +275,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     return twimlResponse(`<Connect><Stream url="${streamUrl}" /></Connect>`);
   }
 
-  app.get("/twilio/voice", handleTwilioVoice);
   app.post("/twilio/voice", handleTwilioVoice);
-  app.get("/twilio/voice/", handleTwilioVoice);
-  app.post("/twilio/voice/", handleTwilioVoice);
 
   // Twilio Status Callback — fires on call status changes (initiated/ringing/answered/completed/failed/busy/no-answer).
   // Logs Twilio's view of the call and records terminal status into the Call row (visible in /dashboard Calls).
@@ -359,7 +356,6 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     return twimlResponse("");
   }
 
-  app.get("/twilio/status", handleTwilioStatus);
   app.post("/twilio/status", handleTwilioStatus);
 
   // Recording status callback (RecordingStatusCallbackEvent=completed only).
@@ -403,10 +399,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     return twimlResponse("");
   }
 
-  app.get("/twilio/recording-callback", handleRecordingCallback);
   app.post("/twilio/recording-callback", handleRecordingCallback);
-  app.get("/twilio/recording-callback/", handleRecordingCallback);
-  app.post("/twilio/recording-callback/", handleRecordingCallback);
 
   // Batch transcription webhook (JSON body from voice.twilio.com).
   // ponytail: store the transcript even if the agent flag was turned off mid-flight —
@@ -487,10 +480,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     return reply.code(200).send({ received: true });
   }
 
-  app.get("/twilio/transcript", handleTranscriptCallback);
   app.post("/twilio/transcript", handleTranscriptCallback);
-  app.get("/twilio/transcript/", handleTranscriptCallback);
-  app.post("/twilio/transcript/", handleTranscriptCallback);
 
   // WebSocket endpoint for Twilio Media Streams (bidirectional)
   // Fastify websocket plugin must be registered before this (in server.ts)

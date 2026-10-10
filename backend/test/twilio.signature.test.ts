@@ -2,6 +2,10 @@ import { describe, expect, it } from "vitest";
 import crypto from "node:crypto";
 import { computeTwilioSignature, signaturesEqual } from "../src/twilio/signature.js";
 
+function referenceJsonSign(urlWithQuery: string, authToken: string): string {
+  return crypto.createHmac("sha1", authToken).update(urlWithQuery).digest("base64");
+}
+
 function referenceSign(url: string, params: Record<string, string>, authToken: string): string {
   const data = url + Object.keys(params).sort().map((k) => k + params[k]).join("");
   return crypto.createHmac("sha1", authToken).update(data).digest("base64");
@@ -75,6 +79,75 @@ describe("verifyTwilioFormWebhook", () => {
       params: {},
       signature: "x",
       accountSid: "ACUNKNOWN",
+      lookupAuthToken: async () => null,
+    });
+    expect(res).toEqual({ ok: false, reason: "unknown_account" });
+  });
+});
+
+describe("twilio JSON scheme (bodySHA256)", () => {
+  it("json signature = HMAC-SHA1(full url with ?bodySHA256, no params)", async () => {
+    const { computeTwilioJsonSignature } = await import("../src/twilio/signature.js");
+    const rawBody = '{"status":"completed","sourceId":"RE123"}';
+    const { sha256Hex } = await import("../src/twilio/signature.js");
+    const q = sha256Hex(rawBody);
+    const url = `https://example.com/twilio/transcript?bodySHA256=${q}`;
+    expect(computeTwilioJsonSignature(url, "tok")).toBe(referenceJsonSign(url, "tok"));
+  });
+
+  it("sha256Hex matches node reference", async () => {
+    const { sha256Hex } = await import("../src/twilio/signature.js");
+    const ref = crypto.createHash("sha256").update("hello").digest("hex");
+    expect(sha256Hex("hello")).toBe(ref);
+  });
+
+  it("verifyTwilioJsonWebhook accepts correctly signed JSON", async () => {
+    const { verifyTwilioJsonWebhook, computeTwilioJsonSignature, sha256Hex } =
+      await import("../src/twilio/signature.js");
+    const rawBody = '{"status":"completed"}';
+    const url = `https://example.com/twilio/transcript?bodySHA256=${sha256Hex(rawBody)}`;
+    const sig = computeTwilioJsonSignature(url, "tok123");
+    const res = await verifyTwilioJsonWebhook({
+      fullUrl: url,
+      rawBody,
+      signature: sig,
+      lookupAuthToken: async () => "tok123",
+    });
+    expect(res).toEqual({ ok: true, bodySHA256Matches: true });
+  });
+
+  it("verifyTwilioJsonWebhook flags body/query mismatch but still checks signature", async () => {
+    const { verifyTwilioJsonWebhook, computeTwilioJsonSignature } =
+      await import("../src/twilio/signature.js");
+    const rawBody = '{"status":"completed"}';
+    const url = "https://example.com/twilio/transcript?bodySHA256=deadbeef";
+    const sig = computeTwilioJsonSignature(url, "tok123");
+    const res = await verifyTwilioJsonWebhook({
+      fullUrl: url,
+      rawBody,
+      signature: sig,
+      lookupAuthToken: async () => "tok123",
+    });
+    expect(res).toEqual({ ok: true, bodySHA256Matches: false });
+  });
+
+  it("verifyTwilioJsonWebhook rejects forged signature", async () => {
+    const { verifyTwilioJsonWebhook } = await import("../src/twilio/signature.js");
+    const res = await verifyTwilioJsonWebhook({
+      fullUrl: "https://example.com/twilio/transcript?bodySHA256=abc",
+      rawBody: "{}",
+      signature: "forged==",
+      lookupAuthToken: async () => "tok123",
+    });
+    expect(res.ok).toBe(false);
+  });
+
+  it("verifyTwilioJsonWebhook rejects unknown account", async () => {
+    const { verifyTwilioJsonWebhook } = await import("../src/twilio/signature.js");
+    const res = await verifyTwilioJsonWebhook({
+      fullUrl: "https://example.com/twilio/transcript",
+      rawBody: "{}",
+      signature: "x",
       lookupAuthToken: async () => null,
     });
     expect(res).toEqual({ ok: false, reason: "unknown_account" });

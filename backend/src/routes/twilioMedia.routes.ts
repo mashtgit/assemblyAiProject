@@ -5,7 +5,7 @@ import { prisma } from "../db/client.js";
 import { authGuard } from "../auth/middleware.js";
 import { normalizeOptParam, parseCallPrice, parseDirectionParam, shouldLookupCallerName, type DirectionFilter } from "../twilio/callDetails.js";
 import { fetchCallerName, fetchCallPrice, deleteTwilioRecording, fetchRecordingMedia, mapRecordingProxyError, hangupTwilioCall } from "../twilio/client.js";
-import { verifyTwilioFormWebhook } from "../twilio/signature.js";
+import { verifyTwilioFormWebhook, verifyTwilioJsonWebhook } from "../twilio/signature.js";
 import { extractTranscriptSegments, isCompletedStatus, isFailedStatus, joinTranscriptSentences, startCallRecording, startCallRecordingResilient, submitBatchTranscription } from "../twilio/voiceConfigs.js";
 import { decrypt } from "../utils/crypto.js";
 import WebSocket from "ws";
@@ -28,6 +28,19 @@ function wssUrlFromHttp(httpUrl: string, path: string): string {
 }
 
 export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (app, { config }) => {
+  // ponytail: stash raw JSON bytes for the Twilio bodySHA256 check —
+  // the default parser drops them, and re-stringify would differ in
+  // whitespace/key order. Encapsulated: affects only this plugin's routes
+  // (/twilio/* JSON callbacks); other route plugins keep the default parser.
+  app.addContentTypeParser("application/json", { parseAs: "string" }, (req, body, done) => {
+    (req as unknown as { rawBodyString?: string }).rawBodyString = body as string;
+    try {
+      done(null, JSON.parse(body as string));
+    } catch (err) {
+      done(err as Error, undefined);
+    }
+  });
+
   // Multitenant Twilio auth: Twilio signs every form webhook with
   // X-Twilio-Signature = HMAC-SHA1(fullUrl + sorted params, user AuthToken).
   // Tenant is resolved by AccountSid from the body (Twilio always sends it
@@ -404,8 +417,43 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       participants?: Array<{ type?: unknown }>;
       sentences?: Array<{ text?: unknown; audioChannelIndex?: unknown; participantIndex?: unknown; confidence?: unknown; languageCode?: unknown; startTimeSeconds?: unknown; endTimeSeconds?: unknown }>;
     } | undefined) ?? {};
-    // voice.twilio.com JSON callbacks may not carry AccountSid — lenient here, strict on form webhooks above.
-    if (req.method === "POST" && await rejectIfForgedTwilioForm(req, reply, b as Record<string, unknown>, { allowMissingAccount: true })) return;
+    // Step 1 (log-only): JSON callbacks carry no AccountSid — tenant is
+    // resolved via sourceId -> Call.twilioRecordingSid -> TwilioAccount, and
+    // the bodySHA256-scheme signature is only OBSERVED, never enforced yet.
+    // After a live call shows `ok:true` in logs, this becomes a hard 403.
+    if (req.method === "POST") {
+      void (async () => {
+        try {
+          const rawBody = (req as unknown as { rawBodyString?: string }).rawBodyString ?? "";
+          const fullUrl = `${config.publicBaseUrl}${req.raw.url ?? req.url}`;
+          const signature = String(req.headers["x-twilio-signature"] ?? "");
+          const srcId = String((b as Record<string, unknown>)?.sourceId ?? "");
+          const res = await verifyTwilioJsonWebhook({
+            fullUrl,
+            rawBody,
+            signature,
+            lookupAuthToken: async () => {
+              if (!srcId) return null;
+              const call = await prisma.call.findFirst({ where: { twilioRecordingSid: srcId } });
+              if (!call) return null;
+              const acc = await prisma.twilioAccount.findUnique({ where: { userId: call.userId } });
+              if (!acc) return null;
+              try {
+                return decrypt(acc.authTokenEnc, config.sessionSecret);
+              } catch {
+                return null;
+              }
+            },
+          });
+          req.log.info(
+            { sourceId: srcId || null, check: res, hasSignature: Boolean(signature), hasQuery: fullUrl.includes("bodySHA256") },
+            "twilio transcript signature probe (log-only)",
+          );
+        } catch (e) {
+          req.log.warn({ err: String(e) }, "transcript signature probe failed");
+        }
+      })();
+    }
     const status = String(b?.status ?? "");
     const sourceId = String(b?.sourceId ?? "");
     const sentenceCount = Array.isArray(b?.sentences) ? b.sentences.length : 0;

@@ -5,6 +5,7 @@ import { prisma } from "../db/client.js";
 import { authGuard } from "../auth/middleware.js";
 import { normalizeOptParam, parseCallPrice, parseDirectionParam, shouldLookupCallerName, type DirectionFilter } from "../twilio/callDetails.js";
 import { fetchCallerName, fetchCallPrice, deleteTwilioRecording, fetchRecordingMedia, mapRecordingProxyError, hangupTwilioCall } from "../twilio/client.js";
+import { verifyTwilioFormWebhook } from "../twilio/signature.js";
 import { extractTranscriptSegments, isCompletedStatus, isFailedStatus, joinTranscriptSentences, startCallRecording, startCallRecordingResilient, submitBatchTranscription } from "../twilio/voiceConfigs.js";
 import { decrypt } from "../utils/crypto.js";
 import WebSocket from "ws";
@@ -27,6 +28,59 @@ function wssUrlFromHttp(httpUrl: string, path: string): string {
 }
 
 export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (app, { config }) => {
+  // Multitenant Twilio auth: Twilio signs every form webhook with
+  // X-Twilio-Signature = HMAC-SHA1(fullUrl + sorted params, user AuthToken).
+  // Tenant is resolved by AccountSid from the body (Twilio always sends it
+  // in form webhooks) — no shared secret, each user's own token verifies.
+  // Returns true when the request was rejected (caller must `return`).
+  async function rejectIfForgedTwilioForm(
+    req: import("fastify").FastifyRequest,
+    reply: import("fastify").FastifyReply,
+    body: Record<string, unknown>,
+    opts?: { allowMissingAccount?: boolean },
+  ): Promise<boolean> {
+    if (process.env.TWILIO_SKIP_SIGNATURE === "1") {
+      req.log.warn("twilio signature check skipped via TWILIO_SKIP_SIGNATURE=1");
+      return false;
+    }
+    const accountSid = String((body as Record<string, unknown>)?.AccountSid ?? "");
+    if (!accountSid) {
+      if (opts?.allowMissingAccount) {
+        req.log.warn("twilio webhook without AccountSid — signature check skipped");
+        return false;
+      }
+      await reply.code(403).send({ error: "missing AccountSid", code: "invalid_twilio_signature" });
+      return true;
+    }
+    const rawPath = req.raw.url ?? req.url;
+    const fullUrl = `${config.publicBaseUrl}${rawPath}`;
+    const params = Object.fromEntries(
+      Object.entries(body ?? {}).map(([k, v]) => [k, String(v ?? "")]),
+    );
+    const signature = String(req.headers["x-twilio-signature"] ?? "");
+    const res = await verifyTwilioFormWebhook({
+      fullUrl,
+      params,
+      signature,
+      accountSid,
+      lookupAuthToken: async (sid) => {
+        const acc = await prisma.twilioAccount.findFirst({ where: { accountSid: sid } });
+        if (!acc) return null;
+        try {
+          return decrypt(acc.authTokenEnc, config.sessionSecret);
+        } catch {
+          return null;
+        }
+      },
+    });
+    if (!res.ok) {
+      req.log.warn({ accountSid, reason: res.reason }, "twilio signature rejected");
+      await reply.code(403).send({ error: "invalid Twilio signature", code: "invalid_twilio_signature" });
+      return true;
+    }
+    return false;
+  }
+
   if (config.nodeEnv !== "production") {
     app.get("/debug/twilio-hits", async () => {
       return { hits: twilioHits.slice(-20).reverse() };
@@ -40,6 +94,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
   // Also handle GET for debugging and for Twilio's fallback (some configs use GET)
   async function handleTwilioVoice(req: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply) {
     const body = (req.body as Record<string, string> | undefined) ?? {};
+    if (req.method === "POST" && await rejectIfForgedTwilioForm(req, reply, body as Record<string, unknown>)) return;
     const query = req.query as Record<string, string> | undefined;
     const callSid = String(body?.CallSid ?? body?.call_sid ?? (query as Record<string, string>)?.CallSid ?? (query as Record<string, string>)?.call_sid ?? "");
     const fromRaw = String(body?.From ?? (body as Record<string, string>)?.from ?? query?.From ?? (query as Record<string, string>)?.from ?? "");
@@ -262,6 +317,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
 
   async function handleTwilioStatus(req: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply) {
     const b = (req.body as Record<string, string> | undefined) ?? {};
+    if (req.method === "POST" && await rejectIfForgedTwilioForm(req, reply, b as Record<string, unknown>)) return;
     const callSid = String(b?.CallSid ?? "");
     const status = String(b?.CallStatus ?? "");
     const from = String(b?.From ?? "");
@@ -297,6 +353,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
   // Stores the RecordingSid, then submits batch transcription when the agent wants it.
   async function handleRecordingCallback(req: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply) {
     const b = (req.body as Record<string, string> | undefined) ?? {};
+    if (req.method === "POST" && await rejectIfForgedTwilioForm(req, reply, b as Record<string, unknown>)) return;
     const callSid = String(b?.CallSid ?? "");
     const recordingSid = String(b?.RecordingSid ?? "");
     const status = String(b?.RecordingStatus ?? "");
@@ -347,6 +404,8 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       participants?: Array<{ type?: unknown }>;
       sentences?: Array<{ text?: unknown; audioChannelIndex?: unknown; participantIndex?: unknown; confidence?: unknown; languageCode?: unknown; startTimeSeconds?: unknown; endTimeSeconds?: unknown }>;
     } | undefined) ?? {};
+    // voice.twilio.com JSON callbacks may not carry AccountSid — lenient here, strict on form webhooks above.
+    if (req.method === "POST" && await rejectIfForgedTwilioForm(req, reply, b as Record<string, unknown>, { allowMissingAccount: true })) return;
     const status = String(b?.status ?? "");
     const sourceId = String(b?.sourceId ?? "");
     const sentenceCount = Array.isArray(b?.sentences) ? b.sentences.length : 0;

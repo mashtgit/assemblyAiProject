@@ -304,7 +304,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       updates.status = v;
     }
 
-    const updated = await prisma.agent.update({ where: { id }, data: updates });
+    let updated = await prisma.agent.update({ where: { id }, data: updates });
 
     // ponytail: any edit on a published agent syncs the remote config (remoteSyncNeeded).
     // The stored agent only holds prompt/voice/llm/tools — local-only fields make the
@@ -351,6 +351,10 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
               note = `Remote agent was missing in AssemblyAI, re-created (new id ${ensured.id}).`;
             }
             await prisma.agent.update({ where: { id }, data: patch });
+            // the patch landed after `updated` was read — re-read so the
+            // response carries publishedConfig/publishedAt, not stale state.
+            const synced = await prisma.agent.findUnique({ where: { id } });
+            if (synced) updated = synced;
             if (note) return reply.code(200).send({ agent: updated, warning: note, ...mediaAuto });
           } catch (err) {
             req.log.warn(err, "sync to AssemblyAI failed on PUT");
@@ -368,6 +372,12 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     const existing = await prisma.agent.findFirst({ where: { id, userId: req.userId! } });
     if (!existing) return reply.code(404).send({ error: "not found" });
     const deleteRemote = (req.query as { deleteRemote?: string }).deleteRemote === "true";
+    if (existing.assemblyAgentId && !deleteRemote) {
+      return reply.code(409).send({
+        error: "agent has a remote AssemblyAI agent; pass ?deleteRemote=true to delete it as well",
+        code: "remote_delete_required",
+      });
+    }
     let remoteWarning: string | undefined;
     if (deleteRemote && existing.assemblyAgentId) {
       try {

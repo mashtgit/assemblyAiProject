@@ -117,7 +117,7 @@ describe("DELETE /api/agents/:id guards remote orphans", () => {
   });
 });
 
-describe("POST /api/agents/:id/publish checks the live voice catalog without blocking", () => {
+describe("POST /api/agents/:id/publish never calls a live voice catalog", () => {
   const agentRow = {
     id: "a1", userId: "u1", assemblyAgentId: null, name: "op1", systemPrompt: "p",
     greeting: "g", voice: "alba", llmMode: "managed", llmGatewayModelId: null,
@@ -126,17 +126,12 @@ describe("POST /api/agents/:id/publish checks the live voice catalog without blo
     callTranscript: false, maxDurationSeconds: 180,
   };
 
-  function stubPublish(voicesRes: Response) {
+  it("publishes with two AAI calls (create + verify) and no GET /v1/voices", async () => {
     mockPrisma.agent.findUnique.mockResolvedValue(agentRow);
     mockPrisma.agent.update.mockImplementation(async ({ data }: never) => ({ ...agentRow, ...(data as object) }));
     globalThis.fetch = vi.fn()
-      .mockResolvedValueOnce(voicesRes)
       .mockResolvedValueOnce(new Response(JSON.stringify({ id: "aa9" }), { status: 201 }))
       .mockResolvedValueOnce(new Response(JSON.stringify({ id: "aa9" }), { status: 200 })) as unknown as typeof fetch;
-  }
-
-  it("publishes even when the voice is missing from the live catalog", async () => {
-    stubPublish(new Response(JSON.stringify({ voices: [{ voice_id: "anna" }] }), { status: 200 }));
 
     const app = await buildApp();
     apps.push(app);
@@ -146,18 +141,8 @@ describe("POST /api/agents/:id/publish checks the live voice catalog without blo
     });
     expect(res.statusCode).toBe(200);
     expect(res.json().assemblyAgentId).toBe("aa9");
-  });
-
-  it("publishes even when the voice catalog is unreachable", async () => {
-    stubPublish(new Response("upstream down", { status: 500 }));
-
-    const app = await buildApp();
-    apps.push(app);
-    const res = await app.inject({
-      method: "POST", url: "/api/agents/a1/publish",
-      headers: { cookie: `session=${token}` },
-    });
-    expect(res.statusCode).toBe(200);
-    expect(res.json().assemblyAgentId).toBe("aa9");
+    const urls = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls
+      .map((c) => String(c[0]));
+    expect(urls.some((u) => u.includes("/v1/voices"))).toBe(false);
   });
 });

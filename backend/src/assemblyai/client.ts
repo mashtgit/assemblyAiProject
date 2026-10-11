@@ -250,13 +250,6 @@ export async function getAssemblyAgent(config: Config, agentId: string): Promise
   return res.json();
 }
 
-export async function listAssemblyVoices(config: Config): Promise<unknown> {
-  if (!config.assemblyAiApiKey) throw new Error("ASSEMBLYAI_API_KEY missing");
-  const res = await aaiFetch(config.aaiEndpointHost, "/v1/voices", config.assemblyAiApiKey, { method: "GET" });
-  if (!res.ok) throw new Error(`voices ${res.status}`);
-  return res.json();
-}
-
 // Boot snapshot: which agent ids does THIS key/host see right now?
 // Read-only, best-effort — caller must never fail boot because of it.
 export async function fetchLiveAgentIds(config: Config): Promise<Array<{ id: string; name: string }>> {

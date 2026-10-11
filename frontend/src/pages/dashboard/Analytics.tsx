@@ -80,8 +80,11 @@ function CallsTable({ direction }: { direction: Tab }) {
   const [viewText, setViewText] = useState<{ from: string; text: string; segments: TranscriptSegment[] | null } | null>(null);
   const [playId, setPlayId] = useState<string | null>(null);
   const [playErr, setPlayErr] = useState("");
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
+    setSelected(new Set());
     setCalls(null);
     setErr("");
     api.getCalls(direction).then(
@@ -117,11 +120,36 @@ function CallsTable({ direction }: { direction: Tab }) {
   return (
     <div>
       <Totals calls={calls} />
+      {selected.size > 0 && (
+        <div className="mb-3 flex items-center gap-3">
+          <span className="text-sm text-slate-600">{selected.size} selected</span>
+          <button
+            className="px-3 py-1.5 rounded-lg bg-red-600 text-white text-sm disabled:opacity-50"
+            disabled={deleting}
+            onClick={async () => {
+              const n = selected.size;
+              if (!confirm(`Delete ${n} call${n > 1 ? "s" : ""}? DB rows always removed; Twilio recordings removed where present.`)) return;
+              setDeleting(true);
+              try {
+                const r = await api.bulkDeleteCalls([...selected]);
+                setCalls((prev) => prev!.filter((x) => !r.ids.includes(x.id)));
+                setSelected(new Set());
+                if (r.warnings.length > 0) alert(`Deleted ${r.deleted}, Twilio warnings: ${r.warnings.length} (recordings kept remotely, rows removed).`);
+              } catch (e) { alert(String((e as Error).message)); }
+              finally { setDeleting(false); }
+            }}
+          >
+            {deleting ? "Deleting…" : "Delete selected"}
+          </button>
+          <button className="text-sm underline text-slate-500" onClick={() => setSelected(new Set())}>Clear</button>
+        </div>
+      )}
       <div className="rounded-xl border border-slate-200 bg-white overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead className="bg-slate-50 text-slate-500">
               <tr>
+                <th className="px-4 py-2"><input type="checkbox" aria-label="Select all" checked={calls.length > 0 && selected.size === calls.length} onChange={(e) => setSelected(e.target.checked ? new Set(calls.map((c) => c.id)) : new Set())} /></th>
                 <th className="text-left px-4 py-2 font-medium">Date/Time</th>
                 <th className="text-left px-4 py-2 font-medium">From</th>
                 <th className="text-left px-4 py-2 font-medium">From Country</th>
@@ -137,6 +165,7 @@ function CallsTable({ direction }: { direction: Tab }) {
             <tbody>
               {calls.map((c) => (
                 <tr key={c.id} className="border-t border-slate-100">
+                  <td className="px-4 py-2"><input type="checkbox" aria-label={`Select call ${c.id}`} checked={selected.has(c.id)} onChange={() => setSelected((prev) => { const n = new Set(prev); if (n.has(c.id)) n.delete(c.id); else n.add(c.id); return n; })} /></td>
                   <td className="px-4 py-2 whitespace-nowrap">{new Date(c.createdAt).toLocaleString()}</td>
                   <td className="px-4 py-2 font-mono">{c.from}</td>
                   <td className="px-4 py-2">{c.fromCountry ?? "—"}</td>

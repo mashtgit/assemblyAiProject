@@ -38,3 +38,19 @@ describe("api error mapping", () => {
     await expect(api.me()).resolves.toMatchObject({ user: { id: "u1" } });
   });
 });
+
+describe("bulkDeleteCalls", () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = originalFetch; vi.restoreAllMocks(); });
+
+  it("POSTs ids and returns deleted/warnings", async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ deleted: 2, ids: ["c1", "c2"], warnings: [], skipped: [] }), { status: 200 }),
+    ) as unknown as typeof fetch;
+    await expect(api.bulkDeleteCalls(["c1", "c2"])).resolves.toMatchObject({ deleted: 2 });
+    const [url, init] = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0] as [string, RequestInit];
+    expect(url).toContain("/api/calls/bulk-delete");
+    expect(init.method).toBe("POST");
+    expect(String(init.body)).toContain("c1");
+  });
+});

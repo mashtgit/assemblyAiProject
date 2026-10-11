@@ -928,4 +928,46 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     await prisma.call.update({ where: { id }, data: { transcriptText: null, timelineJson: Prisma.DbNull } });
     return { ok: true };
   });
+
+  app.post("/api/calls/bulk-delete", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
+    const body = (req.body ?? {}) as { ids?: unknown };
+    const ids = body.ids;
+    if (!Array.isArray(ids) || ids.length === 0 || ids.length > 100 || !ids.every((id) => typeof id === "string" && id.length > 0)) {
+      return reply.code(400).send({ error: "ids must be 1-100 non-empty strings", code: "invalid_ids" });
+    }
+    const uniqueIds = [...new Set(ids as string[])].slice(0, 100);
+    const calls = await prisma.call.findMany({ where: { id: { in: uniqueIds }, userId: req.userId! } });
+    const foundIds = new Set(calls.map((c) => c.id));
+    const skipped = uniqueIds.filter((id) => !foundIds.has(id));
+    const warnings: Array<{ id: string; step: string; message: string }> = [];
+    let token: string | null = null;
+    let accountSid: string | null = null;
+    const acc = await prisma.twilioAccount.findUnique({ where: { userId: req.userId! } });
+    if (acc) {
+      try {
+        token = decrypt(acc.authTokenEnc, config.sessionSecret);
+        accountSid = acc.accountSid;
+      } catch {
+        token = null;
+      }
+    }
+    // ponytail: DB delete is unconditional (user decision) — Twilio errors become warnings, never 502.
+    // Transcripts are Voice v3 (no DELETE endpoint — verified in Twilio spec), so local
+    // transcriptText/timelineJson die with the row; only the Recording is removed remotely.
+    for (const call of calls) {
+      if (call.twilioRecordingSid) {
+        if (acc && token && accountSid) {
+          try {
+            await deleteTwilioRecording(config, accountSid, token, call.twilioRecordingSid);
+          } catch (e) {
+            warnings.push({ id: call.id, step: "recording", message: String((e as Error).message).slice(0, 200) });
+          }
+        } else {
+          warnings.push({ id: call.id, step: "recording", message: "twilio account unavailable — remote recording kept" });
+        }
+      }
+    }
+    const del = await prisma.call.deleteMany({ where: { id: { in: [...foundIds] }, userId: req.userId! } });
+    return { deleted: del.count, ids: [...foundIds], warnings, skipped };
+  });
 };

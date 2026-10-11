@@ -119,6 +119,12 @@ export const api = {
     request<{ ok: true; alreadyDeleted?: boolean }>(`/api/calls/${encodeURIComponent(id)}/recording`, { method: "DELETE" }),
   deleteTranscript: (id: string) =>
     request<{ ok: true; alreadyDeleted?: boolean }>(`/api/calls/${encodeURIComponent(id)}/transcript`, { method: "DELETE" }),
+  bulkDeleteCalls: (ids: string[]) =>
+    request<{ deleted: number; ids: string[]; warnings: { id: string; step: string; message: string }[]; skipped: string[] }>(`/api/calls/bulk-delete`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ids }),
+    }),
 };
 
 // ponytail: minimal types for stage2

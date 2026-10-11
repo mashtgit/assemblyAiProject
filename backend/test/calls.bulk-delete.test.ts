@@ -104,4 +104,70 @@ describe("POST /api/calls/bulk-delete validation", () => {
       (globalThis as { fetch?: unknown }).fetch = undefined;
     }
   });
+
+  it("reports unknown ids as skipped and only deletes owned rows", async () => {
+    const { encrypt } = await import("../src/utils/crypto.js");
+    mockPrisma.call.findMany.mockResolvedValue([
+      { id: "c1", userId: "u1", twilioRecordingSid: null },
+    ]);
+    mockPrisma.twilioAccount.findUnique.mockResolvedValue({
+      userId: "u1", accountSid: "ACxxx", authTokenEnc: encrypt("0".repeat(32), SECRET),
+    });
+    mockPrisma.call.deleteMany.mockResolvedValue({ count: 1 });
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    try {
+      const app = Fastify();
+      apps.push(app);
+      await app.register(cookie);
+      await app.register(twilioMediaRoutes, { config: cfg });
+      const res = await app.inject({
+        method: "POST", url: "/api/calls/bulk-delete",
+        headers: { cookie: `session=${token}`, "content-type": "application/json" },
+        payload: { ids: ["c1", "foreign-id"] },
+      });
+      expect(res.statusCode).toBe(200);
+      const body = res.json() as { deleted: number; ids: string[]; skipped: string[] };
+      expect(body.deleted).toBe(1);
+      expect(body.ids).toEqual(["c1"]);
+      expect(body.skipped).toEqual(["foreign-id"]);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(mockPrisma.call.deleteMany).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ userId: "u1" }) }),
+      );
+    } finally {
+      (globalThis as { fetch?: unknown }).fetch = undefined;
+    }
+  });
+
+  it("warns but still deletes DB rows when no Twilio account exists", async () => {
+    mockPrisma.call.findMany.mockResolvedValue([
+      { id: "c7", userId: "u1", twilioRecordingSid: "RE777" },
+    ]);
+    mockPrisma.twilioAccount.findUnique.mockResolvedValue(null);
+    mockPrisma.call.deleteMany.mockResolvedValue({ count: 1 });
+    const fetchMock = vi.fn();
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    try {
+      const app = Fastify();
+      apps.push(app);
+      await app.register(cookie);
+      await app.register(twilioMediaRoutes, { config: cfg });
+      const res = await app.inject({
+        method: "POST", url: "/api/calls/bulk-delete",
+        headers: { cookie: `session=${token}`, "content-type": "application/json" },
+        payload: { ids: ["c7"] },
+      });
+      expect(res.statusCode).toBe(200);
+      const body = res.json() as { deleted: number; warnings: { id: string; step: string; message: string }[] };
+      expect(body.deleted).toBe(1);
+      expect(body.warnings).toHaveLength(1);
+      expect(body.warnings[0]).toMatchObject({ id: "c7", step: "recording" });
+      expect(body.warnings[0].message).toContain("twilio account unavailable");
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(mockPrisma.call.deleteMany).toHaveBeenCalled();
+    } finally {
+      (globalThis as { fetch?: unknown }).fetch = undefined;
+    }
+  });
 });

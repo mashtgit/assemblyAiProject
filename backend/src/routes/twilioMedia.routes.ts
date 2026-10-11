@@ -954,17 +954,23 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     // ponytail: DB delete is unconditional (user decision) — Twilio errors become warnings, never 502.
     // Transcripts are Voice v3 (no DELETE endpoint — verified in Twilio spec), so local
     // transcriptText/timelineJson die with the row; only the Recording is removed remotely.
-    for (const call of calls) {
-      if (call.twilioRecordingSid) {
-        if (acc && token && accountSid) {
-          try {
-            await deleteTwilioRecording(config, accountSid, token, call.twilioRecordingSid);
-          } catch (e) {
-            warnings.push({ id: call.id, step: "recording", message: String((e as Error).message).slice(0, 200) });
+    // ponytail: chunked-parallel deletes (5 at a time) — sequential await was 10-40s for 50 rows.
+    const withRecording = calls.filter((c) => c.twilioRecordingSid);
+    if (withRecording.length > 0 && (!acc || !token || !accountSid)) {
+      for (const call of withRecording) {
+        warnings.push({ id: call.id, step: "recording", message: "twilio account unavailable — remote recording kept" });
+      }
+    } else {
+      for (let i = 0; i < withRecording.length; i += 5) {
+        const chunk = withRecording.slice(i, i + 5);
+        const settled = await Promise.allSettled(
+          chunk.map((call) => deleteTwilioRecording(config, accountSid!, token!, call.twilioRecordingSid!)),
+        );
+        settled.forEach((r, j) => {
+          if (r.status === "rejected") {
+            warnings.push({ id: chunk[j].id, step: "recording", message: String((r.reason as Error)?.message ?? r.reason).slice(0, 200) });
           }
-        } else {
-          warnings.push({ id: call.id, step: "recording", message: "twilio account unavailable — remote recording kept" });
-        }
+        });
       }
     }
     const del = await prisma.call.deleteMany({ where: { id: { in: [...foundIds] }, userId: req.userId! } });

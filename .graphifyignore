@@ -1,0 +1,3 @@
+# Graph-only excludes (files stay in git, but add noise — not knowledge — to the graph).
+# .gitignore covers git AND graph for shared junk; this file covers graph-only splits.
+.opencode/

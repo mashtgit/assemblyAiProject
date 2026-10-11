@@ -22,6 +22,19 @@ Thumbs.db
 # coding cli
 .kilo/
 .agents/
+.superpowers/
+
+# opencode workspace (local-only, never in git/deploys)
+.opencode/plans/
+.opencode/session-memory.md
+
+# local tool runs and caches
+.playwright-mcp/
+.wrangler/
+*.tsbuildinfo
+
+# accidental shell output at repo root
+/node
 
 # voice-agent reference (example only, not part of app)
 backend/voice-agent-example/

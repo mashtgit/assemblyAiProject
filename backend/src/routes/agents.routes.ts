@@ -3,7 +3,7 @@ import type { Config } from "../config.js";
 import { prisma } from "../db/client.js";
 import { authGuard } from "../auth/middleware.js";
 import { decrypt } from "../utils/crypto.js";
-import { createAssemblyAgent, END_CALL_TOOL, updateAssemblyAgent, deleteAssemblyAgent, ensureRemoteAgent, remoteSyncNeeded } from "../assemblyai/client.js";
+import { createAssemblyAgent, END_CALL_TOOL, updateAssemblyAgent, deleteAssemblyAgent, ensureRemoteAgent, remoteSyncNeeded, listAssemblyVoices } from "../assemblyai/client.js";
 import { isAllowedGatewayModelId } from "../assemblyai/gatewayModels.js";
 import { ensureRecordingConfig, ensureTranscriptionConfig, resolveMediaFlags } from "../twilio/voiceConfigs.js";
 
@@ -55,6 +55,31 @@ export function buildPublishUpdate(
   };
   if (ensured.recreated) data.assemblyAgentId = ensured.id;
   return data;
+}
+
+// Live voice-catalog drift check (warn-only, never blocks publish): the static
+// VOICES set goes stale when AssemblyAI adds/removes voices — publishing a
+// removed voice yields a mute agent. Returns the voice when it is NOT in the
+// catalog, null when listed or when the catalog shape is unrecognized.
+export function findUnlistedVoice(voice: string, catalog: unknown): string | null {
+  const items = Array.isArray(catalog)
+    ? catalog
+    : (catalog as { voices?: unknown; data?: unknown; items?: unknown } | null)?.voices
+      ?? (catalog as { data?: unknown } | null)?.data
+      ?? (catalog as { items?: unknown } | null)?.items;
+  if (!Array.isArray(items)) return null;
+  const ids = new Set<string>();
+  for (const item of items) {
+    if (typeof item === "string") {
+      if (item.trim()) ids.add(item.trim());
+    } else if (item && typeof item === "object") {
+      const v = (item as Record<string, unknown>).voice_id
+        ?? (item as Record<string, unknown>).id
+        ?? (item as Record<string, unknown>).name;
+      if (typeof v === "string" && v.trim()) ids.add(v.trim());
+    }
+  }
+  return ids.has(voice) ? null : voice;
 }
 
 export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, { config }) => {
@@ -400,6 +425,14 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     if (!config.assemblyAiApiKey) return reply.code(400).send({ error: "ASSEMBLYAI_API_KEY not configured on server" });
 
     try {
+      // warn-only drift check against the live catalog (never blocks publish)
+      try {
+        const unlisted = findUnlistedVoice(agent.voice, await listAssemblyVoices(config));
+        if (unlisted) req.log.warn({ voice: unlisted }, "voice missing from live AssemblyAI catalog, publish continues");
+      } catch (err) {
+        req.log.warn(err, "live voice catalog unreachable, publish continues without check");
+      }
+
       const llm = buildLlm(agent as never, agent.externalLlmModel as never, config);
 
       // build snapshot without api_key for DB

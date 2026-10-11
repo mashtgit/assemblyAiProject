@@ -116,3 +116,48 @@ describe("DELETE /api/agents/:id guards remote orphans", () => {
     expect(res.json()).toMatchObject({ ok: true });
   });
 });
+
+describe("POST /api/agents/:id/publish checks the live voice catalog without blocking", () => {
+  const agentRow = {
+    id: "a1", userId: "u1", assemblyAgentId: null, name: "op1", systemPrompt: "p",
+    greeting: "g", voice: "alba", llmMode: "managed", llmGatewayModelId: null,
+    externalLlmModel: null, defaultNumberId: null, reserveNumberId: null,
+    maxConcurrentCalls: 1, fallbackStrategy: "forward", callRecord: false,
+    callTranscript: false, maxDurationSeconds: 180,
+  };
+
+  function stubPublish(voicesRes: Response) {
+    mockPrisma.agent.findUnique.mockResolvedValue(agentRow);
+    mockPrisma.agent.update.mockImplementation(async ({ data }: never) => ({ ...agentRow, ...(data as object) }));
+    globalThis.fetch = vi.fn()
+      .mockResolvedValueOnce(voicesRes)
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: "aa9" }), { status: 201 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: "aa9" }), { status: 200 })) as unknown as typeof fetch;
+  }
+
+  it("publishes even when the voice is missing from the live catalog", async () => {
+    stubPublish(new Response(JSON.stringify({ voices: [{ voice_id: "anna" }] }), { status: 200 }));
+
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/agents/a1/publish",
+      headers: { cookie: `session=${token}` },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().assemblyAgentId).toBe("aa9");
+  });
+
+  it("publishes even when the voice catalog is unreachable", async () => {
+    stubPublish(new Response("upstream down", { status: 500 }));
+
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/agents/a1/publish",
+      headers: { cookie: `session=${token}` },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().assemblyAgentId).toBe("aa9");
+  });
+});

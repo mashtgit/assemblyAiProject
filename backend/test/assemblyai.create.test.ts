@@ -32,4 +32,18 @@ describe("createAssemblyAgent verify-after-create", () => {
       )) as unknown as typeof fetch;
     await expect(createAssemblyAgent(cfg, params)).rejects.toThrow(/not readable/);
   });
+
+  it("logs via the injected logger instead of console", async () => {
+    globalThis.fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: "agent_new123" }), { status: 201 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ id: "agent_new123" }), { status: 200 })) as unknown as typeof fetch;
+    const lines: string[] = [];
+    const log = {
+      info: (...a: unknown[]) => { lines.push(a.join(" ")); },
+      warn: (...a: unknown[]) => { lines.push(a.join(" ")); },
+      error: (...a: unknown[]) => { lines.push(a.join(" ")); },
+    } as never;
+    await createAssemblyAgent(cfg, params, { log });
+    expect(lines.join("\n")).toContain("agent_new123");
+  });
 });

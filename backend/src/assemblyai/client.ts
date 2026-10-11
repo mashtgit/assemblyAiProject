@@ -1,6 +1,14 @@
+import type { FastifyBaseLogger } from "fastify";
 import type { Config } from "../config.js";
 
 type LlmEntry = { base_url: string; model: string; api_key: string };
+
+// Subset of the Fastify logger used for AAI diagnostics. `console` satisfies
+// it too, so unit tests and scripts can pass a trivial logger or nothing.
+export type AaiLogger = Pick<FastifyBaseLogger, "info" | "warn" | "error">;
+export interface AaiClientOpts {
+  log?: AaiLogger;
+}
 
 async function aaiFetch(
   host: string,
@@ -76,9 +84,11 @@ export async function createAssemblyAgent(
     voice: string;
     llm: LlmEntry[];
     tools?: unknown[];
-  }
+  },
+  opts?: AaiClientOpts
 ): Promise<{ id: string; raw: unknown }> {
   if (!config.assemblyAiApiKey) throw new Error("ASSEMBLYAI_API_KEY missing");
+  const log = opts?.log ?? console;
   if (params.llm?.length) await verifyGatewayLlmAccess(params.llm);
   const body: Record<string, unknown> = {
     name: params.name,
@@ -97,17 +107,17 @@ export async function createAssemblyAgent(
   });
   if (!res.ok) {
     const txt = await res.text();
-    console.warn(`[aai] POST /v1/agents -> ${res.status}: ${txt.slice(0, 300)}`);
+    log.warn(`[aai] POST /v1/agents -> ${res.status}: ${txt.slice(0, 300)}`);
     throw new Error(`AssemblyAI create agent failed ${res.status}: ${txt}`);
   }
   const data = (await res.json()) as { id: string };
-  console.info(`[aai] POST /v1/agents -> ${res.status} id=${data.id}`);
+  log.info(`[aai] POST /v1/agents -> ${res.status} id=${data.id}`);
   // verify-after-create: a 201 id that reads back 404 is a ghost — fail loudly
   // instead of storing an assemblyAgentId that AssemblyAI will never resolve.
   const verify = await aaiFetch(config.aaiEndpointHost, `/v1/agents/${data.id}`, config.assemblyAiApiKey, {
     method: "GET",
   });
-  console.info(`[aai] GET /v1/agents/${data.id} -> ${verify.status} (verify-after-create)`);
+  log.info(`[aai] GET /v1/agents/${data.id} -> ${verify.status} (verify-after-create)`);
   if (!verify.ok) {
     const txt = await verify.text();
     throw new Error(
@@ -127,9 +137,11 @@ export async function updateAssemblyAgent(
     voice: string;
     llm: LlmEntry[];
     tools?: unknown[];
-  }>
+  }>,
+  opts?: AaiClientOpts
 ): Promise<unknown> {
   if (!config.assemblyAiApiKey) throw new Error("ASSEMBLYAI_API_KEY missing");
+  const log = opts?.log ?? console;
   if (params.llm !== undefined && params.llm.length) await verifyGatewayLlmAccess(params.llm);
   const body: Record<string, unknown> = {};
   if (params.name !== undefined) body.name = params.name;
@@ -145,10 +157,10 @@ export async function updateAssemblyAgent(
   });
   if (!res.ok) {
     const txt = await res.text();
-    console.warn(`[aai] PUT /v1/agents/${agentId} -> ${res.status}: ${txt.slice(0, 300)}`);
+    log.warn(`[aai] PUT /v1/agents/${agentId} -> ${res.status}: ${txt.slice(0, 300)}`);
     throw new Error(`AssemblyAI update agent failed ${res.status}: ${txt}`);
   }
-  console.info(`[aai] PUT /v1/agents/${agentId} -> ${res.status}`);
+  log.info(`[aai] PUT /v1/agents/${agentId} -> ${res.status}`);
   return res.json();
 }
 
@@ -160,10 +172,10 @@ export function isAgentNotFound(err: unknown): boolean {
 export type EnsureDeps = {
   update: (config: Config, agentId: string, params: Partial<{
     name: string; systemPrompt: string; greeting: string; voice: string; llm: LlmEntry[]; tools?: unknown[];
-  }>) => Promise<unknown>;
+  }>, opts?: AaiClientOpts) => Promise<unknown>;
   create: (config: Config, params: {
     name: string; systemPrompt: string; greeting: string; voice: string; llm: LlmEntry[]; tools?: unknown[];
-  }) => Promise<{ id: string; raw: unknown }>;
+  }, opts?: AaiClientOpts) => Promise<{ id: string; raw: unknown }>;
   get: (config: Config, agentId: string) => Promise<unknown>;
 };
 
@@ -178,21 +190,22 @@ export async function ensureRemoteAgent(
     name: string; systemPrompt: string; greeting: string; voice: string; llm: LlmEntry[]; tools?: unknown[];
   },
   deps: EnsureDeps = { update: updateAssemblyAgent, create: createAssemblyAgent, get: getAssemblyAgent },
+  opts?: AaiClientOpts,
 ): Promise<{ id: string; recreated: boolean }> {
   if (!assemblyAgentId) {
-    const { id } = await deps.create(config, params);
+    const { id } = await deps.create(config, params, opts);
     return { id, recreated: true };
   }
   try {
     await deps.get(config, assemblyAgentId);
   } catch (err) {
     if (!isAgentNotFound(err)) throw err;
-    const { id } = await deps.create(config, params);
+    const { id } = await deps.create(config, params, opts);
     return { id, recreated: true };
   }
   const updateParams = { ...params };
   try {
-    await deps.update(config, assemblyAgentId, updateParams);
+    await deps.update(config, assemblyAgentId, updateParams, opts);
     return { id: assemblyAgentId, recreated: false };
   } catch (err) {
     if (!isAgentNotFound(err)) throw err;
@@ -200,11 +213,11 @@ export async function ensureRemoteAgent(
   // Update 404d after GET said it exists (transient?) — verify once more before recreating.
   try {
     await deps.get(config, assemblyAgentId);
-    await deps.update(config, assemblyAgentId, updateParams);
+    await deps.update(config, assemblyAgentId, updateParams, opts);
     return { id: assemblyAgentId, recreated: false };
   } catch (err) {
     if (!isAgentNotFound(err)) throw err;
-    const { id } = await deps.create(config, params);
+    const { id } = await deps.create(config, params, opts);
     return { id, recreated: true };
   }
 }

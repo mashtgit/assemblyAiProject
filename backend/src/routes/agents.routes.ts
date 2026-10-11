@@ -323,7 +323,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
               voice: fresh.voice,
               llm,
               tools: [END_CALL_TOOL],
-            });
+            }, undefined, { log: req.log });
             // store snapshot without api_key
             const snapshot = {
               name: fresh.name,
@@ -430,7 +430,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
           voice: agent.voice,
           llm,
           tools: [END_CALL_TOOL],
-        });
+        }, { log: req.log });
         const updated = await prisma.agent.update({ where: { id }, data: { assemblyAgentId: aaiId, status: "active", publishedConfig: { ...snapshot, assemblyAgentId: aaiId } as never, publishedAt: new Date() } });
         return { agent: updated, assemblyAgentId: aaiId };
       } else {
@@ -442,7 +442,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
           voice: agent.voice,
           llm,
           tools: [END_CALL_TOOL],
-        });
+        }, undefined, { log: req.log });
         const updated = await prisma.agent.update({ where: { id }, data: buildPublishUpdate(snapshot, ensured) });
         return { agent: updated, assemblyAgentId: ensured.id };
       }

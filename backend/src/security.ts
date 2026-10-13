@@ -28,7 +28,10 @@ export async function registerSecurity(
   app: FastifyInstance,
   opts?: { max?: number; timeWindow?: string },
 ): Promise<void> {
-  await app.register(helmet, { contentSecurityPolicy: false });
+  // ponytail: Pages (callmax.pages.dev) грузит <audio> с Railway — helmet по
+  // умолчанию шлёт CORP same-origin и браузер блочит 200 OK (ERR_BLOCKED_BY_RESPONSE).
+  // cross-origin чинит Play; остальное (куки-авторизация) не меняется.
+  await app.register(helmet, { contentSecurityPolicy: false, crossOriginResourcePolicy: { policy: "cross-origin" } });
   await app.register(rateLimit, {
     max: opts?.max ?? RATE_LIMIT_MAX,
     timeWindow: opts?.timeWindow ?? RATE_LIMIT_WINDOW,

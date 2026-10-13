@@ -1,5 +1,27 @@
+import cookie from "@fastify/cookie";
+import Fastify from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { signSession } from "../src/auth/session.js";
+import type { Config } from "../src/config.js";
+import { twilioMediaRoutes } from "../src/routes/twilioMedia.routes.js";
 import { deleteTwilioRecording, fetchRecordingMedia, mapRecordingProxyError } from "../src/twilio/client.js";
+
+const SECRET = "test-secret";
+const cfg = {
+  publicBaseUrl: "https://example.com",
+  sessionSecret: SECRET,
+  twilioApiBase: "https://api.twilio.com",
+} as unknown as Config;
+
+const { mockPrisma } = vi.hoisted(() => ({
+  mockPrisma: {
+    call: { findFirst: vi.fn(), findUnique: vi.fn(), findMany: vi.fn(), deleteMany: vi.fn() },
+    phoneNumber: { findUnique: vi.fn() },
+    twilioAccount: { findUnique: vi.fn(), findFirst: vi.fn() },
+    agent: { findUnique: vi.fn(), findFirst: vi.fn(), count: vi.fn() },
+  },
+}));
+vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
 
 const SID = "AC" + "a".repeat(32);
 const TOKEN = "0".repeat(32);
@@ -61,5 +83,36 @@ describe("mapRecordingProxyError", () => {
 
   it("maps other failures to twilio_media_failed (502)", () => {
     expect(mapRecordingProxyError(500)).toMatchObject({ http: 502, code: "twilio_media_failed" });
+  });
+});
+
+describe("GET /api/calls/:id/recording cross-origin headers", () => {
+  afterEach(() => { vi.clearAllMocks(); });
+
+  it("serves audio with CORP cross-origin so Pages <audio> is not blocked", async () => {
+    const { encrypt } = await import("../src/utils/crypto.js");
+    mockPrisma.call.findFirst.mockResolvedValue({ id: "c1", userId: "u1", twilioRecordingSid: RE });
+    mockPrisma.call.findUnique.mockResolvedValue({ id: "c1", userId: "u1", phoneNumberId: null });
+    mockPrisma.twilioAccount.findFirst.mockResolvedValue({
+      userId: "u1", accountSid: SID, authTokenEnc: encrypt(TOKEN, SECRET),
+    });
+    const bytes = new Uint8Array([1, 2, 3]);
+    globalThis.fetch = vi.fn().mockResolvedValue(resp(bytes, 200, { "content-type": "audio/mpeg" })) as unknown as typeof fetch;
+    try {
+      const app = Fastify();
+      await app.register(cookie);
+      await app.register(twilioMediaRoutes, { config: cfg });
+      const token = signSession({ userId: "u1" }, SECRET, 3600);
+      const res = await app.inject({
+        method: "GET", url: "/api/calls/c1/recording",
+        headers: { cookie: `session=${token}` },
+      });
+      expect(res.statusCode).toBe(200);
+      expect(res.headers["cross-origin-resource-policy"]).toBe("cross-origin");
+      expect(res.headers["content-type"]).toContain("audio/mpeg");
+      await app.close();
+    } finally {
+      (globalThis as { fetch?: unknown }).fetch = undefined;
+    }
   });
 });

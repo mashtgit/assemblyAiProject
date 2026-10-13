@@ -34,6 +34,9 @@ describe("security headers + rate-limit", () => {
     expect(res.statusCode).toBe(200);
     expect(res.headers["x-content-type-options"]).toBe("nosniff");
     expect(res.headers["x-frame-options"]).toBeDefined();
+    // ponytail: Pages <audio> грузится кросс-доменно — CORP обязан быть cross-origin,
+    // иначе браузер блочит запись (ERR_BLOCKED_BY_RESPONSE при 200 OK).
+    expect(res.headers["cross-origin-resource-policy"]).toBe("cross-origin");
   });
 
   it("returns 429 after burst on normal routes", async () => {

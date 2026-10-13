@@ -894,7 +894,9 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       const { bytes, contentType } = await fetchRecordingMedia(
         config, creds.accountSid, creds.authToken, call.twilioRecordingSid,
       );
-      return reply.header("content-type", contentType).header("content-disposition", "inline").send(Buffer.from(bytes));
+      // ponytail: <audio> loads cross-site (Pages -> Railway); helmet's
+      // CORP same-origin default makes the browser block 200 OK responses.
+      return reply.header("content-type", contentType).header("content-disposition", "inline").header("cross-origin-resource-policy", "cross-origin").send(Buffer.from(bytes));
     } catch (e) {
       const status = (e as { status?: number }).status ?? 500;
       const m = mapRecordingProxyError(status);

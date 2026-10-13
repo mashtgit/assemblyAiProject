@@ -7,7 +7,7 @@ import { normalizeOptParam, parseCallPrice, parseDirectionParam, shouldLookupCal
 import { fetchCallerName, fetchCallPrice, deleteTwilioRecording, fetchRecordingMedia, mapRecordingProxyError, hangupTwilioCall } from "../twilio/client.js";
 import { verifyTwilioFormWebhook, verifyTwilioJsonWebhook } from "../twilio/signature.js";
 import { extractTranscriptSegments, isCompletedStatus, isFailedStatus, isTerminalCallStatus, joinTranscriptSentences, normalizeCallStatus, startCallRecording, startCallRecordingResilient, submitBatchTranscription } from "../twilio/voiceConfigs.js";
-import { decrypt } from "../utils/crypto.js";
+import { lookupAuthTokenByAccountSid, resolveCredsForCall, resolveCredsForNumber } from "../twilio/resolveCreds.js";
 import WebSocket from "ws";
 
 // Twilio Media Streams ↔ AssemblyAI Voice Agent bridge (Media Streams, not SIP)
@@ -91,15 +91,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       params,
       signature,
       accountSid,
-      lookupAuthToken: async (sid) => {
-        const acc = await prisma.twilioAccount.findFirst({ where: { accountSid: sid } });
-        if (!acc) return null;
-        try {
-          return decrypt(acc.authTokenEnc, config.sessionSecret);
-        } catch {
-          return null;
-        }
-      },
+      lookupAuthToken: (sid) => lookupAuthTokenByAccountSid(sid, config),
     });
     if (!res.ok) {
       req.log.warn({ accountSid, reason: res.reason }, "twilio signature rejected");
@@ -201,6 +193,8 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
         const reserve = await prisma.phoneNumber.findUnique({ where: { id: agent.reserveNumberId } });
         if (reserve) {
           // create Call record as busy-forwarded
+          // shortcut: forwarded calls carry the ingress number; cost/record/hangup resolve ingress-sub creds,
+          // wrong when PSTN leg belongs to the reserve number — fix with a forwarded-to column if cost accuracy matters.
           await prisma.call.create({
             data: {
               userId: agent.userId,
@@ -245,14 +239,21 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       // ponytail: start Twilio recording ONLY on the create path — retries hit the
       // findFirst branch above and must not start a second recording. Fire-and-forget:
       // the TwiML response below must go out even if the Recording API is down.
-      if (agent.callRecord && agent.recordingConfigId && callSid) {
+      if (agent.callRecord && callSid) {
         void (async () => {
           try {
-            const acc = await prisma.twilioAccount.findUnique({ where: { userId: agent.userId } });
-            if (!acc) return;
+            const creds = pn ? await resolveCredsForNumber(pn.id, config) : null;
+            if (!creds) return;
+            // per-account voice config: number's account wins, agent field is legacy fallback
+            const pnAcc = pn?.twilioAccountId ? await prisma.twilioAccount.findUnique({ where: { id: pn.twilioAccountId } }) : null;
+            const recordingConfigId = pnAcc?.recordingConfigId ?? agent.recordingConfigId;
+            if (!recordingConfigId) {
+              app.log.warn({ callSid }, "call recording skipped — no recording config on number account");
+              return;
+            }
             const started = await startCallRecordingResilient(() => startCallRecording(
-              config, acc.accountSid, decrypt(acc.authTokenEnc, config.sessionSecret),
-              callSid, agent.recordingConfigId!, `${config.publicBaseUrl}/twilio/recording-callback`,
+              config, creds.accountSid, creds.authToken,
+              callSid, recordingConfigId, `${config.publicBaseUrl}/twilio/recording-callback`,
             ));
             if (!started) {
               app.log.warn({ callSid }, "call recording never became eligible — no recording/transcript for this call");
@@ -270,10 +271,10 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     if (shouldLookupCallerName(callerName, pn?.callerNameLookup ?? false, fromNorm)) {
       void (async () => {
         try {
-          const acc = await prisma.twilioAccount.findUnique({ where: { userId: agent.userId } });
-          if (!acc) return;
+          const creds = pn ? await resolveCredsForNumber(pn.id, config) : null;
+          if (!creds) return;
           const name = await fetchCallerName(
-            config, acc.accountSid, decrypt(acc.authTokenEnc, config.sessionSecret), fromNorm,
+            config, creds.accountSid, creds.authToken, fromNorm,
           );
           if (name) await prisma.call.update({ where: { id: call.id }, data: { callerName: name } });
         } catch (e) {
@@ -298,17 +299,16 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
   // leaves cost NULL — acceptable per spec; a future backfill script can cover WHERE cost IS NULL.
   function backfillCallCost(
     callId: string,
-    userId: string,
     callSid: string,
     attempt: number,
   ): void {
     const delays = [0, 30_000, 300_000];
     const run = async () => {
       try {
-        const acc = await prisma.twilioAccount.findUnique({ where: { userId } });
-        if (!acc) return;
+        const creds = await resolveCredsForCall(callId, config);
+        if (!creds) return;
         const data = await fetchCallPrice(
-          config, acc.accountSid, decrypt(acc.authTokenEnc, config.sessionSecret), callSid,
+          config, creds.accountSid, creds.authToken, callSid,
         );
         const parsed = parseCallPrice(data);
         if (parsed) {
@@ -330,7 +330,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       }
     };
     const scheduleNext = () => {
-      const t = setTimeout(() => backfillCallCost(callId, userId, callSid, attempt + 1), delays[attempt + 1]);
+      const t = setTimeout(() => backfillCallCost(callId, callSid, attempt + 1), delays[attempt + 1]);
       if (typeof (t as unknown as { unref?: unknown }).unref === "function") {
         (t as unknown as { unref: () => void }).unref();
       }
@@ -362,7 +362,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
         if (!existing.callerName && statusCaller) patch.callerName = statusCaller;
         await prisma.call.update({ where: { id: existing.id }, data: patch });
         // ponytail: price is absent from webhooks — lazy backfill from the Call Resource, never blocking the 200.
-        if (!existing.cost) backfillCallCost(existing.id, existing.userId, callSid, 0);
+        if (!existing.cost) backfillCallCost(existing.id, callSid, 0);
       } catch (e) {
         app.log.warn({ callSid, err: String(e) }, "twilio status update failed");
       }
@@ -393,12 +393,20 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
             void (async () => {
               try {
                 const agent = await prisma.agent.findUnique({ where: { id: existing.agentId! } });
-                if (!agent?.callTranscript || !agent.transcriptionConfigId) return;
-                const acc = await prisma.twilioAccount.findUnique({ where: { userId: existing.userId } });
-                if (!acc) return;
+                if (!agent?.callTranscript) return;
+                // per-account voice config: number's account wins, agent field is legacy fallback
+                const tpn = existing.phoneNumberId ? await prisma.phoneNumber.findUnique({ where: { id: existing.phoneNumberId } }) : null;
+                const tpnAcc = tpn?.twilioAccountId ? await prisma.twilioAccount.findUnique({ where: { id: tpn.twilioAccountId } }) : null;
+                const transcriptionConfigId = tpnAcc?.transcriptionConfigId ?? agent.transcriptionConfigId;
+                if (!transcriptionConfigId) {
+                  app.log.warn({ callSid, recordingSid }, "batch transcription skipped — no transcription config on number account");
+                  return;
+                }
+                const creds = await resolveCredsForCall(existing.id, config);
+                if (!creds) return;
                 await submitBatchTranscription(
-                  acc.accountSid, decrypt(acc.authTokenEnc, config.sessionSecret),
-                  agent.transcriptionConfigId, recordingSid, existing.from, existing.to,
+                  creds.accountSid, creds.authToken,
+                  transcriptionConfigId, recordingSid, existing.from, existing.to,
                 );
               } catch (e) {
                 app.log.warn({ callSid, recordingSid, err: String(e) }, "batch transcription submit failed");
@@ -445,13 +453,8 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
             if (!srcId) return null;
             const call = await prisma.call.findFirst({ where: { twilioRecordingSid: srcId } });
             if (!call) return null;
-            const acc = await prisma.twilioAccount.findUnique({ where: { userId: call.userId } });
-            if (!acc) return null;
-            try {
-              return decrypt(acc.authTokenEnc, config.sessionSecret);
-            } catch {
-              return null;
-            }
+            const creds = await resolveCredsForCall(call.id, config);
+            return creds?.authToken ?? null;
           },
         });
         if (!res.ok) {
@@ -620,7 +623,6 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       const aaiWs = new WebSocket(aaiUrl, {
         headers: { Authorization: `Bearer ${config.assemblyAiApiKey}` },
       });
-      const agentUserId = agent.userId;
 
       let aaiReady = false;
       let twilioStreamSid: string | null = null;
@@ -662,16 +664,14 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
         void (async () => {
           try {
             let sid = twilioCallSid;
-            let userId = agentUserId;
             if (!sid) {
               const row = await prisma.call.findUnique({ where: { id: callId } });
               if (!row?.twilioCallSid) return;
               sid = row.twilioCallSid;
-              userId = row.userId;
             }
-            const acc = await prisma.twilioAccount.findUnique({ where: { userId } });
-            if (!acc) return;
-            await hangupTwilioCall(config, acc.accountSid, decrypt(acc.authTokenEnc, config.sessionSecret), sid);
+            const creds = await resolveCredsForCall(callId, config);
+            if (!creds) return;
+            await hangupTwilioCall(config, creds.accountSid, creds.authToken, sid);
           } catch (e) {
             app.log.warn({ callId, reason, err: String(e) }, "PSTN hangup failed");
           }
@@ -878,7 +878,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     // refills them in background; response never waits for Twilio.
     for (const c of calls) {
       if (c.twilioCallSid && shouldBackfillCost(c, Date.now())) {
-        backfillCallCost(c.id, req.userId!, c.twilioCallSid, 0);
+        backfillCallCost(c.id, c.twilioCallSid, 0);
       }
     }
     return { calls };
@@ -888,11 +888,11 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     const { id } = req.params as { id: string };
     const call = await prisma.call.findFirst({ where: { id, userId: req.userId! } });
     if (!call?.twilioRecordingSid) return reply.code(404).send({ error: "no recording for this call", code: "no_recording" });
-    const acc = await prisma.twilioAccount.findUnique({ where: { userId: req.userId! } });
-    if (!acc) return reply.code(409).send({ error: "twilio account missing", code: "twilio_account_missing" });
+    const creds = await resolveCredsForCall(call.id, config);
+    if (!creds) return reply.code(409).send({ error: "twilio account missing", code: "twilio_account_missing" });
     try {
       const { bytes, contentType } = await fetchRecordingMedia(
-        config, acc.accountSid, decrypt(acc.authTokenEnc, config.sessionSecret), call.twilioRecordingSid,
+        config, creds.accountSid, creds.authToken, call.twilioRecordingSid,
       );
       return reply.header("content-type", contentType).header("content-disposition", "inline").send(Buffer.from(bytes));
     } catch (e) {
@@ -907,10 +907,10 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     const call = await prisma.call.findFirst({ where: { id, userId: req.userId! } });
     if (!call) return reply.code(404).send({ error: "not found", code: "not_found" });
     if (!call.twilioRecordingSid) return { ok: true, alreadyDeleted: true };
-    const acc = await prisma.twilioAccount.findUnique({ where: { userId: req.userId! } });
-    if (!acc) return reply.code(409).send({ error: "twilio account missing", code: "twilio_account_missing" });
+    const creds = await resolveCredsForCall(call.id, config);
+    if (!creds) return reply.code(409).send({ error: "twilio account missing", code: "twilio_account_missing" });
     try {
-      await deleteTwilioRecording(config, acc.accountSid, decrypt(acc.authTokenEnc, config.sessionSecret), call.twilioRecordingSid);
+      await deleteTwilioRecording(config, creds.accountSid, creds.authToken, call.twilioRecordingSid);
     } catch (e) {
       const status = (e as { status?: number }).status ?? 500;
       return reply.code(502).send({ error: "Twilio delete failed: " + String((e as Error).message), code: "twilio_delete_failed", twilioStatus: status });
@@ -940,38 +940,26 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     const foundIds = new Set(calls.map((c) => c.id));
     const skipped = uniqueIds.filter((id) => !foundIds.has(id));
     const warnings: Array<{ id: string; step: string; message: string }> = [];
-    let token: string | null = null;
-    let accountSid: string | null = null;
-    const acc = await prisma.twilioAccount.findUnique({ where: { userId: req.userId! } });
-    if (acc) {
-      try {
-        token = decrypt(acc.authTokenEnc, config.sessionSecret);
-        accountSid = acc.accountSid;
-      } catch {
-        token = null;
-      }
-    }
     // ponytail: DB delete is unconditional (user decision) — Twilio errors become warnings, never 502.
     // Transcripts are Voice v3 (no DELETE endpoint — verified in Twilio spec), so local
     // transcriptText/timelineJson die with the row; only the Recording is removed remotely.
     // ponytail: chunked-parallel deletes (5 at a time) — sequential await was 10-40s for 50 rows.
+    // ponytail: creds resolved per-call (numbers may live on different subaccounts).
     const withRecording = calls.filter((c) => c.twilioRecordingSid);
-    if (withRecording.length > 0 && (!acc || !token || !accountSid)) {
-      for (const call of withRecording) {
-        warnings.push({ id: call.id, step: "recording", message: "twilio account unavailable — remote recording kept" });
-      }
-    } else {
-      for (let i = 0; i < withRecording.length; i += 5) {
-        const chunk = withRecording.slice(i, i + 5);
-        const settled = await Promise.allSettled(
-          chunk.map((call) => deleteTwilioRecording(config, accountSid!, token!, call.twilioRecordingSid!)),
-        );
-        settled.forEach((r, j) => {
-          if (r.status === "rejected") {
-            warnings.push({ id: chunk[j].id, step: "recording", message: String((r.reason as Error)?.message ?? r.reason).slice(0, 200) });
-          }
-        });
-      }
+    for (let i = 0; i < withRecording.length; i += 5) {
+      const chunk = withRecording.slice(i, i + 5);
+      const settled = await Promise.allSettled(
+        chunk.map(async (call) => {
+          const creds = await resolveCredsForCall(call.id, config);
+          if (!creds) throw new Error("twilio account unavailable — remote recording kept");
+          await deleteTwilioRecording(config, creds.accountSid, creds.authToken, call.twilioRecordingSid!);
+        }),
+      );
+      settled.forEach((r, j) => {
+        if (r.status === "rejected") {
+          warnings.push({ id: chunk[j].id, step: "recording", message: String((r.reason as Error)?.message ?? r.reason).slice(0, 200) });
+        }
+      });
     }
     const del = await prisma.call.deleteMany({ where: { id: { in: [...foundIds] }, userId: req.userId! } });
     return { deleted: del.count, ids: [...foundIds], warnings, skipped };

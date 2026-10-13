@@ -129,22 +129,24 @@ cd frontend; npm run dev               # :5173 (proxy /auth/* -> localhost:3000)
 - ✅ Railway backend — деплоится, миграции применяются
 - ✅ Cloudflare Pages — фронтенд задеплоен, авто-деплой настроен
 - ✅ **Twilio webhooks (voice + status + Caller Name Lookup) — автонастройка при добавлении номера через `POST /api/phone-numbers`**
-- ⏳ **Открыто**: logout на проде; ротация `GOOGLE_CLIENT_SECRET` (засветился в логах)
-- 🔄 **Следующее**: Twilio Connect OAuth + outbound calls + campaigns
 
 ---
 
-## Twilio Phone Numbers — автонастройка webhooks
+## Twilio Phone Numbers — один номер + его SID/token
 
-Когда пользователь сохраняет свой Twilio Account SID + Auth Token и добавляет номера через `/dashboard/Numbers`
-(или `POST /api/phone-numbers`), бэкенд **автоматически**:
+Каждый номер добавляется отдельно через `/dashboard/Numbers` (или `POST /api/phone-numbers`)
+вместе со своим Twilio Account SID + Auth Token — master или любого sub-аккаунта.
+Отдельного блока «сохранить SID/token» больше нет: креды хранятся per-номер
+(`TwilioAccount` 1→N на юзера), бэкенд **автоматически**:
 
-1. Проверяет, что номер принадлежит аккаунту пользователя (`GET IncomingPhoneNumbers?PhoneNumber=...`).
+1. Проверяет креды живьём и что номер принадлежит именно этому аккаунту (`GET IncomingPhoneNumbers?PhoneNumber=...` кредми номера — strict, без fallback на master).
 2. На этом номере (IncomingPhoneNumber `PN…`) выставляет:
    - `VoiceUrl = https://<backend>/twilio/voice`
    - `StatusCallback = https://<backend>/twilio/status`
    - `VoiceCallerIdLookup = true|false` (через чекбокс **Caller Name Lookup** в UI — по номеру, не по агенту).
-3. Сохраняет `twilioSid` (PN…) и `callerNameLookup` в `PhoneNumber`.
+3. Сохраняет `twilioSid` (PN…) и `callerNameLookup` в `PhoneNumber`, привязывая номер к своему `TwilioAccount`.
+В списке видна только маска (`ACxxxx…****` + `last4` токена). Голосовые конфиги `callmax-rec`/`callmax-trx`
+создаются кредми владеющего аккаунта и хранятся per-account. Старые `POST|DELETE /api/twilio-account` → `410 deprecated`.
 
 **Если номер уже имеет чужой VoiceUrl** (пользователь настроил его вручную в Twilio Console) — бэкенд **не перезаписывает**,
 а возвращает статус `foreign_webhook` с текущим URL. В UI появляется кнопка **Override** с подтверждением.

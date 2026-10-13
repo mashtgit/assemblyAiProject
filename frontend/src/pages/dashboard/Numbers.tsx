@@ -2,9 +2,9 @@ import { useEffect, useMemo, useState } from "react";
 import { Button } from "../../theme";
 import { api } from "../../lib/api";
 import {
-  ValidationError,
   isAccountSid,
   isAuthToken,
+  isE164,
   validateAccountSid,
   validateAuthToken,
   validateE164,
@@ -13,30 +13,77 @@ import {
 import { useToast } from "../../components/ui";
 import cn from "../../utils/classnames";
 
-type PhoneRow = {
+export type RowAccount = {
+  accountSidMasked: string;
+  last4: string | null;
+  label: string | null;
+} | null;
+
+export type PhoneRow = {
   id: string;
   phoneNumber: string;
   friendlyName: string | null;
   status: string;
   twilioSid: string | null;
   callerNameLookup: boolean;
+  account: RowAccount;
 };
 
-type ResultItem = {
-  phoneNumber: string;
-  status: "ok" | "skipped_duplicate" | "not_in_account" | "foreign_webhook" | "twilio_error";
-  pn?: string;
-  currentVoiceUrl?: string;
-  error?: string;
+type RawRow = Omit<PhoneRow, "account"> & {
+  account?: { accountSidMasked: string; last4: string | null; label: string | null } | null;
 };
+
+// ponytail: legacy GET rows may carry no account field — normalize to null so the table never crashes.
+export function normalizePhoneRow(raw: RawRow): PhoneRow {
+  return { ...raw, account: raw.account ?? null };
+}
+
+export function formatAccount(account: RowAccount | undefined): string {
+  if (!account) return "—";
+  return account.last4 ? `${account.accountSidMasked} ····${account.last4}` : account.accountSidMasked;
+}
+
+export function canAddNumber(phone: string, sid: string, token: string): boolean {
+  return isE164(phone.trim()) && isAccountSid(sid.trim()) && isAuthToken(token.trim());
+}
+
+export type FormField = "phone" | "sid" | "token";
+export type FormError = { message: string; field?: FormField } | null;
+
+// ponytail: backend sends ValidationError field names — map to form inputs; unknown/absent → message only.
+// Credential failures (invalid_credentials/account_suspended/twilio_unreachable) are deliberately
+// field:"authToken" (hides which half is wrong) — show message-only, never paint one box red.
+export function fieldForBackendField(field: string | undefined, code?: string): FormField | undefined {
+  if (code === "invalid_credentials" || code === "account_suspended" || code === "twilio_unreachable" || code === "twilio_error") {
+    return undefined;
+  }
+  if (field === "phoneNumber") return "phone";
+  if (field === "accountSid") return "sid";
+  if (field === "authToken") return "token";
+  return undefined;
+}
+
+// ponytail: foreign_webhook is a warning, not success — Twilio still points at the foreign webhook.
+// status is optional: old backend answers {results} with no result (reverse-skew) — default to success, never crash.
+export function toastForAddResult(status: "ok" | "foreign_webhook" | undefined, e164: string): {
+  kind: "success" | "warn";
+  message: string;
+} {
+  if (status === "foreign_webhook") {
+    return {
+      kind: "warn",
+      message: `Added ${e164} — a foreign webhook is still active; this number is not routed to you yet.`,
+    };
+  }
+  return { kind: "success", message: `Added ${e164}` };
+}
 
 export default function Numbers() {
-  const [account, setAccount] = useState<{ accountSid: string; last4: string | null } | null>(null);
   const [phones, setPhones] = useState<PhoneRow[]>([]);
+  const [phone, setPhone] = useState("");
   const [sid, setSid] = useState("");
   const [token, setToken] = useState("");
-  const [bulk, setBulk] = useState("");
-  const [callerNameLookupBulk, setCallerNameLookupBulk] = useState(false);
+  const [callerNameLookup, setCallerNameLookup] = useState(false);
   const [err, setErr] = useState("");
   const [loading, setLoading] = useState(true);
   const [deletingId, setDeletingId] = useState<string | null>(null);
@@ -45,125 +92,50 @@ export default function Numbers() {
   const [confirmOverrideId, setConfirmOverrideId] = useState<string | null>(null);
   const [confirmOverrideUrl, setConfirmOverrideUrl] = useState<string | null>(null);
   const [togglingLookupId, setTogglingLookupId] = useState<string | null>(null);
-  const [savingAccount, setSavingAccount] = useState(false);
-  const [addingNumbers, setAddingNumbers] = useState(false);
-  const [accountError, setAccountError] = useState<string | null>(null);
-  const [bulkError, setBulkError] = useState<string | null>(null);
-  const [bulkServerMessage, setBulkServerMessage] = useState<{ kind: "error" | "warn"; text: string } | null>(null);
+  const [addingNumber, setAddingNumber] = useState(false);
+  const [formError, setFormError] = useState<FormError>(null);
 
   const toast = useToast();
 
-  // ponytail: per-field inline error messages — derived from validators, no extra state.
-  const sidError = useMemo(() => (sid.trim() && !isAccountSid(sid.trim()) ? sidInlineError(sid.trim()) : null), [sid]);
-  const tokenError = useMemo(() => (token.trim() && !isAuthToken(token.trim()) ? tokenInlineError(token.trim()) : null), [token]);
+  // ponytail: per-field inline error messages — same copy as validate* throws, derived without extra state.
+  const phoneError = useMemo(() => inlineError(() => validateE164(phone)), [phone]);
+  const sidError = useMemo(() => inlineError(() => validateAccountSid(sid)), [sid]);
+  const tokenError = useMemo(() => inlineError(() => validateAuthToken(token)), [token]);
 
   async function load() {
-    const [a, p] = await Promise.allSettled([api.getTwilioAccount(), api.getPhoneNumbers()]);
-    if (a.status === "fulfilled") {
-      setAccount(a.value.account);
-      const acc = a.value.account;
-      if (acc) setSid((prev) => (prev === "" ? acc.accountSid : prev));
-    } else {
-      setErr(String((a.reason as Error)?.message ?? a.reason));
-    }
-    if (p.status === "fulfilled") {
-      setPhones(p.value.phoneNumbers);
-    } else {
-      setErr(String((p.reason as Error)?.message ?? p.reason));
+    try {
+      const p = await api.getPhoneNumbers();
+      setPhones(p.phoneNumbers.map(normalizePhoneRow));
+    } catch (e) {
+      setErr(String((e as Error)?.message ?? e));
     }
     setLoading(false);
   }
 
   useEffect(() => { load(); }, []);
 
-  async function saveAccount() {
-    setAccountError(null);
+  async function addNumber() {
+    setFormError(null);
     try {
-      validateAccountSid(sid);
-      validateAuthToken(token);
+      const e164 = validateE164(phone);
+      const accountSid = validateAccountSid(sid);
+      const authToken = validateAuthToken(token);
+      setAddingNumber(true);
+      try {
+        const res = await api.addPhoneNumbers({ phoneNumber: e164, accountSid, authToken, callerNameLookup });
+        // ponytail: reverse-skew (new FE → old BE returns {results}, no result) — toast ok, backend must deploy first.
+        const t = toastForAddResult(res.result?.status, e164);
+        toast[t.kind](t.message);
+        setPhone("");
+        await load();
+      } catch (e) {
+        const v = e as Error & { code?: string; field?: string };
+        setFormError({ message: messageForBackendError(v.code, v.message), field: fieldForBackendField(v.field, v.code) });
+      } finally { setAddingNumber(false); }
     } catch (e) {
-      const v = e as ValidationError;
-      setAccountError(v.message);
-      return;
+      const v = e as Error & { field?: string };
+      setFormError({ message: v.message, field: fieldForBackendField(v.field) });
     }
-    setSavingAccount(true);
-    try {
-      await api.saveTwilioAccount({ accountSid: sid.trim(), authToken: token.trim() });
-      toast.success("Twilio account saved");
-      setSid(""); setToken("");
-      await load();
-    } catch (e) {
-      const v = e as Error & { code?: string };
-      setAccountError(messageForBackendError(v.code, v.message));
-    } finally { setSavingAccount(false); }
-  }
-
-  async function addNumbers() {
-    setBulkError(null);
-    setBulkServerMessage(null);
-    const lines = bulk.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean);
-    if (lines.length === 0) return;
-    const bad: string[] = [];
-    for (const line of lines) {
-      try { validateE164(line); } catch { bad.push(line); }
-    }
-    if (bad.length) {
-      setBulkError(`Invalid E.164 format: ${bad.join(", ")}`);
-      return;
-    }
-    // ponytail: client-side duplicate check against already-loaded list (DB state) + within the input itself — no API call needed.
-    const alreadyInList = new Set(phones.map((p) => p.phoneNumber));
-    const seenInput = new Set<string>();
-    const alreadyAdded: string[] = [];
-    for (const line of lines) {
-      if (alreadyInList.has(line) || seenInput.has(line)) {
-        if (!alreadyAdded.includes(line)) alreadyAdded.push(line);
-      }
-      seenInput.add(line);
-    }
-    if (alreadyAdded.length) {
-      setBulkError(duplicateMessage(alreadyAdded));
-      return;
-    }
-    setAddingNumbers(true);
-    try {
-      const res = await api.addPhoneNumbers(bulk, callerNameLookupBulk);
-      const results = res.results as ResultItem[];
-      const duplicates = results.filter((r) => r.status === "skipped_duplicate");
-      const foreignWebhooks: ResultItem[] = [];
-      const notInAccount: ResultItem[] = [];
-      const twilioErrors: ResultItem[] = [];
-      for (const r of results) {
-        if (r.status === "foreign_webhook") foreignWebhooks.push(r);
-        else if (r.status === "not_in_account") notInAccount.push(r);
-        else if (r.status === "twilio_error") twilioErrors.push(r);
-      }
-      // ponytail: race safety — number was added between page load and submit, server reports skipped_duplicate.
-      // Shown in red like any other validation error: the number is NOT re-saved.
-      if (duplicates.length) {
-        const added = results.filter((r) => r.status === "ok").length;
-        setBulkServerMessage({
-          kind: "error",
-          text: added > 0
-            ? `Added ${added} number(s). ${duplicateMessage(duplicates.map((r) => r.phoneNumber))}`
-            : duplicateMessage(duplicates.map((r) => r.phoneNumber)),
-        });
-      } else if (foreignWebhooks.length) {
-        setBulkServerMessage({ kind: "warn", text: `${foreignWebhooks.length} number(s) have a foreign webhook. Check the list for details.` });
-      } else if (notInAccount.length) {
-        setBulkServerMessage({ kind: "error", text: `Not in your Twilio account: ${notInAccount.map((r) => r.phoneNumber).join(", ")}` });
-      } else if (twilioErrors.length) {
-        setBulkServerMessage({ kind: "error", text: `Twilio error on ${twilioErrors.length} number(s): ${twilioErrors[0].error ?? "unknown"}` });
-      } else {
-        toast.success(`Added ${results.filter((r) => r.status === "ok").length} number(s)`);
-      }
-      setBulk("");
-      setCallerNameLookupBulk(false);
-      await load();
-    } catch (e) {
-      const v = e as Error & { code?: string };
-      setBulkError(messageForBackendError(v.code, v.message));
-    } finally { setAddingNumbers(false); }
   }
 
   async function del(id: string) {
@@ -233,63 +205,56 @@ export default function Numbers() {
       )}
 
       <div className="p-5 rounded-xl border border-slate-200 bg-white mb-6">
-        <h2 className="font-semibold mb-3">Twilio Account {account ? <span className="text-xs font-normal text-emerald-600">• {account.accountSid.slice(0, 6)}... ****{account.last4}</span> : <span className="text-xs font-normal text-slate-400">• not connected</span>}</h2>
-        <div className="grid sm:grid-cols-2 gap-4 mb-3">
+        <div className="grid sm:grid-cols-3 gap-4 mb-3">
           <div>
-            <label className="block text-sm font-medium mb-1">TWILIO_ACCOUNT_SID</label>
+            <label className="block text-sm font-medium mb-1">Phone (E.164)</label>
+            <input
+              placeholder="+15551111111"
+              value={phone}
+              onChange={(e) => { setPhone(e.target.value); setFormError(null); }}
+              className={cn(
+                "w-full px-3 py-2 rounded-lg border bg-white text-sm font-mono",
+                phoneError || formError?.field === "phone" ? "border-red-300 focus:border-red-500 focus:outline-red-200" : "border-slate-200",
+              )}
+            />
+            {phoneError && <p className="mt-1 text-xs text-red-600">{phoneError}</p>}
+          </div>
+          <div>
+            <label className="block text-sm font-medium mb-1">Account SID</label>
             <input
               placeholder="ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
               value={sid}
-              onChange={(e) => { setSid(e.target.value); setAccountError(null); }}
+              onChange={(e) => { setSid(e.target.value); setFormError(null); }}
               className={cn(
-                "w-full px-3 py-2 rounded-lg border bg-white text-sm",
-                sidError || accountError ? "border-red-300 focus:border-red-500 focus:outline-red-200" : "border-slate-200",
+                "w-full px-3 py-2 rounded-lg border bg-white text-sm font-mono",
+                sidError || formError?.field === "sid" ? "border-red-300 focus:border-red-500 focus:outline-red-200" : "border-slate-200",
               )}
             />
             {sidError && <p className="mt-1 text-xs text-red-600">{sidError}</p>}
           </div>
           <div>
-            <label className="block text-sm font-medium mb-1">TWILIO_AUTH_TOKEN</label>
-            <input type="password" placeholder="32 hex characters" value={token} onChange={(e) => { setToken(e.target.value); setAccountError(null); }} className={cn(
-              "w-full px-3 py-2 rounded-lg border bg-white text-sm",
-              tokenError || accountError ? "border-red-300 focus:border-red-500 focus:outline-red-200" : "border-slate-200",
-            )} />
+            <label className="block text-sm font-medium mb-1">Auth Token</label>
+            <input
+              type="password"
+              placeholder="32 hex characters"
+              value={token}
+              onChange={(e) => { setToken(e.target.value); setFormError(null); }}
+              className={cn(
+                "w-full px-3 py-2 rounded-lg border bg-white text-sm font-mono",
+                tokenError || formError?.field === "token" ? "border-red-300 focus:border-red-500 focus:outline-red-200" : "border-slate-200",
+              )}
+            />
             {tokenError && <p className="mt-1 text-xs text-red-600">{tokenError}</p>}
           </div>
         </div>
-        {accountError && <p className="mb-3 text-xs text-red-600">{accountError}</p>}
-        <Button size="sm" onClick={saveAccount} disabled={!sid.trim() || !token.trim() || !!sidError || !!tokenError} loading={savingAccount}>
-          Save SID / Token
-        </Button>
-        <p className="text-xs text-slate-400 mt-2">Token is encrypted with AES-GCM (SESSION_SECRET); GET returns only ****last4</p>
-      </div>
-
-      <div className="p-5 rounded-xl border border-slate-200 bg-white mb-6">
-        <label className="block text-sm font-medium mb-1">Phone numbers (one per line, E.164)</label>
-        <textarea
-          placeholder={"+15551111111\n+15552222222"}
-          rows={3}
-          value={bulk}
-          onChange={(e) => { setBulk(e.target.value); setBulkError(null); setBulkServerMessage(null); }}
-          className={cn(
-            "w-full px-3 py-2 rounded-lg border bg-white text-sm",
-            bulkError ? "border-red-300 focus:border-red-500 focus:outline-red-200" : "border-slate-200",
-          )}
-        />
-        {bulkError && <p className="mt-1 text-xs text-red-600">{bulkError}</p>}
-        {bulkServerMessage && !bulkError && (
-          <p className={cn(
-            "mt-1 text-xs",
-            bulkServerMessage.kind === "error" ? "text-red-600" : "text-amber-700",
-          )}>{bulkServerMessage.text}</p>
-        )}
-        <label className="flex items-center gap-2 mt-3 text-sm">
-          <input type="checkbox" checked={callerNameLookupBulk} onChange={(e) => setCallerNameLookupBulk(e.target.checked)} className="w-4 h-4" />
-          <span>Caller Name Lookup (CNAM)</span>
-        </label>
-        <div className="flex gap-2 mt-3">
-          <Button size="sm" onClick={addNumbers} disabled={!bulk.trim()} loading={addingNumbers}>
-            Add numbers
+        {formError && <p className="mb-3 text-xs text-red-600">{formError.message}</p>}
+        <div className="flex items-center gap-4">
+          <label className="flex items-center gap-2 text-sm">
+            <input type="checkbox" checked={callerNameLookup} onChange={(e) => setCallerNameLookup(e.target.checked)} className="w-4 h-4" />
+            <span>Caller Name Lookup (CNAM)</span>
+          </label>
+          <Button size="sm" onClick={addNumber} disabled={!canAddNumber(phone, sid, token)} loading={addingNumber}>
+            Add number
           </Button>
         </div>
       </div>
@@ -300,6 +265,7 @@ export default function Numbers() {
             <thead className="bg-slate-50 text-slate-500">
               <tr>
                 <th className="text-left px-4 py-2 font-medium">Number</th>
+                <th className="text-left px-4 py-2 font-medium">Account</th>
                 <th className="text-left px-4 py-2 font-medium">Name</th>
                 <th className="text-left px-4 py-2 font-medium">Caller Name Lookup</th>
                 <th className="text-left px-4 py-2 font-medium">Webhook</th>
@@ -309,14 +275,15 @@ export default function Numbers() {
             <tbody>
               {phones.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="px-4 py-6 text-center text-slate-400">
-                    No numbers yet. Add them above via textarea.
+                  <td colSpan={6} className="px-4 py-6 text-center text-slate-400">
+                    No numbers yet. Add one above.
                   </td>
                 </tr>
               ) : (
                 phones.map((n) => (
                   <tr key={n.id} className="border-t border-slate-100">
                     <td className="px-4 py-2 font-mono">{n.phoneNumber}</td>
+                    <td className="px-4 py-2 font-mono text-xs text-slate-500">{formatAccount(n.account)}</td>
                     <td className="px-4 py-2">{n.friendlyName ?? "—"}</td>
                     <td className="px-4 py-2">
                       <label className="flex items-center gap-2">
@@ -358,21 +325,15 @@ export default function Numbers() {
   );
 }
 
-// ponytail: produce the same message validateAccountSid throws, without try/catch in the render path.
-function sidInlineError(s: string): string {
-  if (!s.startsWith("AC")) return `Account SID must start with 'AC' (got: '${s.length > 12 ? s.slice(0, 12) + "…" : s}')`;
-  if (s.length !== 34) return `Account SID must be exactly 34 characters (got: ${s.length})`;
-  return "Account SID must contain only hex characters (a-f, 0-9)";
-}
-
-function tokenInlineError(s: string): string {
-  if (s.length !== 32) return `Auth Token must be exactly 32 characters (got: ${s.length})`;
-  return "Auth Token must contain only hex characters (a-f, 0-9)";
-}
-
-// ponytail: single place for the duplicate-number copy — singular/plural handled here.
-function duplicateMessage(numbers: string[]): string {
-  return numbers.length === 1
-    ? `This number is already in your list — please enter a different one: ${numbers[0]}`
-    : `These numbers are already in your list — please enter different ones: ${numbers.join(", ")}`;
+// ponytail: run a throwing validator, return null on blank input (no error before typing) or its message on invalid.
+function inlineError(validate: () => string): string | null {
+  try {
+    validate();
+    return null;
+  } catch (e) {
+    const v = e as { field?: string; message?: string };
+    // required (blank) is not an inline error — the Add button stays disabled instead.
+    if (v.field && (e as { code?: string }).code === "required") return null;
+    return v.message ?? "Invalid value";
+  }
 }

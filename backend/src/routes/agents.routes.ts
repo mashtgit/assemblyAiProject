@@ -6,6 +6,7 @@ import { decrypt } from "../utils/crypto.js";
 import { createAssemblyAgent, END_CALL_TOOL, updateAssemblyAgent, deleteAssemblyAgent, ensureRemoteAgent, remoteSyncNeeded } from "../assemblyai/client.js";
 import { isAllowedGatewayModelId } from "../assemblyai/gatewayModels.js";
 import { ensureRecordingConfig, ensureTranscriptionConfig, resolveMediaFlags } from "../twilio/voiceConfigs.js";
+import { resolveCredsForNumber } from "../twilio/resolveCreds.js";
 
 const VOICES = new Set([
   "alba","eve","george","jane","jean","mary","michael","anna","charles","paul","vera","giovanni","lola","juergen","rafael","estelle",
@@ -127,15 +128,20 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     let recordingConfigId: string | null = null;
     let transcriptionConfigId: string | null = null;
     if (resolved.callRecord || resolved.callTranscript) {
-      const acc = await prisma.twilioAccount.findUnique({ where: { userId: req.userId! } });
-      if (!acc) return reply.code(409).send({ error: "twilio account required for recording/transcription", code: "twilio_account_missing" });
+      // voice.twilio.com needs the owning account's creds — they live on the
+      // default number's TwilioAccount, so a number is required (not userId).
+      if (!defaultNumberId) return reply.code(409).send({ error: "defaultNumber required for recording/transcription", code: "default_number_required" });
+      const pn = await prisma.phoneNumber.findFirst({ where: { id: defaultNumberId, userId: req.userId! } });
+      const creds = pn ? await resolveCredsForNumber(pn.id, config) : null;
+      if (!creds) return reply.code(409).send({ error: "twilio account required for recording/transcription", code: "twilio_account_missing" });
       try {
-        const token = decrypt(acc.authTokenEnc, config.sessionSecret);
         if (resolved.callRecord) {
-          recordingConfigId = (await ensureRecordingConfig(acc.accountSid, token, `${config.publicBaseUrl}/twilio/recording-callback`)).id;
+          recordingConfigId = (await ensureRecordingConfig(creds.accountSid, creds.authToken, `${config.publicBaseUrl}/twilio/recording-callback`)).id;
+          if (pn?.twilioAccountId) await prisma.twilioAccount.update({ where: { id: pn.twilioAccountId }, data: { recordingConfigId } });
         }
         if (resolved.callTranscript) {
-          transcriptionConfigId = (await ensureTranscriptionConfig(acc.accountSid, token, `${config.publicBaseUrl}/twilio/transcript`)).id;
+          transcriptionConfigId = (await ensureTranscriptionConfig(creds.accountSid, creds.authToken, `${config.publicBaseUrl}/twilio/transcript`)).id;
+          if (pn?.twilioAccountId) await prisma.twilioAccount.update({ where: { id: pn.twilioAccountId }, data: { transcriptionConfigId } });
         }
       } catch (err) {
         return reply.code(502).send({ error: "twilio provisioning failed: " + String((err as Error).message) });
@@ -264,7 +270,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       if (!FALLBACKS.has(v)) return reply.code(400).send({ error: "fallbackStrategy invalid" });
       updates.fallbackStrategy = v;
     }
-    if (b.callRecord !== undefined || b.callTranscript !== undefined) {
+    if (b.callRecord !== undefined || b.callTranscript !== undefined || b.defaultNumberId !== undefined) {
       const requested = {
         callRecord: b.callRecord !== undefined ? Boolean(b.callRecord) : existing.callRecord,
         callTranscript: b.callTranscript !== undefined ? Boolean(b.callTranscript) : existing.callTranscript,
@@ -274,15 +280,20 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
         requested,
       );
       if (resolved.callRecord || resolved.callTranscript) {
-        const acc = await prisma.twilioAccount.findUnique({ where: { userId: req.userId! } });
-        if (!acc) return reply.code(409).send({ error: "twilio account required for recording/transcription", code: "twilio_account_missing" });
+        const numId = b.defaultNumberId !== undefined ? (updates.defaultNumberId as string | null) : (existing.defaultNumberId as string | null);
+        if (!numId) return reply.code(409).send({ error: "defaultNumber required for recording/transcription", code: "default_number_required" });
+        const pn = await prisma.phoneNumber.findFirst({ where: { id: numId, userId: req.userId! } });
+        if (!pn) return reply.code(400).send({ error: "defaultNumber not found" });
+        const creds = await resolveCredsForNumber(pn.id, config);
+        if (!creds) return reply.code(409).send({ error: "twilio account required for recording/transcription", code: "twilio_account_missing" });
         try {
-          const token = decrypt(acc.authTokenEnc, config.sessionSecret);
           if (resolved.callRecord) {
-            updates.recordingConfigId = (await ensureRecordingConfig(acc.accountSid, token, `${config.publicBaseUrl}/twilio/recording-callback`)).id;
+            updates.recordingConfigId = (await ensureRecordingConfig(creds.accountSid, creds.authToken, `${config.publicBaseUrl}/twilio/recording-callback`)).id;
+            if (pn.twilioAccountId) await prisma.twilioAccount.update({ where: { id: pn.twilioAccountId }, data: { recordingConfigId: updates.recordingConfigId as string } });
           }
           if (resolved.callTranscript) {
-            updates.transcriptionConfigId = (await ensureTranscriptionConfig(acc.accountSid, token, `${config.publicBaseUrl}/twilio/transcript`)).id;
+            updates.transcriptionConfigId = (await ensureTranscriptionConfig(creds.accountSid, creds.authToken, `${config.publicBaseUrl}/twilio/transcript`)).id;
+            if (pn.twilioAccountId) await prisma.twilioAccount.update({ where: { id: pn.twilioAccountId }, data: { transcriptionConfigId: updates.transcriptionConfigId as string } });
           }
         } catch (err) {
           return reply.code(502).send({ error: "twilio provisioning failed: " + String((err as Error).message) });

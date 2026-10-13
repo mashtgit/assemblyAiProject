@@ -48,12 +48,12 @@ export const api = {
     }),
   deleteTwilioAccount: () => request<{ ok: true }>("/api/twilio-account", { method: "DELETE" }),
 
-  getPhoneNumbers: () => request<{ phoneNumbers: { id: string; phoneNumber: string; friendlyName: string | null; status: string; twilioSid: string | null; callerNameLookup: boolean }[] }>("/api/phone-numbers"),
-  addPhoneNumbers: (phoneNumbers: string, callerNameLookup?: boolean) =>
-    request<{ results: { phoneNumber: string; status: string; pn?: string; currentVoiceUrl?: string; error?: string }[] }>("/api/phone-numbers", {
+  getPhoneNumbers: () => request<{ phoneNumbers: { id: string; phoneNumber: string; friendlyName: string | null; status: string; twilioSid: string | null; callerNameLookup: boolean; account?: { accountSidMasked: string; last4: string | null; label: string | null } | null }[] }>("/api/phone-numbers"),
+  addPhoneNumbers: (data: { phoneNumber: string; accountSid: string; authToken: string; label?: string; callerNameLookup?: boolean }) =>
+    request<{ result: { id: string; phoneNumber: string; twilioSid: string; accountSidMasked: string; status: "ok" | "foreign_webhook" } }>("/api/phone-numbers", {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ phoneNumbers, callerNameLookup }),
+      body: JSON.stringify(data),
     }),
   deletePhoneNumber: (id: string) => request<{ ok: true }>(`/api/phone-numbers/${id}`, { method: "DELETE" }),
   reconfigurePhoneNumber: (id: string) =>

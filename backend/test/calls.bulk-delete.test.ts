@@ -1,6 +1,6 @@
 import cookie from "@fastify/cookie";
 import Fastify, { type FastifyInstance } from "fastify";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { signSession } from "../src/auth/session.js";
 import type { Config } from "../src/config.js";
 import { twilioMediaRoutes } from "../src/routes/twilioMedia.routes.js";
@@ -14,8 +14,9 @@ const cfg = {
 
 const { mockPrisma } = vi.hoisted(() => ({
   mockPrisma: {
-    call: { findMany: vi.fn(), deleteMany: vi.fn() },
-    twilioAccount: { findUnique: vi.fn() },
+    call: { findMany: vi.fn(), findUnique: vi.fn(), deleteMany: vi.fn() },
+    phoneNumber: { findUnique: vi.fn() },
+    twilioAccount: { findUnique: vi.fn(), findFirst: vi.fn() },
     agent: { findUnique: vi.fn() },
   },
 }));
@@ -24,6 +25,15 @@ vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
 const token = signSession({ userId: "u1" }, SECRET, 3600);
 const apps: FastifyInstance[] = [];
 afterEach(async () => { while (apps.length) await apps.pop()?.close(); });
+beforeEach(() => { vi.clearAllMocks(); });
+// ponytail: bulk-delete resolves creds per-call via resolveCredsForCall —
+// legacy rows without phoneNumberId fall back to the user's account.
+function mockLegacyCallRows(rows: Array<{ id: string; userId: string; twilioRecordingSid: string | null }>) {
+  mockPrisma.call.findMany.mockResolvedValue(rows);
+  mockPrisma.call.findUnique.mockImplementation(async ({ where }: { where: { id: string } }) =>
+    rows.find((r) => r.id === where.id) ?? null,
+  );
+}
 
 describe("POST /api/calls/bulk-delete validation", () => {
   it("400s on missing/empty/oversized ids", async () => {
@@ -42,11 +52,11 @@ describe("POST /api/calls/bulk-delete validation", () => {
   });
   it("deletes owned rows and their Twilio recordings, returns ids", async () => {
     const { encrypt } = await import("../src/utils/crypto.js");
-    mockPrisma.call.findMany.mockResolvedValue([
+    mockLegacyCallRows([
       { id: "c1", userId: "u1", twilioRecordingSid: "RE111" },
       { id: "c2", userId: "u1", twilioRecordingSid: null },
     ]);
-    mockPrisma.twilioAccount.findUnique.mockResolvedValue({
+    mockPrisma.twilioAccount.findFirst.mockResolvedValue({
       userId: "u1", accountSid: "ACxxx", authTokenEnc: encrypt("0".repeat(32), SECRET),
     });
     mockPrisma.call.deleteMany.mockResolvedValue({ count: 2 });
@@ -74,10 +84,10 @@ describe("POST /api/calls/bulk-delete validation", () => {
   });
   it("keeps DB delete when Twilio recording delete fails (warning, not 502)", async () => {
     const { encrypt } = await import("../src/utils/crypto.js");
-    mockPrisma.call.findMany.mockResolvedValue([
+    mockLegacyCallRows([
       { id: "c9", userId: "u1", twilioRecordingSid: "RE999" },
     ]);
-    mockPrisma.twilioAccount.findUnique.mockResolvedValue({
+    mockPrisma.twilioAccount.findFirst.mockResolvedValue({
       userId: "u1", accountSid: "ACxxx", authTokenEnc: encrypt("0".repeat(32), SECRET),
     });
     mockPrisma.call.deleteMany.mockResolvedValue({ count: 1 });
@@ -107,10 +117,10 @@ describe("POST /api/calls/bulk-delete validation", () => {
 
   it("reports unknown ids as skipped and only deletes owned rows", async () => {
     const { encrypt } = await import("../src/utils/crypto.js");
-    mockPrisma.call.findMany.mockResolvedValue([
+    mockLegacyCallRows([
       { id: "c1", userId: "u1", twilioRecordingSid: null },
     ]);
-    mockPrisma.twilioAccount.findUnique.mockResolvedValue({
+    mockPrisma.twilioAccount.findFirst.mockResolvedValue({
       userId: "u1", accountSid: "ACxxx", authTokenEnc: encrypt("0".repeat(32), SECRET),
     });
     mockPrisma.call.deleteMany.mockResolvedValue({ count: 1 });
@@ -141,10 +151,10 @@ describe("POST /api/calls/bulk-delete validation", () => {
   });
 
   it("warns but still deletes DB rows when no Twilio account exists", async () => {
-    mockPrisma.call.findMany.mockResolvedValue([
+    mockLegacyCallRows([
       { id: "c7", userId: "u1", twilioRecordingSid: "RE777" },
     ]);
-    mockPrisma.twilioAccount.findUnique.mockResolvedValue(null);
+    mockPrisma.twilioAccount.findFirst.mockResolvedValue(null);
     mockPrisma.call.deleteMany.mockResolvedValue({ count: 1 });
     const fetchMock = vi.fn();
     globalThis.fetch = fetchMock as unknown as typeof fetch;

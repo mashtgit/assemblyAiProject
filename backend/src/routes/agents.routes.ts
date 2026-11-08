@@ -7,12 +7,14 @@ import { createAssemblyAgent, END_CALL_TOOL, updateAssemblyAgent, deleteAssembly
 import { isAllowedGatewayModelId } from "../assemblyai/gatewayModels.js";
 import { ensureRecordingConfig, ensureTranscriptionConfig, resolveMediaFlags } from "../twilio/voiceConfigs.js";
 import { resolveCredsForNumber } from "../twilio/resolveCreds.js";
+import { normalizeE164, type ValidationError } from "../validators/twilio.js";
 
 const VOICES = new Set([
   "alba","eve","george","jane","jean","mary","michael","anna","charles","paul","vera","giovanni","lola","juergen","rafael","estelle",
 ]);
 
 const FALLBACKS = new Set(["forward","agent_pool","queue","voicemail"]);
+const DIRECTIONS = new Set(["inbound","outbound"]);
 const LLM_MODES = new Set(["managed","gateway","custom"]);
 
 function buildLlm(
@@ -88,6 +90,14 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     const reserveNumberId = b.reserveNumberId ? String(b.reserveNumberId).trim() : null;
     const maxConcurrentCalls = Number(b.maxConcurrentCalls ?? 1);
     const fallbackStrategy = String(b.fallbackStrategy ?? "forward").trim();
+    const direction = String(b.direction ?? "inbound").trim();
+    let clientNumber: string | null = null;
+    if (b.clientNumber !== undefined && b.clientNumber !== null && String(b.clientNumber).trim() !== "") {
+      try { clientNumber = normalizeE164(String(b.clientNumber)); } catch (e) {
+        const err = e as ValidationError;
+        return reply.code(400).send({ error: err.message, code: err.code });
+      }
+    }
     const callRecord = Boolean(b.callRecord);
     const callTranscript = Boolean(b.callTranscript);
     const maxDurationSeconds = Number(b.maxDurationSeconds ?? 180);
@@ -107,6 +117,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       if (!ex) return reply.code(400).send({ error: "externalLlmModel not found" });
     }
     if (!FALLBACKS.has(fallbackStrategy)) return reply.code(400).send({ error: "fallbackStrategy invalid" });
+    if (!DIRECTIONS.has(direction)) return reply.code(400).send({ error: "direction must be inbound or outbound" });
     if (!Number.isInteger(maxConcurrentCalls) || maxConcurrentCalls < 1 || maxConcurrentCalls > 10) return reply.code(400).send({ error: "maxConcurrentCalls 1-10" });
     if (!Number.isInteger(maxDurationSeconds) || maxDurationSeconds < 60 || maxDurationSeconds > 10800) return reply.code(400).send({ error: "maxDurationSeconds 60-10800" });
 
@@ -152,6 +163,8 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       data: {
         userId: req.userId!,
         name,
+        direction,
+        clientNumber,
         systemPrompt,
         greeting,
         voice,
@@ -269,6 +282,21 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       const v = String(b.fallbackStrategy).trim();
       if (!FALLBACKS.has(v)) return reply.code(400).send({ error: "fallbackStrategy invalid" });
       updates.fallbackStrategy = v;
+    }
+    if (b.direction !== undefined) {
+      const v = String(b.direction).trim();
+      if (!DIRECTIONS.has(v)) return reply.code(400).send({ error: "direction must be inbound or outbound" });
+      updates.direction = v;
+    }
+    if (b.clientNumber !== undefined) {
+      const s = b.clientNumber === null ? "" : String(b.clientNumber).trim();
+      if (!s) updates.clientNumber = null;
+      else {
+        try { updates.clientNumber = normalizeE164(s); } catch (e) {
+          const err = e as ValidationError;
+          return reply.code(400).send({ error: err.message, code: err.code });
+        }
+      }
     }
     if (b.callRecord !== undefined || b.callTranscript !== undefined || b.defaultNumberId !== undefined) {
       const requested = {

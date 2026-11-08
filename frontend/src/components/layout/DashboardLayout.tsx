@@ -6,7 +6,6 @@ import {
   LogOut,
   Phone,
   PhoneIncoming,
-  PhoneOutgoing,
   Settings,
 } from "lucide-react";
 import { Link, NavLink, Outlet } from "react-router-dom";
@@ -16,8 +15,7 @@ const NAV = [
   { to: "/dashboard", label: "Overview", icon: BarChart3 },
   { to: "/dashboard/numbers", label: "Numbers", icon: Phone },
   { to: "/dashboard/models", label: "Models", icon: Cpu },
-  { to: "/dashboard/inbound", label: "Inbound", icon: PhoneIncoming },
-  { to: "/dashboard/outbound", label: "Outbound", icon: PhoneOutgoing },
+  { to: "/dashboard/agents", label: "Agents", icon: PhoneIncoming },
   { to: "/dashboard/analytics", label: "Analytics", icon: BarChart3 },
   { to: "/dashboard/settings", label: "Settings", icon: Settings },
 ];

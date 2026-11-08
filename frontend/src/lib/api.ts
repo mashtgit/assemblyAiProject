@@ -48,7 +48,7 @@ export const api = {
     }),
   deleteTwilioAccount: () => request<{ ok: true }>("/api/twilio-account", { method: "DELETE" }),
 
-  getPhoneNumbers: () => request<{ phoneNumbers: { id: string; phoneNumber: string; friendlyName: string | null; status: string; twilioSid: string | null; callerNameLookup: boolean; account?: { accountSidMasked: string; last4: string | null; label: string | null } | null }[] }>("/api/phone-numbers"),
+  getPhoneNumbers: () => request<{ phoneNumbers: { id: string; phoneNumber: string; friendlyName: string | null; status: string; twilioSid: string | null; callerNameLookup: boolean; source?: string; saasNumberId?: string | null; account?: { accountSidMasked: string; last4: string | null; label: string | null } | null }[] }>("/api/phone-numbers"),
   addPhoneNumbers: (data: { phoneNumber: string; accountSid: string; authToken: string; label?: string; callerNameLookup?: boolean }) =>
     request<{ result: { id: string; phoneNumber: string; twilioSid: string; accountSidMasked: string; status: "ok" | "foreign_webhook" } }>("/api/phone-numbers", {
       method: "POST",
@@ -106,6 +106,14 @@ export const api = {
   publishAgent: (id: string) =>
     request<{ agent: Agent; assemblyAgentId: string }>(`/api/agents/${id}/publish`, { method: "POST" }),
 
+  // Callmax number pool ("Main" scenario) + carrier forward codes
+  getSaasNumbers: () =>
+    request<{ pool: { id: string; phoneNumber: string; label: string | null; status: string }[] }>("/api/saas-numbers"),
+  assignSaasNumber: (id: string) =>
+    request<{ phoneNumberId: string; reused: boolean }>(`/api/saas-numbers/${id}/assign`, { method: "POST" }),
+  getCarrierCodes: () =>
+    request<{ carriers: { carrier: string; codes: { code: string; kind: string }[]; instructions: string | null }[] }>("/api/carrier-codes"),
+
   getCalls: (direction?: "inbound" | "outbound", agentId?: string) => {
     const q = new URLSearchParams();
     if (direction) q.set("direction", direction);
@@ -131,6 +139,8 @@ export const api = {
 export type Agent = {
   id: string;
   name: string;
+  direction: string; // inbound | outbound
+  clientNumber: string | null; // real number of the client ("Main" scenario)
   voice: string;
   status: string;
   greeting: string;
@@ -148,7 +158,7 @@ export type Agent = {
   assemblyAgentId: string | null;
   publishedConfig?: unknown;
   publishedAt?: string | null;
-  defaultNumber?: { phoneNumber: string } | null;
+  defaultNumber?: { phoneNumber: string; saasNumberId?: string | null } | null;
   reserveNumber?: { phoneNumber: string } | null;
 };
 

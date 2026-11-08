@@ -11,8 +11,7 @@ import DocsGettingStarted from "./pages/docs/DocsGettingStarted";
 import Overview from "./pages/dashboard/Overview";
 import Numbers from "./pages/dashboard/Numbers";
 import Models from "./pages/dashboard/Models";
-import Inbound from "./pages/dashboard/Inbound";
-import Outbound from "./pages/dashboard/Outbound";
+import Agents from "./pages/dashboard/Agents";
 import Analytics from "./pages/dashboard/Analytics";
 import Settings from "./pages/dashboard/Settings";
 
@@ -38,9 +37,10 @@ export default function App() {
             <Route path="/dashboard" element={<Overview />} />
             <Route path="/dashboard/numbers" element={<Numbers />} />
             <Route path="/dashboard/models" element={<Models />} />
-            <Route path="/dashboard/inbound" element={<Inbound />} />
-            <Route path="/dashboard/outbound" element={<Outbound />} />
-            <Route path="/dashboard/campaigns" element={<Navigate to="/dashboard/inbound" replace />} />
+            <Route path="/dashboard/agents" element={<Agents />} />
+            {/* старые адреса — на Agents */}
+            <Route path="/dashboard/inbound" element={<Navigate to="/dashboard/agents" replace />} />
+            <Route path="/dashboard/campaigns" element={<Navigate to="/dashboard/agents" replace />} />
             <Route path="/dashboard/analytics" element={<Analytics />} />
             <Route path="/dashboard/settings" element={<Settings />} />
           </Route>

@@ -1,10 +1,24 @@
 import { useEffect, useState } from "react";
 import { Button } from "../../theme";
 import { api, type Agent } from "../../lib/api";
+import NumberConnect from "../../components/NumberConnect";
+import { validateE164 } from "../../lib/validators";
+
+type PoolRow = { id: string; phoneNumber: string; label: string | null; status: string };
+type CarrierRow = { carrier: string; codes: { code: string; kind: string }[]; instructions: string | null };
+
+// ponytail: display text for a forward-code kind — data comes from CarrierForwardCode.
+function kindText(kind: string): string {
+  if (kind === "all") return "forward all calls";
+  if (kind === "busy") return "forward when busy";
+  if (kind === "no-answer") return "forward on no answer";
+  if (kind.endsWith("-off")) return `${kind.replace("-off", "")}: dial to turn off`;
+  return kind;
+}
 
 const VOICES = ["alba","eve","george","jane","jean","mary","michael","anna","charles","paul","vera","giovanni","lola","juergen","rafael","estelle"] as const;
 
-export default function Inbound() {
+export default function Agents() {
   const [showForm, setShowForm] = useState(false);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [phones, setPhones] = useState<{ id: string; phoneNumber: string }[]>([]);
@@ -29,6 +43,16 @@ export default function Inbound() {
   const [fallback, setFallback] = useState("forward");
   const [callRecord, setCallRecord] = useState(false);
   const [callTranscript, setCallTranscript] = useState(false);
+  // Stage B/C: call direction + number-connection scenarios
+  const [direction, setDirection] = useState("inbound"); // inbound | outbound
+  const [scenario, setScenario] = useState<"your_twilio" | "main">("your_twilio");
+  const [clientNumber, setClientNumber] = useState("");
+  const [forwardPoolId, setForwardPoolId] = useState("");
+  const [pool, setPool] = useState<PoolRow[]>([]);
+  const [carriers, setCarriers] = useState<CarrierRow[]>([]);
+  const [carrierPick, setCarrierPick] = useState("");
+  const [outboundSource, setOutboundSource] = useState<"own" | "callmax">("own");
+  const [assigning, setAssigning] = useState(false);
 
   async function load() {
     try {
@@ -41,10 +65,13 @@ export default function Inbound() {
     }
     setLoading(false);
     // phones/models/gateway-models are secondary — a failure here must NOT block the list refresh (delete fix)
-    Promise.allSettled([api.getPhoneNumbers(), api.getLlmModels(), api.getGatewayModels()]).then(([p, m, g]) => {
+    // secondary load — pool + carriers join the same best-effort batch
+    Promise.allSettled([api.getPhoneNumbers(), api.getLlmModels(), api.getGatewayModels(), api.getSaasNumbers(), api.getCarrierCodes()]).then(([p, m, g, s, c]) => {
       if (p.status === "fulfilled") setPhones(p.value.phoneNumbers);
       if (m.status === "fulfilled") setModels(m.value.models.map((x) => ({ id: x.id, name: x.name, modelId: x.modelId })));
       if (g.status === "fulfilled") setGatewayModels(g.value.models.map((x) => ({ modelId: x.modelId, name: x.name })));
+      if (s.status === "fulfilled") setPool(s.value.pool);
+      if (c.status === "fulfilled") setCarriers(c.value.carriers);
     });
   }
 
@@ -79,6 +106,10 @@ export default function Inbound() {
     setFallback(a.fallbackStrategy);
     setCallRecord(a.callRecord);
     setCallTranscript(a.callTranscript);
+    setDirection(a.direction ?? "inbound");
+    setClientNumber(a.clientNumber ?? "");
+    setScenario(a.clientNumber ? "main" : "your_twilio");
+    setForwardPoolId((a.defaultNumber as { saasNumberId?: string | null } | undefined)?.saasNumberId ?? "");
     setEditingId(a.id);
     setShowForm(true);
   }
@@ -88,6 +119,8 @@ export default function Inbound() {
     setDefaultNumberId(""); setReserveNumberId("");
     setVoice("alba"); setLlmValue("managed");
     setMaxConcurrent(1); setMaxDuration(180); setFallback("forward"); setCallRecord(false); setCallTranscript(false);
+    setDirection("inbound"); setClientNumber(""); setScenario("your_twilio");
+    setForwardPoolId(""); setCarrierPick(""); setOutboundSource("own");
     setEditingId(null);
   }
 
@@ -95,6 +128,9 @@ export default function Inbound() {
     setErr("");
     const llm = resolveLlm();
     if (maxDuration < 60 || maxDuration > 10800) { setErr("maxDuration 60–10800 sec"); return; }
+    if (direction === "inbound" && scenario === "main" && clientNumber.trim()) {
+      try { validateE164(clientNumber.trim()); } catch (e) { setErr((e as Error).message); return; }
+    }
     const mediaNotes = (r: { warning?: string; autoEnabled?: string[]; autoDisabled?: string[] }) => [
       r.warning ? `Saved, but AssemblyAI sync failed: ${r.warning}` : "",
       r.autoEnabled?.length ? `Auto-enabled: ${r.autoEnabled.join(", ")} (transcript needs recording).` : "",
@@ -107,6 +143,8 @@ export default function Inbound() {
         systemPrompt: prompt.trim(),
         voice,
         ...llm,
+        direction,
+        clientNumber: direction === "inbound" && scenario === "main" ? (clientNumber.trim() || null) : null,
         defaultNumberId: defaultNumberId || null,
         reserveNumberId: reserveNumberId || null,
         maxConcurrentCalls: maxConcurrent,
@@ -128,6 +166,22 @@ export default function Inbound() {
       setShowForm(false);
       await load();
     } catch (e) { setErr(String((e as Error).message)); }
+  }
+
+  // Stage B: pool pick — assign reserves the number server-side and returns the PhoneNumber id.
+  async function pickPoolNumber(poolId: string) {
+    setErr("");
+    if (!poolId) { setForwardPoolId(""); return; }
+    try {
+      setAssigning(true);
+      const r = await api.assignSaasNumber(poolId);
+      setForwardPoolId(poolId);
+      setDefaultNumberId(r.phoneNumberId);
+    } catch (e) {
+      setErr(String((e as Error).message));
+      setForwardPoolId("");
+      await load();
+    } finally { setAssigning(false); }
   }
 
   async function publish(id: string) {
@@ -193,10 +247,17 @@ export default function Inbound() {
 
   if (loading) return <div className="p-6 text-slate-400">Loading...</div>;
 
+  // derived — phone-number scenario UI
+  const editingAgent = agents.find((a) => a.id === editingId);
+  const editingPublished = Boolean(editingAgent?.assemblyAgentId);
+  const forwardNumber = pool.find((n) => n.id === forwardPoolId)?.phoneNumber ?? editingAgent?.defaultNumber?.phoneNumber ?? "";
+  const poolOptions = pool.filter((n) => n.status === "free" || n.id === forwardPoolId);
+  const pickedCarrier = carriers.find((c) => c.carrier === carrierPick) ?? null;
+
   return (
     <div>
       <div className="flex items-center justify-between mb-6">
-        <h1 className="text-2xl font-bold">Inbound</h1>
+        <h1 className="text-2xl font-bold">Agents</h1>
         <Button size="sm" onClick={() => { if (showForm) { resetForm(); setShowForm(false); } else setShowForm(true); }}>
           {showForm ? "Close" : "Create agent"}
         </Button>
@@ -210,6 +271,7 @@ export default function Inbound() {
               <thead className="bg-slate-50 text-slate-500">
                 <tr>
                   <th className="text-left px-4 py-2 font-medium">Name</th>
+                  <th className="text-left px-4 py-2 font-medium">Calls</th>
                   <th className="text-left px-4 py-2 font-medium">Voice</th>
                   <th className="text-left px-4 py-2 font-medium">Status</th>
                   <th className="text-left px-4 py-2 font-medium">LLM</th>
@@ -221,9 +283,10 @@ export default function Inbound() {
               </thead>
               <tbody>
                 {agents.length === 0 ? (
-                  <tr><td colSpan={8} className="px-4 py-6 text-center text-slate-400">No agents yet. Click Create agent.</td></tr>                ) : agents.map((a) => (
+                  <tr><td colSpan={9} className="px-4 py-6 text-center text-slate-400">No agents yet. Click Create agent.</td></tr>                ) : agents.map((a) => (
                   <tr key={a.id} className="border-t border-slate-100">
                     <td className="px-4 py-2 font-medium">{a.name}</td>
+                    <td className="px-4 py-2"><span className={`inline-flex px-2 py-0.5 rounded-full text-xs ${a.direction === "outbound" ? "bg-amber-50 text-amber-700" : "bg-emerald-50 text-emerald-700"}`}>{a.direction ?? "inbound"}</span></td>
                     <td className="px-4 py-2"><span className="inline-flex px-2 py-0.5 rounded bg-slate-100 text-xs">{a.voice}</span></td>
                     <td className="px-4 py-2"><span className={`inline-flex px-2 py-0.5 rounded-full text-xs ${a.status === "active" ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>{a.status}{a.assemblyAgentId ? " • aai" : ""}</span></td>
                     <td className="px-4 py-2 text-xs">{a.llmMode === "managed" ? "default" : a.llmMode === "gateway" ? (() => { const g = gatewayModels.find((m) => m.modelId === a.llmGatewayModelId); return g ? `${g.name} (${g.modelId})` : (a.llmGatewayModelId ?? "gateway"); })() : models.find((m) => m.id === a.externalLlmModelId)?.name ?? "custom"}</td>
@@ -282,20 +345,146 @@ export default function Inbound() {
             </select>
             {models.length === 0 && <p className="text-xs text-slate-400 mt-1">Add your model in <a href="/dashboard/models" className="underline">Models</a></p>}
           </div>
-          <div className="min-w-[180px] flex-1">
-            <label className="block text-sm font-medium mb-1">Default number</label>
-            <select value={defaultNumberId} onChange={(e) => setDefaultNumberId(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm">
-              <option value="">—</option>
-              {phones.map((n) => <option key={n.id} value={n.id}>{n.phoneNumber}</option>)}
-            </select>
+          <div className="w-full flex flex-wrap items-center gap-6">
+            <span className="text-sm font-medium">Call type</span>
+            <label className="flex items-center gap-2 text-sm cursor-pointer">
+              <input type="radio" checked={direction === "inbound"} onChange={() => setDirection("inbound")} />
+              <span>Inbound</span>
+            </label>
+            <label className="flex items-center gap-2 text-sm cursor-pointer">
+              <input type="radio" checked={direction === "outbound"} onChange={() => setDirection("outbound")} />
+              <span>Outbound</span>
+              <span className="inline-flex px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 text-xs">coming soon</span>
+            </label>
           </div>
-          <div className="min-w-[180px] flex-1">
-            <label className="block text-sm font-medium mb-1">Reserve number</label>
-            <select value={reserveNumberId} onChange={(e) => setReserveNumberId(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm">
-              <option value="">—</option>
-              {phones.map((n) => <option key={n.id} value={n.id}>{n.phoneNumber}</option>)}
-            </select>
-          </div>
+
+          {direction === "inbound" ? (
+            <div className="w-full p-4 rounded-lg border border-slate-200 flex flex-col gap-3">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-medium mr-2">Phone number</span>
+                <Button size="sm" variant={scenario === "your_twilio" ? "secondary" : "ghost"} onClick={() => setScenario("your_twilio")}>Your Twilio</Button>
+                <Button size="sm" variant={scenario === "main" ? "secondary" : "ghost"} onClick={() => setScenario("main")}>Main (forward via Callmax)</Button>
+              </div>
+
+              {scenario === "your_twilio" && (
+                <>
+                  <div className="min-w-[220px] flex-1 flex flex-col sm:flex-row gap-4">
+                    <div className="min-w-[180px] flex-1">
+                      <label className="block text-sm font-medium mb-1">Default number</label>
+                      <select value={defaultNumberId} onChange={(e) => setDefaultNumberId(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm">
+                        <option value="">—</option>
+                        {phones.map((n) => <option key={n.id} value={n.id}>{n.phoneNumber}</option>)}
+                      </select>
+                    </div>
+                    <div className="min-w-[180px] flex-1">
+                      <label className="block text-sm font-medium mb-1">Reserve number</label>
+                      <select value={reserveNumberId} onChange={(e) => setReserveNumberId(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm">
+                        <option value="">—</option>
+                        {phones.map((n) => <option key={n.id} value={n.id}>{n.phoneNumber}</option>)}
+                      </select>
+                    </div>
+                  </div>
+                  <NumberConnect onAdded={(id) => setDefaultNumberId(id)} />
+                </>
+              )}
+
+              {scenario === "main" && (
+                <>
+                  <div className="flex flex-wrap gap-4">
+                    <div className="min-w-[220px] flex-1 max-w-sm">
+                      <label className="block text-sm font-medium mb-1">Your real number</label>
+                      <input
+                        placeholder="+15551234567"
+                        value={clientNumber}
+                        onChange={(e) => setClientNumber(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm font-mono"
+                      />
+                      <p className="text-xs text-slate-400 mt-1">Calls to this number are forwarded to the Callmax number below.</p>
+                    </div>
+                    <div className="min-w-[220px] flex-1 max-w-sm">
+                      <label className="block text-sm font-medium mb-1">Forward number (Callmax pool)</label>
+                      <select
+                        value={forwardPoolId}
+                        onChange={(e) => pickPoolNumber(e.target.value)}
+                        disabled={assigning}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm"
+                      >
+                        <option value="">— select a free pool number —</option>
+                        {poolOptions.map((n) => <option key={n.id} value={n.id}>{n.phoneNumber}{n.status === "assigned" ? " (yours)" : ""}</option>)}
+                      </select>
+                      {pool.length > 0 && pool.filter((n) => n.status === "free").length === 0 && !forwardPoolId && (
+                        <p className="text-xs text-amber-700 mt-1">No free pool numbers left — contact the administrator.</p>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="w-full p-3 rounded-lg bg-slate-50 text-xs text-slate-600 leading-relaxed">
+                    <p><span className="font-medium">Forwarding check:</span> call your real number from a different phone — if the agent answers, forwarding works. The call will appear in Analytics.</p>
+                    <p className="mt-1">Disable carrier voicemail (the carrier answers before forwarding) and iPhone Live Voicemail. Some carriers may change the caller ID.</p>
+                  </div>
+
+                  <div className="w-full">
+                    <label className="block text-sm font-medium mb-1">Your carrier — forwarding codes</label>
+                    <select value={carrierPick} onChange={(e) => setCarrierPick(e.target.value)} className="w-full max-w-xs px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm">
+                      <option value="">— select carrier —</option>
+                      {carriers.map((c) => <option key={c.carrier} value={c.carrier}>{c.carrier}</option>)}
+                    </select>
+                    {pickedCarrier && (pickedCarrier.codes.length > 0 || pickedCarrier.instructions) && (
+                      <div className="mt-2 p-3 rounded-lg bg-slate-50 text-xs text-slate-600 leading-relaxed">
+                        {pickedCarrier.codes.length > 0 && (
+                          <ul className="mb-1 space-y-0.5">
+                            {pickedCarrier.codes.map((c) => (
+                              <li key={`${c.code}-${c.kind}`}>
+                                <code className="font-mono">{c.code}</code> — {kindText(c.kind)}
+                                {forwardNumber ? ` (forward to ${forwardNumber})` : ""}
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                        {pickedCarrier.instructions && <p className="whitespace-pre-line">{pickedCarrier.instructions}</p>}
+                      </div>
+                    )}
+                  </div>
+
+                  {editingPublished && (
+                    <div className="w-full p-3 rounded-lg bg-emerald-50 text-emerald-900 text-xs">
+                      This agent is published. Test forwarding now: call your Main number ({clientNumber || "your number"}) from another phone — the agent should answer.
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          ) : (
+            <div className="w-full p-4 rounded-lg border border-slate-200 flex flex-col gap-3">
+              <div className="flex flex-wrap items-center gap-4">
+                <span className="text-sm font-medium">Outgoing number</span>
+                <label className="flex items-center gap-2 text-sm cursor-pointer">
+                  <input type="radio" checked={outboundSource === "own"} onChange={() => setOutboundSource("own")} />
+                  <span>Your Twilio</span>
+                </label>
+                <label className="flex items-center gap-2 text-sm cursor-pointer">
+                  <input type="radio" checked={outboundSource === "callmax"} onChange={() => setOutboundSource("callmax")} />
+                  <span>Callmax</span>
+                </label>
+                <span className="inline-flex px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 text-xs">Outbound calls — coming soon</span>
+              </div>
+              <div className="min-w-[220px] max-w-sm">
+                <label className="block text-sm font-medium mb-1">Default number</label>
+                {outboundSource === "own" ? (
+                  <select value={defaultNumberId} onChange={(e) => setDefaultNumberId(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm">
+                    <option value="">—</option>
+                    {phones.map((n) => <option key={n.id} value={n.id}>{n.phoneNumber}</option>)}
+                  </select>
+                ) : (
+                  <select value={forwardPoolId} onChange={(e) => pickPoolNumber(e.target.value)} disabled={assigning} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm">
+                    <option value="">— select a free pool number —</option>
+                    {poolOptions.map((n) => <option key={n.id} value={n.id}>{n.phoneNumber}{n.status === "assigned" ? " (yours)" : ""}</option>)}
+                  </select>
+                )}
+              </div>
+              <p className="text-xs text-slate-400">Outbound calling is not implemented yet — the choice is saved but nothing dials.</p>
+            </div>
+          )}
           <div className="w-[140px]">
             <label className="block text-sm font-medium mb-1">Max concurrent</label>
             <input type="number" value={maxConcurrent} min={1} max={10} onChange={(e) => setMaxConcurrent(Number(e.target.value))} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm" />

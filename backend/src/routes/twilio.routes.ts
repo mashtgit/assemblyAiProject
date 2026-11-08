@@ -46,6 +46,7 @@ export const twilioRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       phoneNumbers: list.map((pn) => ({
         id: pn.id, phoneNumber: pn.phoneNumber, friendlyName: pn.friendlyName,
         status: pn.status, twilioSid: pn.twilioSid, callerNameLookup: pn.callerNameLookup,
+        source: pn.source, saasNumberId: pn.saasNumberId,
         account: pn.twilioAccount
           ? { accountSidMasked: maskAccountSid(pn.twilioAccount.accountSid), last4: pn.twilioAccount.authTokenLast4, label: pn.twilioAccount.label }
           : null,
@@ -229,6 +230,10 @@ export const twilioRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     // auto-detach from agents (was blocking with 400, now detach to allow one-click delete)
     await prisma.agent.updateMany({ where: { userId: req.userId!, defaultNumberId: id }, data: { defaultNumberId: null } });
     await prisma.agent.updateMany({ where: { userId: req.userId!, reserveNumberId: id }, data: { reserveNumberId: null } });
+    // Stage B: pool number returns to the pool; the Twilio webhook stays ours — safe "Agent not configured".
+    if (pn.saasNumberId) {
+      await prisma.saasNumber.update({ where: { id: pn.saasNumberId }, data: { status: "free", assignedUserId: null } });
+    }
     await prisma.phoneNumber.delete({ where: { id } });
     return { ok: true };
   });

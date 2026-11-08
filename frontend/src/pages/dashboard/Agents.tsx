@@ -4,7 +4,7 @@ import { api, type Agent } from "../../lib/api";
 import NumberConnect from "../../components/NumberConnect";
 import { validateE164 } from "../../lib/validators";
 
-type PoolRow = { id: string; phoneNumber: string; label: string | null; status: string };
+type PoolRow = { id: string; phoneNumber: string; label: string | null; status: string; mine: boolean };
 type CarrierRow = { carrier: string; codes: { code: string; kind: string }[]; instructions: string | null };
 
 // ponytail: display text for a forward-code kind — data comes from CarrierForwardCode.
@@ -177,6 +177,8 @@ export default function Agents() {
       const r = await api.assignSaasNumber(poolId);
       setForwardPoolId(poolId);
       setDefaultNumberId(r.phoneNumberId);
+      // optimistic: the picked row is now reserved by us — visible as "(yours)" without a refetch
+      setPool(pool.map((n) => (n.id === poolId ? { ...n, status: "assigned", mine: true } : n)));
     } catch (e) {
       setErr(String((e as Error).message));
       setForwardPoolId("");
@@ -251,7 +253,7 @@ export default function Agents() {
   const editingAgent = agents.find((a) => a.id === editingId);
   const editingPublished = Boolean(editingAgent?.assemblyAgentId);
   const forwardNumber = pool.find((n) => n.id === forwardPoolId)?.phoneNumber ?? editingAgent?.defaultNumber?.phoneNumber ?? "";
-  const poolOptions = pool.filter((n) => n.status === "free" || n.id === forwardPoolId);
+  const poolOptions = pool.filter((n) => n.status === "free" || n.mine);
   const pickedCarrier = carriers.find((c) => c.carrier === carrierPick) ?? null;
 
   return (
@@ -410,9 +412,9 @@ export default function Agents() {
                         className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm"
                       >
                         <option value="">— select a free pool number —</option>
-                        {poolOptions.map((n) => <option key={n.id} value={n.id}>{n.phoneNumber}{n.status === "assigned" ? " (yours)" : ""}</option>)}
+                        {poolOptions.map((n) => <option key={n.id} value={n.id}>{n.phoneNumber}{n.status === "assigned" && n.mine ? " (yours)" : ""}</option>)}
                       </select>
-                      {pool.length > 0 && pool.filter((n) => n.status === "free").length === 0 && !forwardPoolId && (
+                      {pool.length > 0 && pool.filter((n) => n.status === "free" || n.mine).length === 0 && !forwardPoolId && (
                         <p className="text-xs text-amber-700 mt-1">No free pool numbers left — contact the administrator.</p>
                       )}
                     </div>
@@ -478,7 +480,7 @@ export default function Agents() {
                 ) : (
                   <select value={forwardPoolId} onChange={(e) => pickPoolNumber(e.target.value)} disabled={assigning} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm">
                     <option value="">— select a free pool number —</option>
-                    {poolOptions.map((n) => <option key={n.id} value={n.id}>{n.phoneNumber}{n.status === "assigned" ? " (yours)" : ""}</option>)}
+                    {poolOptions.map((n) => <option key={n.id} value={n.id}>{n.phoneNumber}{n.status === "assigned" && n.mine ? " (yours)" : ""}</option>)}
                   </select>
                 )}
               </div>

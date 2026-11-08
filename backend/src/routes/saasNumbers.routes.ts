@@ -8,10 +8,13 @@ import { buildVoiceUrl, buildStatusUrl } from "../twilio/webhooks.js";
 // Callmax pool (Stage B): list + race-safe assign (1 number = 1 tenant) + carrier
 // forward codes for the wizard. Release happens in DELETE /api/phone-numbers/:id.
 export const saasNumbersRoutes: FastifyPluginAsync<{ config: Config }> = async (app, { config }) => {
-  app.get("/api/saas-numbers", { preHandler: authGuard({ secret: config.sessionSecret }) }, async () => {
+  app.get("/api/saas-numbers", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req) => {
     const pool = await prisma.saasNumber.findMany({ orderBy: { createdAt: "asc" } });
     return {
-      pool: pool.map((s) => ({ id: s.id, phoneNumber: s.phoneNumber, label: s.label, status: s.status })),
+      pool: pool.map((s) => ({
+        id: s.id, phoneNumber: s.phoneNumber, label: s.label, status: s.status,
+        mine: s.assignedUserId === req.userId,
+      })),
     };
   });
 

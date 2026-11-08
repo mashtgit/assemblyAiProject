@@ -78,16 +78,16 @@ const auth = { cookie: `session=${token}` };
 describe("GET /api/saas-numbers", () => {
   it("returns the pool with id/phoneNumber/label/status", async () => {
     mockPrisma.saasNumber.findMany.mockResolvedValue([
-      { id: "sn1", phoneNumber: E164, label: null, status: "free", createdAt: new Date() },
-      { id: "sn2", phoneNumber: "+15553333333", label: "Row", status: "assigned", createdAt: new Date() },
+      { id: "sn1", phoneNumber: E164, label: null, status: "free", assignedUserId: null, createdAt: new Date() },
+      { id: "sn2", phoneNumber: "+15553333333", label: "Row", status: "assigned", assignedUserId: "u1", createdAt: new Date() },
     ]);
     const app = await buildApp();
     const res = await app.inject({ method: "GET", url: "/api/saas-numbers", headers: auth });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({
       pool: [
-        { id: "sn1", phoneNumber: E164, label: null, status: "free" },
-        { id: "sn2", phoneNumber: "+15553333333", label: "Row", status: "assigned" },
+        { id: "sn1", phoneNumber: E164, label: null, status: "free", mine: false },
+        { id: "sn2", phoneNumber: "+15553333333", label: "Row", status: "assigned", mine: true },
       ],
     });
   });

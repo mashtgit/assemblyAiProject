@@ -108,7 +108,7 @@ export const api = {
 
   // Callmax number pool ("Main" scenario) + carrier forward codes
   getSaasNumbers: () =>
-    request<{ pool: { id: string; phoneNumber: string; label: string | null; status: string }[] }>("/api/saas-numbers"),
+    request<{ pool: { id: string; phoneNumber: string; label: string | null; status: string; mine: boolean }[] }>("/api/saas-numbers"),
   assignSaasNumber: (id: string) =>
     request<{ phoneNumberId: string; reused: boolean }>(`/api/saas-numbers/${id}/assign`, { method: "POST" }),
   getCarrierCodes: () =>

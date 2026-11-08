@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "node --env-file-if-exists=.env --import tsx --watch src/server.ts",
-    "start": "node --env-file-if-exists=.env dist/server.js",
+    "start": "npx prisma migrate deploy && node --env-file-if-exists=.env dist/server.js",
     "build": "prisma generate && tsc -p tsconfig.json",
     "test": "vitest run",
     "db:generate": "prisma generate",

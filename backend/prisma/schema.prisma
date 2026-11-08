@@ -45,6 +45,8 @@ model PhoneNumber {
   id               String         @id @default(cuid())
   userId           String
   twilioAccountId  String?
+  source           String         @default("own_twilio") // own_twilio | callmax (pool)
+  saasNumberId     String?
   phoneNumber      String // E.164 +1555...
   twilioSid        String?        @unique // PNxxx
   friendlyName     String?
@@ -54,11 +56,36 @@ model PhoneNumber {
   updatedAt        DateTime       @updatedAt
   user             User           @relation(fields: [userId], references: [id], onDelete: Cascade)
   twilioAccount    TwilioAccount? @relation(fields: [twilioAccountId], references: [id], onDelete: SetNull)
+  saasNumber       SaasNumber?    @relation(fields: [saasNumberId], references: [id], onDelete: SetNull)
   defaultForAgents Agent[]        @relation("AgentDefaultNumber")
   reserveForAgents Agent[]        @relation("AgentReserveNumber")
 
   @@unique([userId, phoneNumber])
   @@index([userId])
+}
+
+// Callmax-owned number pool ("Main" forward numbers). Replenished by the app
+// owner manually (SQL); 1 number = 1 tenant via the status reservation.
+model SaasNumber {
+  id             String        @id @default(cuid())
+  phoneNumber    String        @unique // E.164, must exist in the callmax Twilio account
+  label          String?
+  status         String        @default("free") // free | assigned
+  assignedUserId String?
+  note           String?
+  createdAt      DateTime      @default(now())
+  updatedAt      DateTime      @updatedAt
+  phoneNumbers   PhoneNumber[]
+}
+
+// Carrier call-forwarding codes as data (edit in DB, no deploy needed).
+model CarrierForwardCode {
+  id           String   @id @default(cuid())
+  carrier      String   @unique
+  codes        Json // [{"code":"*72","kind":"all"},{"code":"*90","kind":"busy"},...]
+  instructions String?
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 }
 
 model ExternalLlmModel {
@@ -96,6 +123,7 @@ model Agent {
   userId             String
   name               String
   direction          String            @default("inbound") // inbound | outbound
+  clientNumber       String? // user's real number, "Main" scenario (info-only)
   voice              String            @default("alba")
   systemPrompt       String            @db.Text
   greeting           String            @db.Text

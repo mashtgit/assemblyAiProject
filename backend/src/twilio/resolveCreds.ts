@@ -16,13 +16,23 @@ function tryDecrypt(authTokenEnc: string, secret: string): string | null {
 }
 
 // ponytail: per-number creds — PhoneNumber owns its TwilioAccount; legacy rows
-// with twilioAccountId=null fall back to the user's (first) account.
+// with twilioAccountId=null fall back to the user's (first) account. Pool rows
+// (source=callmax, saasNumberId!=null) resolve to the app-owned CALLMAX_TWILIO_*
+// env creds — they have no TwilioAccount row; branch must run BEFORE legacy.
 export async function resolveCredsForNumber(
   phoneNumberId: string,
   cfg: Config,
 ): Promise<TwilioCreds | null> {
   const pn = await prisma.phoneNumber.findUnique({ where: { id: phoneNumberId } });
   if (!pn) return null;
+  if (pn.saasNumberId) {
+    const { accountSid, authToken } = cfg.callmaxTwilio ?? { accountSid: "", authToken: "" };
+    if (!accountSid || !authToken) {
+      console.warn("CALLMAX_TWILIO_* not configured — pool number cannot be used");
+      return null;
+    }
+    return { accountSid, authToken };
+  }
   if (pn.twilioAccountId) {
     const acc = await prisma.twilioAccount.findUnique({ where: { id: pn.twilioAccountId } });
     if (!acc) return null;
@@ -56,6 +66,9 @@ export async function lookupAuthTokenByAccountSid(
   accountSid: string,
   cfg: Config,
 ): Promise<string | null> {
+  // Pool numbers live only in the callmax account (no TwilioAccount row).
+  const cm = cfg.callmaxTwilio;
+  if (cm?.accountSid && cm?.authToken && accountSid === cm.accountSid) return cm.authToken;
   const acc = await prisma.twilioAccount.findFirst({ where: { accountSid } });
   if (!acc) return null;
   return tryDecrypt(acc.authTokenEnc, cfg.sessionSecret);

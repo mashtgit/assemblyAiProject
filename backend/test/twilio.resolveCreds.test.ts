@@ -20,8 +20,25 @@ const cfg = {
 
 const MASTER_SID = "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const SUB_SID = "ACbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+const CALLMAX_SID = "ACcccccccccccccccccccccccccccccccc";
 const MASTER_TOKEN = "m".repeat(32);
 const SUB_TOKEN = "s".repeat(32);
+const CALLMAX_TOKEN = "c".repeat(32);
+
+// callmax pool env configured (Stage A)
+const cfgPool = {
+  publicBaseUrl: "https://example.com",
+  sessionSecret: SECRET,
+  twilioApiBase: "https://api.twilio.com",
+  callmaxTwilio: { accountSid: CALLMAX_SID, authToken: CALLMAX_TOKEN },
+} as unknown as Config;
+// callmax env configured but EMPTY (= not configured)
+const cfgNoPool = {
+  publicBaseUrl: "https://example.com",
+  sessionSecret: SECRET,
+  twilioApiBase: "https://api.twilio.com",
+  callmaxTwilio: { accountSid: "", authToken: "" },
+} as unknown as Config;
 
 const { mockPrisma } = vi.hoisted(() => ({
   mockPrisma: {
@@ -126,6 +143,56 @@ describe("lookupAuthTokenByAccountSid", () => {
       id: "accSub", userId: "u1", accountSid: SUB_SID, authTokenEnc: "garbage-ciphertext",
     });
     await expect(lookupAuthTokenByAccountSid(SUB_SID, cfg)).resolves.toBeNull();
+  });
+});
+
+describe("callmax pool (Stage A)", () => {
+  it("callmax number (saasNumberId) uses CALLMAX_TWILIO_* creds, never legacy fallback", async () => {
+    mockPrisma.phoneNumber.findUnique.mockResolvedValue({
+      id: "pnPool", userId: "u1", twilioAccountId: null, saasNumberId: "sn1",
+    });
+    const c = await resolveCredsForNumber("pnPool", cfgPool);
+    expect(c).toEqual({ accountSid: CALLMAX_SID, authToken: CALLMAX_TOKEN });
+    expect(mockPrisma.twilioAccount.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("callmax number without env config returns null, does not throw or fall back", async () => {
+    mockPrisma.phoneNumber.findUnique.mockResolvedValue({
+      id: "pnPool", userId: "u1", twilioAccountId: null, saasNumberId: "sn1",
+    });
+    mockPrisma.twilioAccount.findFirst.mockResolvedValue({
+      id: "accMaster", userId: "u1", accountSid: MASTER_SID, authTokenEnc: encrypt(MASTER_TOKEN, SECRET),
+    });
+    await expect(resolveCredsForNumber("pnPool", cfgNoPool)).resolves.toBeNull();
+    expect(mockPrisma.twilioAccount.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("own numbers unaffected even when callmax env is present (regression)", async () => {
+    mockPrisma.phoneNumber.findUnique.mockResolvedValue({
+      id: "pn1", userId: "u1", twilioAccountId: "accSub", saasNumberId: null,
+    });
+    mockPrisma.twilioAccount.findUnique.mockResolvedValue({
+      id: "accSub", userId: "u1", accountSid: SUB_SID, authTokenEnc: encrypt(SUB_TOKEN, SECRET),
+    });
+    await expect(resolveCredsForNumber("pn1", cfgPool)).resolves.toEqual({
+      accountSid: SUB_SID, authToken: SUB_TOKEN,
+    });
+  });
+
+  it("lookupAuthTokenByAccountSid returns callmax env token without DB", async () => {
+    await expect(lookupAuthTokenByAccountSid(CALLMAX_SID, cfgPool)).resolves.toBe(CALLMAX_TOKEN);
+    expect(mockPrisma.twilioAccount.findFirst).not.toHaveBeenCalled();
+  });
+
+  it("lookupAuthTokenByAccountSid ignores non-callmax sids when env set", async () => {
+    await expect(lookupAuthTokenByAccountSid(SUB_SID, cfgPool)).resolves.toBeNull();
+  });
+
+  it("lookupAuthTokenByAccountSid without callmaxTwilio in cfg stays on DB path", async () => {
+    mockPrisma.twilioAccount.findFirst.mockResolvedValue({
+      id: "accMaster", userId: "u1", accountSid: MASTER_SID, authTokenEnc: encrypt(MASTER_TOKEN, SECRET),
+    });
+    await expect(lookupAuthTokenByAccountSid(MASTER_SID, cfg)).resolves.toBe(MASTER_TOKEN);
   });
 });
 

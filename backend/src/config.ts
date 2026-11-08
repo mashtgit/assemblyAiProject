@@ -14,6 +14,10 @@ export interface Config {
   assemblyAiApiKey: string; // optional at runtime, required for Voice Agent publish/call
   publicBaseUrl: string; // e.g. https://backend-callmax-env.up.railway.app (for TwiML Stream url)
   twilioApiBase: string; // e.g. https://api.twilio.com (or eu)
+  callmaxTwilio: {
+    accountSid: string; // CALLMAX_TWILIO_ACCOUNT_SID — app-owned pool account
+    authToken: string; // CALLMAX_TWILIO_AUTH_TOKEN — empty = pool disabled
+  };
 }
 
 function required(name: string): string {
@@ -43,5 +47,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     assemblyAiApiKey: env.ASSEMBLYAI_API_KEY ?? env.AAI_API_KEY ?? "",
     publicBaseUrl: env.PUBLIC_BASE_URL ?? (() => { throw new Error("Missing required env var: PUBLIC_BASE_URL"); })(),
     twilioApiBase: env.TWILIO_API_BASE ?? "https://api.twilio.com",
+    callmaxTwilio: {
+      accountSid: optional("CALLMAX_TWILIO_ACCOUNT_SID"),
+      authToken: optional("CALLMAX_TWILIO_AUTH_TOKEN"),
+    },
   };
 }

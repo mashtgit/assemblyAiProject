@@ -101,7 +101,7 @@ export default function Agents() {
     setVoice(a.voice);
     setLlmValue(llmValueFromAgent(a));
     setDefaultNumberId(a.defaultNumberId ?? "");
-    setTwilioNumber(a.clientNumber ? "" : (a.defaultNumber?.phoneNumber ?? ""));
+    setTwilioNumber(a.direction === "inbound" && !a.clientNumber ? (a.defaultNumber?.phoneNumber ?? "") : "");
     setReserveNumberId(a.reserveNumberId ?? "");
     setMaxConcurrent(a.maxConcurrentCalls);
     setMaxDuration(a.maxDurationSeconds);

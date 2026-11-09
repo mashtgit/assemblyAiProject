@@ -76,9 +76,13 @@ export const twilioRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       return reply.code(400).send({ error: err.message, field: err.field, code: err.code });
     }
 
-    // ponytail: duplicate pre-check before any Twilio call; P2002 catch below covers the race.
+    // ponytail: duplicate pre-check before any Twilio call; a draft ClientTwilioNumber
+    // row (created by agent save) is upgradable instead of 409.
     const existing = await prisma.phoneNumber.findFirst({ where: { userId: req.userId!, phoneNumber: e164 } });
-    if (existing) return reply.code(409).send({ code: "duplicate", error: "Number already in your list" });
+    if (existing && existing.twilioSid) return reply.code(409).send({ code: "duplicate", error: "Number already in your list" });
+    if (existing && (existing.source === "callmax" || existing.source === "ClientRealNumber")) {
+      return reply.code(409).send({ code: "duplicate", error: "Number already in your list" });
+    }
 
     try {
       await liveCheckTwilioCreds(config.twilioApiBase, sid, token);
@@ -111,35 +115,57 @@ export const twilioRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     });
 
     const callerNameLookup = Boolean(body.callerNameLookup);
-    if (isForeignWebhook(remote.voiceUrl, config)) {
+    const remoteSid = remote.sid;
+    const remoteFriendlyName = remote.friendlyName;
+
+    // Upgrade a draft ClientTwilioNumber row when it exists, otherwise create.
+    // P2002 race: agent save may create the draft between pre-check and create.
+    async function connect(callerName: boolean): Promise<string | null> {
+      const data = {
+        twilioAccountId: acc.id,
+        twilioSid: remoteSid,
+        friendlyName: remoteFriendlyName,
+        status: "active",
+        callerNameLookup: callerName,
+      };
+      if (existing) {
+        const updated = await prisma.phoneNumber.update({ where: { id: existing.id }, data });
+        return updated.id;
+      }
       try {
         const created = await prisma.phoneNumber.create({
-          data: { userId: req.userId!, twilioAccountId: acc.id, phoneNumber: e164, twilioSid: remote.sid, friendlyName: remote.friendlyName, status: "active", callerNameLookup: false },
+          data: { userId: req.userId!, phoneNumber: e164, ...data },
         });
-        return { result: { id: created.id, phoneNumber: e164, twilioSid: remote.sid, accountSidMasked: maskAccountSid(sid), status: "foreign_webhook" } };
+        return created.id;
       } catch (e) {
-        if ((e as { code?: string }).code === "P2002") return reply.code(409).send({ code: "duplicate", error: "Number already in your list" });
+        if ((e as { code?: string }).code === "P2002") {
+          const raced = await prisma.phoneNumber.findFirst({ where: { userId: req.userId!, phoneNumber: e164 } });
+          if (raced && !raced.twilioSid && raced.source === "ClientTwilioNumber") {
+            const updated = await prisma.phoneNumber.update({ where: { id: raced.id }, data });
+            return updated.id;
+          }
+          return null;
+        }
         throw e;
       }
     }
 
+    if (isForeignWebhook(remote.voiceUrl, config)) {
+      const id = await connect(false);
+      if (!id) return reply.code(409).send({ code: "duplicate", error: "Number already in your list" });
+      return { result: { id, phoneNumber: e164, twilioSid: remoteSid, accountSidMasked: maskAccountSid(sid), status: "foreign_webhook" } };
+    }
+
     try {
-      await updateIncomingPhoneNumber(config, sid, token, remote.sid, {
+      await updateIncomingPhoneNumber(config, sid, token, remoteSid, {
         voiceUrl: buildVoiceUrl(config), statusCallback: buildStatusUrl(config), voiceCallerIdLookup: callerNameLookup,
       });
     } catch (e) {
       return reply.code(502).send({ code: "twilio_error", error: (e as Error).message });
     }
-    try {
-      const created = await prisma.phoneNumber.create({
-        data: { userId: req.userId!, twilioAccountId: acc.id, phoneNumber: e164, twilioSid: remote.sid, friendlyName: remote.friendlyName, status: "active", callerNameLookup },
-      });
-      return { result: { id: created.id, phoneNumber: e164, twilioSid: remote.sid, accountSidMasked: maskAccountSid(sid), status: "ok" } };
-    } catch (e) {
-      // ponytail: race (double submit / two tabs) hits @@unique([userId, phoneNumber]) — duplicate, not 500
-      if ((e as { code?: string }).code === "P2002") return reply.code(409).send({ code: "duplicate", error: "Number already in your list" });
-      throw e;
-    }
+    const id = await connect(callerNameLookup);
+    if (!id) return reply.code(409).send({ code: "duplicate", error: "Number already in your list" });
+    return { result: { id, phoneNumber: e164, twilioSid: remoteSid, accountSidMasked: maskAccountSid(sid), status: "ok" } };
   });
 
   // Reconfigure webhooks for an existing number (no force — will 409 if foreign webhook)
@@ -230,6 +256,9 @@ export const twilioRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     // auto-detach from agents (was blocking with 400, now detach to allow one-click delete)
     await prisma.agent.updateMany({ where: { userId: req.userId!, defaultNumberId: id }, data: { defaultNumberId: null } });
     await prisma.agent.updateMany({ where: { userId: req.userId!, reserveNumberId: id }, data: { reserveNumberId: null } });
+    if (pn.source === "ClientRealNumber") {
+      await prisma.agent.updateMany({ where: { userId: req.userId!, clientNumber: pn.phoneNumber }, data: { clientNumber: null } });
+    }
     // Stage B: pool number returns to the pool; the Twilio webhook stays ours — safe "Agent not configured".
     if (pn.saasNumberId) {
       await prisma.saasNumber.update({ where: { id: pn.saasNumberId }, data: { status: "free", assignedUserId: null } });

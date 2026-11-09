@@ -7,6 +7,7 @@ import { createAssemblyAgent, END_CALL_TOOL, updateAssemblyAgent, deleteAssembly
 import { isAllowedGatewayModelId } from "../assemblyai/gatewayModels.js";
 import { ensureRecordingConfig, ensureTranscriptionConfig, resolveMediaFlags } from "../twilio/voiceConfigs.js";
 import { resolveCredsForNumber } from "../twilio/resolveCreds.js";
+import { resolveClientTwilioNumber, syncAgentNumberSources } from "../agents/numberSources.js";
 import { normalizeE164, type ValidationError } from "../validators/twilio.js";
 
 const VOICES = new Set([
@@ -121,14 +122,26 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     if (!Number.isInteger(maxConcurrentCalls) || maxConcurrentCalls < 1 || maxConcurrentCalls > 10) return reply.code(400).send({ error: "maxConcurrentCalls 1-10" });
     if (!Number.isInteger(maxDurationSeconds) || maxDurationSeconds < 60 || maxDurationSeconds > 10800) return reply.code(400).send({ error: "maxDurationSeconds 60-10800" });
 
-    if (defaultNumberId) {
-      const pn = await prisma.phoneNumber.findFirst({ where: { id: defaultNumberId, userId: req.userId! } });
+    let resolvedDefaultNumberId = defaultNumberId;
+    if (b.defaultNumber !== undefined) {
+      const raw = b.defaultNumber === null ? "" : String(b.defaultNumber).trim();
+      if (raw) {
+        try { resolvedDefaultNumberId = await resolveClientTwilioNumber(req.userId!, raw); }
+        catch (e) { return reply.code(400).send({ error: (e as Error).message, code: "invalid_default_number" }); }
+      }
+      // empty/null keeps defaultNumberId — Main sends defaultNumber: null with a pool id.
+    }
+
+    if (resolvedDefaultNumberId) {
+      const pn = await prisma.phoneNumber.findFirst({ where: { id: resolvedDefaultNumberId, userId: req.userId! } });
       if (!pn) return reply.code(400).send({ error: "defaultNumber not found" });
     }
     if (reserveNumberId) {
       const pn = await prisma.phoneNumber.findFirst({ where: { id: reserveNumberId, userId: req.userId! } });
       if (!pn) return reply.code(400).send({ error: "reserveNumber not found" });
     }
+
+    await syncAgentNumberSources(req.userId!, resolvedDefaultNumberId, clientNumber);
 
     // Media flags: transcript requires record (auto-enable / cascade), then provision
     // shared Twilio voice configs. Flags become true only after successful provisioning.
@@ -141,8 +154,8 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     if (resolved.callRecord || resolved.callTranscript) {
       // voice.twilio.com needs the owning account's creds — they live on the
       // default number's TwilioAccount, so a number is required (not userId).
-      if (!defaultNumberId) return reply.code(409).send({ error: "defaultNumber required for recording/transcription", code: "default_number_required" });
-      const pn = await prisma.phoneNumber.findFirst({ where: { id: defaultNumberId, userId: req.userId! } });
+      if (!resolvedDefaultNumberId) return reply.code(409).send({ error: "defaultNumber required for recording/transcription", code: "default_number_required" });
+      const pn = await prisma.phoneNumber.findFirst({ where: { id: resolvedDefaultNumberId, userId: req.userId! } });
       const creds = pn ? await resolveCredsForNumber(pn.id, config) : null;
       if (!creds) return reply.code(409).send({ error: "twilio account required for recording/transcription", code: "twilio_account_missing" });
       try {
@@ -171,7 +184,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
         llmMode,
         llmGatewayModelId: llmMode === "gateway" ? llmGatewayModelId : null,
         externalLlmModelId: llmMode === "custom" ? externalLlmModelId : null,
-        defaultNumberId,
+        defaultNumberId: resolvedDefaultNumberId,
         reserveNumberId,
         maxConcurrentCalls,
         fallbackStrategy,
@@ -298,7 +311,24 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
         }
       }
     }
-    if (b.callRecord !== undefined || b.callTranscript !== undefined || b.defaultNumberId !== undefined) {
+    if (b.defaultNumber !== undefined) {
+      const raw = b.defaultNumber === null ? "" : String(b.defaultNumber).trim();
+      if (raw) {
+        try { updates.defaultNumberId = await resolveClientTwilioNumber(req.userId!, raw); }
+        catch (e) { return reply.code(400).send({ error: (e as Error).message, code: "invalid_default_number" }); }
+      } else if (b.defaultNumberId === undefined) {
+        updates.defaultNumberId = null;
+      }
+    }
+    const nextClientNumber = b.clientNumber !== undefined
+      ? (updates.clientNumber as string | null)
+      : existing.clientNumber;
+    const nextDefaultNumberId = b.defaultNumber !== undefined || b.defaultNumberId !== undefined
+      ? (updates.defaultNumberId as string | null)
+      : existing.defaultNumberId;
+    await syncAgentNumberSources(req.userId!, nextDefaultNumberId, nextClientNumber);
+
+    if (b.callRecord !== undefined || b.callTranscript !== undefined || b.defaultNumberId !== undefined || b.defaultNumber !== undefined) {
       const requested = {
         callRecord: b.callRecord !== undefined ? Boolean(b.callRecord) : existing.callRecord,
         callTranscript: b.callTranscript !== undefined ? Boolean(b.callTranscript) : existing.callTranscript,
@@ -308,7 +338,9 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
         requested,
       );
       if (resolved.callRecord || resolved.callTranscript) {
-        const numId = b.defaultNumberId !== undefined ? (updates.defaultNumberId as string | null) : (existing.defaultNumberId as string | null);
+        const numId = b.defaultNumberId !== undefined || b.defaultNumber !== undefined
+          ? (updates.defaultNumberId as string | null)
+          : (existing.defaultNumberId as string | null);
         if (!numId) return reply.code(409).send({ error: "defaultNumber required for recording/transcription", code: "default_number_required" });
         const pn = await prisma.phoneNumber.findFirst({ where: { id: numId, userId: req.userId! } });
         if (!pn) return reply.code(400).send({ error: "defaultNumber not found" });

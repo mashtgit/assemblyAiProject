@@ -52,6 +52,14 @@ export function canAddNumber(phone: string, sid: string, token: string): boolean
   return isE164(phone.trim()) && isAccountSid(sid.trim()) && isAuthToken(token.trim());
 }
 
+export type ExistingNumber = { id: string; phoneNumber: string; twilioSid: string | null };
+
+// ponytail: only a connected row can be reused without credentials; a draft row
+// (twilioSid null) still goes through the API so it gets linked.
+export function findConnectedNumber(rows: ExistingNumber[], e164: string): ExistingNumber | undefined {
+  return rows.find((r) => r.phoneNumber === e164 && !!r.twilioSid);
+}
+
 export type FormField = "phone" | "sid" | "token";
 export type FormError = { message: string; field?: FormField } | null;
 
@@ -83,8 +91,24 @@ export function toastForAddResult(status: "ok" | "foreign_webhook" | undefined, 
   return { kind: "success", message: `Added ${e164}` };
 }
 
-export default function NumberConnect({ onAdded }: { onAdded?: (id: string) => void }) {
-  const [phone, setPhone] = useState("");
+type NumberConnectProps = {
+  onAdded?: (id: string) => void;
+  phone?: string;
+  onPhoneChange?: (v: string) => void;
+  showPhone?: boolean;
+  existingNumbers?: ExistingNumber[];
+};
+
+export default function NumberConnect({
+  onAdded,
+  phone,
+  onPhoneChange,
+  showPhone = true,
+  existingNumbers,
+}: NumberConnectProps) {
+  const [internalPhone, setInternalPhone] = useState("");
+  const value = phone ?? internalPhone;
+  const setValue = onPhoneChange ?? setInternalPhone;
   const [sid, setSid] = useState("");
   const [token, setToken] = useState("");
   const [callerNameLookup, setCallerNameLookup] = useState(false);
@@ -94,23 +118,30 @@ export default function NumberConnect({ onAdded }: { onAdded?: (id: string) => v
   const toast = useToast();
 
   // ponytail: per-field inline error messages — same copy as validate* throws, derived without extra state.
-  const phoneError = useMemo(() => inlineError(() => validateE164(phone)), [phone]);
+  const phoneError = useMemo(() => inlineError(() => validateE164(value)), [value]);
   const sidError = useMemo(() => inlineError(() => validateAccountSid(sid)), [sid]);
   const tokenError = useMemo(() => inlineError(() => validateAuthToken(token)), [token]);
 
   async function addNumber() {
     setFormError(null);
     try {
-      const e164 = validateE164(phone);
+      const e164 = validateE164(value);
       const accountSid = validateAccountSid(sid);
       const authToken = validateAuthToken(token);
+      const existing = findConnectedNumber(existingNumbers ?? [], e164);
+      if (existing) {
+        toast.success(`Using existing number ${e164}`);
+        onAdded?.(existing.id);
+        if (!onPhoneChange) setInternalPhone("");
+        return;
+      }
       setAddingNumber(true);
       try {
         const res = await api.addPhoneNumbers({ phoneNumber: e164, accountSid, authToken, callerNameLookup });
         // ponytail: reverse-skew (new FE → old BE returns {results}, no result) — toast ok, backend must deploy first.
         const t = toastForAddResult(res.result?.status, e164);
         toast[t.kind](t.message);
-        setPhone("");
+        if (!onPhoneChange) setInternalPhone("");
         onAdded?.(res.result.id);
       } catch (e) {
         const v = e as Error & { code?: string; field?: string };
@@ -124,20 +155,22 @@ export default function NumberConnect({ onAdded }: { onAdded?: (id: string) => v
 
   return (
     <div className="w-full">
-      <div className="grid sm:grid-cols-3 gap-4 mb-3">
-        <div>
-          <label className="block text-sm font-medium mb-1">Phone (E.164)</label>
-          <input
-            placeholder="+15551111111"
-            value={phone}
-            onChange={(e) => { setPhone(e.target.value); setFormError(null); }}
-            className={cn(
-              "w-full px-3 py-2 rounded-lg border bg-white text-sm font-mono",
-              phoneError || formError?.field === "phone" ? "border-red-300 focus:border-red-500 focus:outline-red-200" : "border-slate-200",
-            )}
-          />
-          {phoneError && <p className="mt-1 text-xs text-red-600">{phoneError}</p>}
-        </div>
+      <div className={cn("grid gap-4 mb-3", showPhone ? "sm:grid-cols-3" : "sm:grid-cols-2")}>
+        {showPhone && (
+          <div>
+            <label className="block text-sm font-medium mb-1">Phone (E.164)</label>
+            <input
+              placeholder="+15551111111"
+              value={value}
+              onChange={(e) => { setValue(e.target.value); setFormError(null); }}
+              className={cn(
+                "w-full px-3 py-2 rounded-lg border bg-white text-sm font-mono",
+                phoneError || formError?.field === "phone" ? "border-red-300 focus:border-red-500 focus:outline-red-200" : "border-slate-200",
+              )}
+            />
+            {phoneError && <p className="mt-1 text-xs text-red-600">{phoneError}</p>}
+          </div>
+        )}
         <div>
           <label className="block text-sm font-medium mb-1">Account SID</label>
           <input
@@ -172,7 +205,7 @@ export default function NumberConnect({ onAdded }: { onAdded?: (id: string) => v
           <input type="checkbox" checked={callerNameLookup} onChange={(e) => setCallerNameLookup(e.target.checked)} className="w-4 h-4" />
           <span>Caller Name Lookup (CNAM)</span>
         </label>
-        <Button size="sm" onClick={addNumber} disabled={!canAddNumber(phone, sid, token)} loading={addingNumber}>
+        <Button size="sm" onClick={addNumber} disabled={!canAddNumber(value, sid, token)} loading={addingNumber}>
           Add number
         </Button>
       </div>

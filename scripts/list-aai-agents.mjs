@@ -1,5 +1,7 @@
 // Diagnostic: list agents deployed in the AssemblyAI account (GET /v1/agents).
-// Usage: node scripts/list-aai-agents.mjs  (from repo root; key from backend/.env)
+// Usage: node scripts/list-aai-agents.mjs [--json] [--full]   (from repo root; key from backend/.env)
+//   --json  raw list records as JSON on stdout, no prose, no DB cross-check
+//   --full  also GET /v1/agents/{id} per live agent (prompt, tools, voice)
 //
 // IMPORTANT: agents.assemblyai.com is GEO-ROUTED — the same key shows the EU
 // store from EU geo and the US store from US geo (separate data!). The prod
@@ -70,9 +72,48 @@ for (let page = 0; page < 20; page++) {
 const live = items.filter((a) => !a.deleted_at);
 const deleted = items.filter((a) => a.deleted_at);
 
+// --json: machine-readable output (raw list records + the DB cross-check), no prose
+const json = process.argv.includes('--json');
+// --full: fetch GET /v1/agents/{id} per agent for the full record (prompt, tools, voice)
+const full = process.argv.includes('--full');
+
+const details = new Map();
+if (full) {
+  for (const a of live) {
+    const res = await fetch(`https://${aaiHost}/v1/agents/${a.id}`, {
+      headers: { authorization: apiKey },
+    });
+    if (!res.ok) {
+      console.error(`GET /v1/agents/${a.id} failed ${res.status}: ${await res.text()}`);
+      continue;
+    }
+    details.set(a.id, await res.json());
+  }
+}
+
+if (json) {
+  console.log(
+    JSON.stringify(
+      {
+        host: aaiHost,
+        agents: live.map((a) => details.get(a.id) ?? a),
+        deleted,
+      },
+      null,
+      2,
+    ),
+  );
+  process.exit(0);
+}
+
 console.log(`AssemblyAI account: ${live.length} live agent(s), ${deleted.length} deleted\n`);
 for (const a of live) {
   console.log(`  ${a.id}  ${a.name}  (updated ${a.updated_at})`);
+  const d = details.get(a.id);
+  if (d) {
+    console.log(`      voice: ${d?.voice?.voice_id ?? '?'}  tools: ${d?.tools?.length ?? 0}`);
+    console.log(`      prompt: ${(d?.system_prompt ?? '').slice(0, 120)}`);
+  }
 }
 
 // --- cross-check vs DB (Agent.assemblyAgentId) ---

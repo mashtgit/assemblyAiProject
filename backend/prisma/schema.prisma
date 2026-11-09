@@ -45,7 +45,7 @@ model PhoneNumber {
   id               String         @id @default(cuid())
   userId           String
   twilioAccountId  String?
-  source           String         @default("own_twilio") // own_twilio | callmax (pool)
+  source           String         @default("own_twilio") // own_twilio | callmax | ClientTwilioNumber | ClientRealNumber
   saasNumberId     String?
   phoneNumber      String // E.164 +1555...
   twilioSid        String?        @unique // PNxxx

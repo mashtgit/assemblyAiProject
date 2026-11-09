@@ -23,7 +23,13 @@ const { mockPrisma } = vi.hoisted(() => {
     delete: vi.fn(),
   };
   const gatewayLlmModel = { findUnique: vi.fn() };
-  return { mockPrisma: { agent, gatewayLlmModel } };
+  const phoneNumber = {
+    findFirst: vi.fn(),
+    create: vi.fn(),
+    update: vi.fn(),
+    updateMany: vi.fn(),
+  };
+  return { mockPrisma: { agent, gatewayLlmModel, phoneNumber } };
 });
 vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
 
@@ -225,5 +231,150 @@ describe("direction + clientNumber validation (Stage D)", () => {
     });
     expect(res.statusCode).toBe(400);
     expect(mockPrisma.agent.update).not.toHaveBeenCalled();
+  });
+});
+
+describe("number sources (ClientTwilioNumber / ClientRealNumber)", () => {
+  const base = { name: "A", systemPrompt: "p", greeting: "g", voice: "alba" };
+
+  async function post(payload: Record<string, unknown>) {
+    const app = await buildApp();
+    apps.push(app);
+    return app.inject({ method: "POST", url: "/api/agents", headers: { cookie: `session=${token}` }, payload });
+  }
+
+  it("POST: defaultNumber creates a draft ClientTwilioNumber row", async () => {
+    mockPrisma.phoneNumber.findFirst
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ id: "pn-new", userId: "u1" });
+    mockPrisma.phoneNumber.create.mockResolvedValue({ id: "pn-new" });
+    mockPrisma.agent.create.mockResolvedValue({ id: "a2" });
+
+    const res = await post({ ...base, defaultNumber: "+14143386255" });
+
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.phoneNumber.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ phoneNumber: "+14143386255", source: "ClientTwilioNumber", status: "pending" }),
+    }));
+    expect(mockPrisma.agent.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ defaultNumberId: "pn-new" }),
+    }));
+  });
+
+  it("POST: existing number is reused without creating a row", async () => {
+    mockPrisma.phoneNumber.findFirst.mockResolvedValue({
+      id: "pn1", userId: "u1", phoneNumber: "+14143386255",
+      source: "ClientTwilioNumber", twilioSid: null, saasNumberId: null,
+    });
+    mockPrisma.agent.create.mockResolvedValue({ id: "a2" });
+
+    const res = await post({ ...base, defaultNumber: "+14143386255" });
+
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.phoneNumber.create).not.toHaveBeenCalled();
+    expect(mockPrisma.agent.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ defaultNumberId: "pn1" }),
+    }));
+  });
+
+  it("POST: Main creates a ClientRealNumber row for the real number", async () => {
+    mockPrisma.phoneNumber.findFirst.mockResolvedValue(null);
+    mockPrisma.phoneNumber.create.mockResolvedValue({ id: "pn-real" });
+    mockPrisma.agent.create.mockResolvedValue({ id: "a2" });
+
+    const res = await post({ ...base, clientNumber: "+14143386255" });
+
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.phoneNumber.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ phoneNumber: "+14143386255", source: "ClientRealNumber" }),
+    }));
+  });
+
+  it("POST: Main does not touch the pool number source", async () => {
+    mockPrisma.phoneNumber.findFirst
+      .mockResolvedValueOnce({ id: "pn_pool", userId: "u1", phoneNumber: "+15550000000", source: "callmax", twilioSid: "PNpool", saasNumberId: "sn1" })
+      .mockResolvedValueOnce(null);
+    mockPrisma.phoneNumber.create.mockResolvedValue({ id: "pn-real" });
+    mockPrisma.agent.create.mockResolvedValue({ id: "a2" });
+
+    const res = await post({ ...base, clientNumber: "+14143386255", defaultNumber: null, defaultNumberId: "pn_pool" });
+
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.phoneNumber.updateMany).not.toHaveBeenCalled();
+    expect(mockPrisma.agent.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ defaultNumberId: "pn_pool" }),
+    }));
+  });
+
+  it("PUT: defaultNumber marks the linked row ClientTwilioNumber", async () => {
+    mockPrisma.agent.findFirst.mockResolvedValue({
+      id: "a1", assemblyAgentId: null, llmMode: "managed",
+      callRecord: false, callTranscript: false, defaultNumberId: null, clientNumber: null,
+    });
+    mockPrisma.phoneNumber.findFirst.mockResolvedValue({
+      id: "pn1", userId: "u1", phoneNumber: "+14143386255",
+      source: "ClientTwilioNumber", twilioSid: null, saasNumberId: null,
+    });
+    mockPrisma.agent.update.mockResolvedValue({ id: "a1" });
+
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/agents/a1",
+      headers: { cookie: `session=${token}` }, payload: { defaultNumber: "+14143386255" },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.phoneNumber.updateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: "pn1", userId: "u1" }),
+      data: { source: "ClientTwilioNumber" },
+    }));
+  });
+
+  it("PUT: Main creates a ClientRealNumber row for the real number", async () => {
+    mockPrisma.agent.findFirst.mockResolvedValue({
+      id: "a1", assemblyAgentId: null, llmMode: "managed",
+      callRecord: false, callTranscript: false, defaultNumberId: "pn_pool", clientNumber: null,
+    });
+    mockPrisma.phoneNumber.findFirst.mockResolvedValue(null);
+    mockPrisma.phoneNumber.create.mockResolvedValue({ id: "pn-real" });
+    mockPrisma.agent.update.mockResolvedValue({ id: "a1" });
+
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/agents/a1",
+      headers: { cookie: `session=${token}` }, payload: { clientNumber: "+14143386255" },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.phoneNumber.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ phoneNumber: "+14143386255", source: "ClientRealNumber" }),
+    }));
+  });
+
+  it("PUT: Main keeps the pool number when defaultNumber is null", async () => {
+    mockPrisma.agent.findFirst.mockResolvedValue({
+      id: "a1", assemblyAgentId: null, llmMode: "managed",
+      callRecord: false, callTranscript: false, defaultNumberId: "pn_pool", clientNumber: null,
+    });
+    mockPrisma.phoneNumber.findFirst
+      .mockResolvedValueOnce({ id: "pn_pool", userId: "u1" })
+      .mockResolvedValueOnce(null);
+    mockPrisma.phoneNumber.create.mockResolvedValue({ id: "pn-real" });
+    mockPrisma.agent.update.mockResolvedValue({ id: "a1" });
+
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/agents/a1",
+      headers: { cookie: `session=${token}` },
+      payload: { clientNumber: "+14143386255", defaultNumber: null, defaultNumberId: "pn_pool" },
+    });
+
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.agent.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ defaultNumberId: "pn_pool" }),
+    }));
   });
 });

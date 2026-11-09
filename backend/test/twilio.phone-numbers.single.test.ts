@@ -23,7 +23,7 @@ const MASKED = "ACbbbb…****";
 
 const { mockPrisma } = vi.hoisted(() => ({
   mockPrisma: {
-    phoneNumber: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn() },
+    phoneNumber: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
     twilioAccount: { findMany: vi.fn(), upsert: vi.fn() },
   },
 }));
@@ -146,7 +146,7 @@ describe("POST /api/phone-numbers single-add", () => {
   it("duplicate number for same user → 409 duplicate, no Twilio calls", async () => {
     const fetchMock = vi.fn();
     globalThis.fetch = fetchMock as unknown as typeof fetch;
-    mockPrisma.phoneNumber.findFirst.mockResolvedValue({ id: "pn-old", userId: "u1", phoneNumber: E164 });
+    mockPrisma.phoneNumber.findFirst.mockResolvedValue({ id: "pn-old", userId: "u1", phoneNumber: E164, twilioSid: PN_SID });
     try {
       const app = await buildApp();
       const res = await inject(app, { phoneNumber: E164, accountSid: SUB_SID, authToken: SUB_TOKEN });
@@ -154,6 +154,55 @@ describe("POST /api/phone-numbers single-add", () => {
       expect(res.json()).toMatchObject({ code: "duplicate" });
       expect(fetchMock).not.toHaveBeenCalled();
       expect(mockPrisma.twilioAccount.upsert).not.toHaveBeenCalled();
+    } finally { unmockFetch(); }
+  });
+
+  it("draft ClientTwilioNumber row is upgraded instead of 409", async () => {
+    mockTwilioFind(REMOTE_HIT);
+    mockPrisma.twilioAccount.upsert.mockResolvedValue({ id: "sub-id", userId: "u1", accountSid: SUB_SID });
+    mockPrisma.phoneNumber.findFirst.mockResolvedValue({
+      id: "pn-draft", userId: "u1", phoneNumber: E164, twilioSid: null, source: "ClientTwilioNumber",
+    });
+    mockPrisma.phoneNumber.update.mockResolvedValue({ id: "pn-draft", phoneNumber: E164, twilioSid: PN_SID });
+    try {
+      const app = await buildApp();
+      const res = await inject(app, {
+        phoneNumber: E164, accountSid: SUB_SID, authToken: SUB_TOKEN, callerNameLookup: true,
+      });
+      expect(res.statusCode).toBe(200);
+      const body = res.json() as { result: { id: string; status: string } };
+      expect(body.result).toMatchObject({ id: "pn-draft", status: "ok" });
+      expect(mockPrisma.phoneNumber.update).toHaveBeenCalledWith(expect.objectContaining({
+        where: { id: "pn-draft" },
+        data: expect.objectContaining({ twilioSid: PN_SID, status: "active", callerNameLookup: true }),
+      }));
+      expect(mockPrisma.phoneNumber.create).not.toHaveBeenCalled();
+    } finally { unmockFetch(); }
+  });
+
+  it("foreign webhook upgrades the draft row with callerNameLookup false", async () => {
+    const fetchMock = mockTwilioFind([{
+      sid: PN_SID, phone_number: E164, voice_url: "https://evil.example.com/voice",
+      status_callback: null, voice_caller_id_lookup: false, friendly_name: "Foreign number",
+    }]);
+    mockPrisma.twilioAccount.upsert.mockResolvedValue({ id: "sub-id", userId: "u1", accountSid: SUB_SID });
+    mockPrisma.phoneNumber.findFirst.mockResolvedValue({
+      id: "pn-draft", userId: "u1", phoneNumber: E164, twilioSid: null, source: "ClientTwilioNumber",
+    });
+    mockPrisma.phoneNumber.update.mockResolvedValue({ id: "pn-draft", phoneNumber: E164, twilioSid: PN_SID });
+    try {
+      const app = await buildApp();
+      const res = await inject(app, {
+        phoneNumber: E164, accountSid: SUB_SID, authToken: SUB_TOKEN, callerNameLookup: true,
+      });
+      expect(res.statusCode).toBe(200);
+      const body = res.json() as { result: { id: string; status: string } };
+      expect(body.result).toMatchObject({ id: "pn-draft", status: "foreign_webhook" });
+      expect(mockPrisma.phoneNumber.update).toHaveBeenCalledWith(expect.objectContaining({
+        where: { id: "pn-draft" },
+        data: expect.objectContaining({ callerNameLookup: false, status: "active" }),
+      }));
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     } finally { unmockFetch(); }
   });
 

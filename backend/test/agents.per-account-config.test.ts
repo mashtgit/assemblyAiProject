@@ -34,7 +34,7 @@ const { mockPrisma } = vi.hoisted(() => ({
       findFirst: vi.fn(), findUnique: vi.fn(), findMany: vi.fn(),
       create: vi.fn(), update: vi.fn(), delete: vi.fn(),
     },
-    phoneNumber: { findFirst: vi.fn(), findUnique: vi.fn() },
+    phoneNumber: { findFirst: vi.fn(), findUnique: vi.fn(), updateMany: vi.fn(), create: vi.fn(), update: vi.fn() },
     twilioAccount: { findUnique: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
     call: { findFirst: vi.fn(), findUnique: vi.fn(), create: vi.fn(), update: vi.fn(), count: vi.fn() },
     gatewayLlmModel: { findUnique: vi.fn() },

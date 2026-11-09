@@ -21,7 +21,7 @@ const VOICES = ["alba","eve","george","jane","jean","mary","michael","anna","cha
 export default function Agents() {
   const [showForm, setShowForm] = useState(false);
   const [agents, setAgents] = useState<Agent[]>([]);
-  const [phones, setPhones] = useState<{ id: string; phoneNumber: string }[]>([]);
+  const [phones, setPhones] = useState<{ id: string; phoneNumber: string; twilioSid: string | null; source?: string }[]>([]);
   const [models, setModels] = useState<{ id: string; name: string; modelId: string }[]>([]);
   const [gatewayModels, setGatewayModels] = useState<{ modelId: string; name: string }[]>([]);
   const [err, setErr] = useState("");
@@ -37,6 +37,7 @@ export default function Agents() {
   const [voice, setVoice] = useState("alba");
   const [llmValue, setLlmValue] = useState("managed"); // managed | gatewayId | customId (id)
   const [defaultNumberId, setDefaultNumberId] = useState("");
+  const [twilioNumber, setTwilioNumber] = useState("");
   const [reserveNumberId, setReserveNumberId] = useState("");
   const [maxConcurrent, setMaxConcurrent] = useState(1);
   const [maxDuration, setMaxDuration] = useState(180);
@@ -100,6 +101,7 @@ export default function Agents() {
     setVoice(a.voice);
     setLlmValue(llmValueFromAgent(a));
     setDefaultNumberId(a.defaultNumberId ?? "");
+    setTwilioNumber(a.clientNumber ? "" : (a.defaultNumber?.phoneNumber ?? ""));
     setReserveNumberId(a.reserveNumberId ?? "");
     setMaxConcurrent(a.maxConcurrentCalls);
     setMaxDuration(a.maxDurationSeconds);
@@ -116,7 +118,7 @@ export default function Agents() {
 
   function resetForm() {
     setName(""); setGreeting(""); setPrompt("");
-    setDefaultNumberId(""); setReserveNumberId("");
+    setDefaultNumberId(""); setTwilioNumber(""); setReserveNumberId("");
     setVoice("alba"); setLlmValue("managed");
     setMaxConcurrent(1); setMaxDuration(180); setFallback("forward"); setCallRecord(false); setCallTranscript(false);
     setDirection("inbound"); setClientNumber(""); setScenario("your_twilio");
@@ -137,6 +139,7 @@ export default function Agents() {
       r.autoDisabled?.length ? `Auto-disabled: ${r.autoDisabled.join(", ")} (no transcript without recording).` : "",
     ].filter(Boolean).join(" ");
     try {
+      const isYourTwilio = direction === "inbound" && scenario === "your_twilio";
       const payload = {
         name: name.trim(),
         greeting: greeting.trim(),
@@ -145,7 +148,8 @@ export default function Agents() {
         ...llm,
         direction,
         clientNumber: direction === "inbound" && scenario === "main" ? (clientNumber.trim() || null) : null,
-        defaultNumberId: defaultNumberId || null,
+        defaultNumber: isYourTwilio ? (twilioNumber.trim() || null) : null,
+        defaultNumberId: isYourTwilio ? null : (defaultNumberId || null),
         reserveNumberId: reserveNumberId || null,
         maxConcurrentCalls: maxConcurrent,
         maxDurationSeconds: maxDuration,
@@ -372,11 +376,13 @@ export default function Agents() {
                 <>
                   <div className="min-w-[220px] flex-1 flex flex-col sm:flex-row gap-4">
                     <div className="min-w-[180px] flex-1">
-                      <label className="block text-sm font-medium mb-1">Default number</label>
-                      <select value={defaultNumberId} onChange={(e) => setDefaultNumberId(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm">
-                        <option value="">—</option>
-                        {phones.map((n) => <option key={n.id} value={n.id}>{n.phoneNumber}</option>)}
-                      </select>
+                      <label className="block text-sm font-medium mb-1">Your Twilio Number</label>
+                      <input
+                        placeholder="+15551111111"
+                        value={twilioNumber}
+                        onChange={(e) => { setTwilioNumber(e.target.value); setDefaultNumberId(""); }}
+                        className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm font-mono"
+                      />
                     </div>
                     <div className="min-w-[180px] flex-1">
                       <label className="block text-sm font-medium mb-1">Reserve number</label>
@@ -386,7 +392,13 @@ export default function Agents() {
                       </select>
                     </div>
                   </div>
-                  <NumberConnect onAdded={(id) => setDefaultNumberId(id)} />
+                  <NumberConnect
+                    onAdded={(id) => setDefaultNumberId(id)}
+                    phone={twilioNumber}
+                    onPhoneChange={setTwilioNumber}
+                    showPhone={false}
+                    existingNumbers={phones}
+                  />
                 </>
               )}
 

@@ -3,6 +3,7 @@ import { messageForBackendError } from "../lib/validators";
 import {
   canAddNumber,
   fieldForBackendField,
+  findConnectedNumber,
   toastForAddResult,
 } from "./NumberConnect";
 
@@ -20,6 +21,18 @@ describe("single-number form validation", () => {
     expect(canAddNumber("+14143386255", SID, "short")).toBe(false);
     expect(canAddNumber("", "", "")).toBe(false);
     expect(canAddNumber("  +14143386255  ", ` ${SID} `, TOKEN)).toBe(true);
+  });
+});
+
+describe("existing number lookup", () => {
+  it("reuses only connected rows; draft and new numbers go through the API", () => {
+    const rows = [
+      { id: "pn1", phoneNumber: "+14143386255", twilioSid: "PN1" },
+      { id: "pn2", phoneNumber: "+14143386256", twilioSid: null },
+    ];
+    expect(findConnectedNumber(rows, "+14143386255")?.id).toBe("pn1");
+    expect(findConnectedNumber(rows, "+14143386256")).toBeUndefined();
+    expect(findConnectedNumber(rows, "+14143386257")).toBeUndefined();
   });
 });
 

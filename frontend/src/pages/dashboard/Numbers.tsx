@@ -125,26 +125,43 @@ export default function Numbers() {
                     <td className="px-4 py-2">
                       {n.source === "callmax" ? (
                         <span className="inline-flex px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 text-xs">Callmax pool</span>
+                      ) : n.source === "ClientRealNumber" ? (
+                        <span className="inline-flex px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 text-xs">Client real number</span>
                       ) : (
                         <span className="inline-flex px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-xs">Your Twilio</span>
                       )}
                     </td>
                     <td className="px-4 py-2">{n.friendlyName ?? "—"}</td>
                     <td className="px-4 py-2">
-                      <label className="flex items-center gap-2">
-                        <input
-                          type="checkbox"
-                          checked={n.callerNameLookup}
-                          onChange={() => toggleLookup(n.id, n.callerNameLookup)}
-                          disabled={togglingLookupId === n.id}
-                          className="w-4 h-4"
-                        />
-                        <span className="text-xs text-slate-500">Enabled</span>
-                      </label>
+                      {n.source === "ClientRealNumber" ? (
+                        <span className="text-xs text-slate-400">—</span>
+                      ) : (
+                        <label className="flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            checked={n.callerNameLookup}
+                            onChange={() => toggleLookup(n.id, n.callerNameLookup)}
+                            disabled={togglingLookupId === n.id}
+                            className="w-4 h-4"
+                          />
+                          <span className="text-xs text-slate-500">Enabled</span>
+                        </label>
+                      )}
                     </td>
                     <td className="px-4 py-2">
-                      {n.twilioSid ? (
-                        <span className="inline-flex px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-xs">Configured</span>
+                      {n.source === "ClientRealNumber" ? (
+                        <span className="text-xs text-slate-400">—</span>
+                      ) : n.source === "ClientTwilioNumber" && !n.twilioSid ? (
+                        <span className="text-xs text-slate-500">Not connected — open the agent to add SID/token</span>
+                      ) : n.twilioSid ? (
+                        <>
+                          <span className="inline-flex px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 text-xs mr-2">Configured</span>
+                          {n.source === "ClientTwilioNumber" && (
+                            <Button size="sm" variant="ghost" onClick={() => reconfigure(n.id)} loading={reconfiguringId === n.id} disabled={reconfiguringId === n.id}>
+                              Check webhook
+                            </Button>
+                          )}
+                        </>
                       ) : (
                         <>
                           <span className="inline-flex px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 text-xs mr-2">Not configured</span>

@@ -3,6 +3,17 @@ import type { Config } from "../config.js";
 
 type LlmEntry = { base_url: string; model: string; api_key: string };
 
+// Exact hosts of the AssemblyAI LLM Gateway (US + EU). Everything else is a
+// custom OpenAI-compatible provider and uses Bearer auth.
+const AAI_GATEWAY_HOSTS = new Set(["llm-gateway.assemblyai.com", "llm-gateway.eu.assemblyai.com"]);
+function isAaiGateway(baseUrl: string): boolean {
+  try {
+    return AAI_GATEWAY_HOSTS.has(new URL(baseUrl).hostname);
+  } catch {
+    return false;
+  }
+}
+
 // Subset of the Fastify logger used for AAI diagnostics. `console` satisfies
 // it too, so unit tests and scripts can pass a trivial logger or nothing.
 export type AaiLogger = Pick<FastifyBaseLogger, "info" | "warn" | "error">;
@@ -38,39 +49,52 @@ export const END_CALL_TOOL = {  type: "function" as const,
   timeout_seconds: 30,
 };
 
-// Fail-fast probe: a stored agent whose `llm` points at the LLM Gateway is mute
-// when the account can't use that model (free plan, missing opt-in, wrong region)
-// — the greeting still plays (TTS-only) and the failure is otherwise silent.
-// One tiny chat-completion call per create/update surfaces it as a loud publish
-// error instead of a dead phone agent. Only the first entry is probed: the
-// Voice Agent API accepts a single `llm` config today.
+// Fail-fast probe: a stored agent whose `llm` cannot answer is mute when a call
+// comes in — the greeting still plays (TTS-only) and the failure is otherwise
+// silent. One tiny chat-completion call per create/update surfaces it as a loud
+// publish error instead of a dead phone agent. Only the first entry is probed:
+// the Voice Agent API accepts a single `llm` config today.
+// The AAI LLM Gateway takes the raw key; custom providers (OpenRouter, OpenAI…)
+// must be OpenAI-compatible, whose convention is `Authorization: Bearer <key>`.
 export async function verifyGatewayLlmAccess(llm: LlmEntry[]): Promise<void> {
   const entry = llm[0];
   if (!entry) return;
+  const gateway = isAaiGateway(entry.base_url);
+  const auth = gateway ? entry.api_key : `Bearer ${entry.api_key}`;
   let res: Response;
   try {
     res = await fetch(`${entry.base_url.replace(/\/+$/, "")}/chat/completions`, {
       method: "POST",
-      headers: { "content-type": "application/json", authorization: entry.api_key },
+      headers: { "content-type": "application/json", authorization: auth },
       body: JSON.stringify({
         model: entry.model,
         messages: [{ role: "user", content: "ok" }],
         max_tokens: 5,
       }),
+      // user-controlled URL: never follow a redirect (SSRF into the private network)
+      redirect: "error",
       signal: AbortSignal.timeout(15_000),
     });
   } catch (err) {
     throw new Error(
-      `LLM Gateway probe for model "${entry.model}" failed to reach ${entry.base_url}: ${String((err as Error)?.message ?? err)}`,
+      `${gateway ? "LLM Gateway" : "Custom LLM"} probe for model "${entry.model}" failed to reach ${entry.base_url}: ${String((err as Error)?.message ?? err)}`,
     );
   }
   if (res.ok) return;
   const txt = await res.text().catch(() => "");
+  if (gateway) {
+    throw new Error(
+      `AssemblyAI account has no usable access to LLM Gateway model "${entry.model}" ` +
+        `(probe ${res.status}: ${txt.slice(0, 200)}). ` +
+        `Check the billing plan (Gateway is unavailable on free accounts), ` +
+        `Data Controls opt-ins, and that the API key region matches ${entry.base_url}. ` +
+        `The agent would otherwise be mute after its greeting.`,
+    );
+  }
   throw new Error(
-    `AssemblyAI account has no usable access to LLM Gateway model "${entry.model}" ` +
+    `Custom LLM probe for model "${entry.model}" failed against ${entry.base_url} ` +
       `(probe ${res.status}: ${txt.slice(0, 200)}). ` +
-      `Check the billing plan (Gateway is unavailable on free accounts), ` +
-      `Data Controls opt-ins, and that the API key region matches ${entry.base_url}. ` +
+      `Check the provider API key, model id and base URL. ` +
       `The agent would otherwise be mute after its greeting.`,
   );
 }

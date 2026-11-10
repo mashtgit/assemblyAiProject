@@ -14,6 +14,42 @@ describe("verifyGatewayLlmAccess", () => {
     const [url, init] = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0] as [string, RequestInit];
     expect(url).toBe("https://llm-gateway.assemblyai.com/v1/chat/completions");
     expect(JSON.parse(String(init.body)).model).toBe("gpt-5-mini");
+    // AAI convention: raw key, no Bearer prefix
+    expect((init.headers as Record<string, string>).authorization).toBe("test-key");
+  });
+
+  it("sends Bearer auth for OpenAI-compatible custom providers", async () => {
+    const custom = [{ base_url: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini", api_key: "sk-or-test" }] as never;
+    globalThis.fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify({ choices: [] }), { status: 200 })) as unknown as typeof fetch;
+    await expect(verifyGatewayLlmAccess(custom)).resolves.toBeUndefined();
+    const [, init] = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0] as [string, RequestInit];
+    expect((init.headers as Record<string, string>).authorization).toBe("Bearer sk-or-test");
+    // user-controlled URL: redirects must not be followed (SSRF)
+    expect(init.redirect).toBe("error");
+  });
+
+  it("custom-provider denial is reported as a provider error, not an AssemblyAI account error", async () => {
+    const custom = [{ base_url: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini", api_key: "sk-or-test" }] as never;
+    globalThis.fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(
+        JSON.stringify({ error: { message: "Missing Authentication header", code: 401 } }),
+        { status: 401 },
+      )) as unknown as typeof fetch;
+    let msg = "";
+    try { await verifyGatewayLlmAccess(custom); } catch (e) { msg = (e as Error).message; }
+    expect(msg).toMatch(/Custom LLM probe/);
+    expect(msg).toContain("https://openrouter.ai/api/v1");
+    expect(msg).not.toMatch(/AssemblyAI account|billing plan|Data Controls/);
+  });
+
+  it("custom-provider network failure is not reported as an LLM Gateway failure", async () => {
+    const custom = [{ base_url: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini", api_key: "sk-or-test" }] as never;
+    globalThis.fetch = vi.fn().mockRejectedValueOnce(new Error("ENOTFOUND")) as unknown as typeof fetch;
+    let msg = "";
+    try { await verifyGatewayLlmAccess(custom); } catch (e) { msg = (e as Error).message; }
+    expect(msg).toMatch(/Custom LLM probe .* failed to reach https:\/\/openrouter\.ai\/api\/v1/);
+    expect(msg).not.toMatch(/LLM Gateway/);
   });
 
   it("throws an actionable error when the account has no access", async () => {

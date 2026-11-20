@@ -1,22 +1,45 @@
-AssemblyAI предоставляет `Voice Agent API` — это speech-to-speech решение, которое объединяет в одном эндпоинте:
+# FAQ — CallMax Voice Stack
 
-STT (Speech-to-Text) — Universal-3.5 Pro Streaming
-LLM — интеграция с OpenAI, Anthropic, Google и др.
-TTS (Text-to-Speech) — Rime, Cartesia, ElevenLabs и др.
-Управление диалогом (turn detection)
-Это полный стек для голосовых агентов в реальном времени.
+## Какой голосовой стек используется?
 
-Подробнее: https://www.assemblyai.com/docs/voice-agents/voice-agent-api, и https://www.assemblyai.com/docs/voice-agents/best-practices
+Twilio Media Streams → AssemblyAI STT `assemblyai-stt-3-7-realtime-agent` → LLM Gateway (default `gemini-3.6-flash`) или custom OpenAI-compatible LLM → TTS.
 
-LLM — 3 варианта:
+Voice Agent API (speech-to-speech) **retired**. Он остаётся только как legacy-путь за `VOICE_ENGINE=legacy` для отката.
 
-**Managed model** (по умолчанию) — AssemblyAI предоставляет свою модель, ничего настраивать не нужно.
-**LLM Gateway** — используете Claude, GPT, Gemini и др. через один AssemblyAI API ключ, без отдельных аккаунтов у провайдеров.
-**custum LLM** — указываете свой OpenAI-compatible endpoint + свой api_key провайдера.
+## Какие LLM можно выбрать?
 
-TTS — AssemblyAI предоставляет голоса (например alba) без необходимости подключать сторонние аккаунты.
+- **`gateway`** — AssemblyAI LLM Gateway, default `gemini-3.6-flash`; авторизация — AssemblyAI key (raw, без `Bearer`).
+- **`custom`** — любой OpenAI-compatible endpoint (OpenRouter и т.п.); ключ хранится encrypted в `ExternalLlmModel`, авторизация — `Bearer`.
 
-Итого: можно обойтись только одним AssemblyAI ключом.
+`managed` удалён: AssemblyAI больше не управляет LLM внутри Voice Agent API.
 
-**Voice Agent API Price**: $4.50/hr
-Подключение по WebSocket: Оплата начисляется за все время, пока открыт сеанс (WebSocket).
+## Как работает TTS?
+
+- **Default:** `assemblyai-tts-1` — EN/ES/DE/FR/IT/PT. `language` задаётся на WebSocket-сессию; для смены языка внутри звонка открывается сессия на язык.
+- **Custom:** Gemini `gemini-3.8-flash-tts` / `gemini-3.8-flash-lite-tts` — 130 языков, авто-определение языка, `audio/mulaw` 8 kHz. Это платформенная модель CallMax: ключ один, лежит в Railway, клиенты выбирают готовую модель из списка.
+- `Agent.voice = null` = Auto: для AAI — голос по умолчанию для языка; для Gemini — `Kore`.
+- Голоса провайдеров не смешиваются: AAI `aai-*` нельзя отправлять в Gemini, Gemini-имена — в AAI.
+
+## Как определяется язык ответа?
+
+STT работает с `language_detection=true`. Язык ответа = язык последней финальной реплики. В LLM добавляется per-turn инструкция `Reply in <language>`.
+
+AAI TTS не поддерживает RU/AR. Если у агента есть custom Gemini TTS — используется он; иначе English fallback + warning в логе.
+
+## Где хранятся ключи?
+
+Twilio- и LLM-ключи — AES-256-GCM в БД (`SESSION_SECRET`), наружу отдаётся только `last4`. Ключ Gemini TTS — платформенный: один секрет `GEMINI_PLATFORM_API` в Railway (в БД и в ответах API его нет). Клиентских TTS-ключей и service-account JSON нет.
+
+## Что с записью и транскрипцией?
+
+Запись (`callmax-rec`) и batch-транскрипция (`callmax-trx`) — на стороне Twilio, каскад их не меняет. Каналы: 1=customer, 2=agent. Живой STT — отдельный поток, не источник истины для Analytics.
+
+## Где цены?
+
+Не хардкодить: смотреть актуальные AssemblyAI pricing и Twilio pricing. Старая цена Voice Agent API `$4.50/hr` к каскаду не применяется.
+
+## Ссылки
+
+- План: `docs/superpowers/plans/2026-11-18-voice-cascade-and-tts-config.md`
+- Стратегия: `docs/research/2026-11-18-voice-stack-migration-strategy.md`
+- AssemblyAI docs: https://www.assemblyai.com/docs

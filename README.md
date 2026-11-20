@@ -1,7 +1,11 @@
-# CallCenter AI — мультитенантный SaaS для голосовых ИИ-агентов
+# `CallMax` — мультитенантный SaaS для голосовых ИИ-агентов (phone call agents).
 
 ## Идея
-Платформа для колл-центров: AssemblyAI Voice Agent API + подключаете свой Twilio-аккаунт → создаёте кампании обзвона → голосовые агенты на AssemblyAI принимают входящие и совершают исходящие звонки.
+Платформа для колл-центров и для малово бизнеса: подключаете свой Twilio-аккаунт → создаёте голосовых агентов → они принимают входящие звонки (outbound отложен). 
+Голосовой стек — два варианта:
+- 1. assemblyai-stt-3-7-realtime-agent + LLM Gateway + assemblyai-tts-1
+- 2. assemblyai-stt-3-7-realtime-agent + LLM Gateway + `custum TTS` (Gemini 3.8 Flash TTS).
+`custum TTS` (по умолчанию Gemini 3.8 Flash TTS) предоставляется приложением `CallMax`.
 
 ## Цель
 Дать бизнесу «колл-центр в коробке» без DevOps: сам Twilio, сам агент, своя аналитика. Мультиаренда — каждый клиент изолирован.
@@ -14,8 +18,8 @@
 | **Backend** | Fastify (Node/TS), Prisma ORM, PostgreSQL (Railway) |
 | **Frontend** | React 19, Vite, Tailwind v4, React Router v7 |
 | **Auth** | Google OAuth (server-side cookie sessions, httpOnly, SameSite=None) |
-| **Voice AI** | AssemblyAI Voice Agent API (WebSocket, `audio/pcmu` 8kHz для телефонии) |
-| **Telephony** | Twilio (Connect OAuth, Voice API) — *планируется* |
+| **Voice AI** | AssemblyAI STT 3.7 + LLM Gateway/custom + TTS (AAI TTS-1 / Gemini 3.8 TTS) |
+| **Telephony** | Twilio Voice + Media Streams (bidirectional, μ-law 8 kHz) |
 | **Infra** | Railway (backend + Postgres), Cloudflare Pages (frontend) |
 
 ---
@@ -42,7 +46,16 @@ assemblyai/
 **Ключевые потоки:**
 1. **Auth**: `/login` → Google OAuth → Railway `/auth/google/callback` → upsert User → cookie → redirect `/dashboard`
 2. **Dashboard**: protected routes (`RequireAuth`), сайдбар навигации, `/auth/me` для проверки сессии
-3. **Voice Agent** (в разработке): Twilio webhook → AssemblyAI Voice Agent WS → транскрипция/LLM/TTS в реальном времени
+3. **Voice cascade:** Twilio webhook → Media Streams → STT 3.7 → LLM Gateway/custom → TTS → Twilio media. Legacy Voice Agent API — только за `VOICE_ENGINE=legacy`.
+
+### Голосовая архитектура (2026-11-18)
+
+- **STT:** `assemblyai-stt-3-7-realtime-agent`, `pcm_mulaw`/8000, `mode=balanced`, `language_detection=true`.
+- **LLM:** LLM Gateway (`gemini-3.6-flash` по умолчанию) или custom OpenAI-compatible. `managed` удалён.
+- **TTS:** default `assemblyai-tts-1` (EN/ES/DE/FR/IT/PT); custom Gemini `gemini-3.8-flash-tts` (130 языков, `audio/mulaw` 8k) — платформенная модель CallMax; ключ хранится в Railway `GEMINI_PLATFORM_API`, в БД и в API его нет.
+- **Язык:** определяется по последней финальной реплике; для AAI TTS — отдельная сессия на язык.
+- **Voice Agent API retired:** не добавлять новый код на `agents.assemblyai.com`; только legacy-путь для отката.
+- **План:** `docs/superpowers/plans/2026-11-18-voice-cascade-and-tts-config.md`.
 
 ---
 
@@ -56,6 +69,10 @@ assemblyai/
   - `FRONTEND_URL` = `https://callmax.pages.dev` (для CORS и cookie SameSite)
   - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`
   - `SESSION_SECRET`, `SESSION_TTL_SECONDS=604800`
+  - `PUBLIC_BASE_URL=https://backend-callmax-env.up.railway.app`
+  - `ASSEMBLYAI_API_KEY`, `VOICE_ENGINE=byo` (после cutover; `legacy` — глобальный откат)
+  - `AAI_STREAMING_HOST=streaming.us.assemblyai.com`, `AAI_TTS_HOST=tts.us.assemblyai.com`, `AAI_LLM_GATEWAY_URL=https://llm-gateway.assemblyai.com/v1`, `AAI_STT_MODE=balanced`
+  - `AAI_ENDPOINT_HOST=agents.us.assemblyai.com` — только legacy Voice Agent
 - **Ручной деплой**: `railway up --service backend --detach` (GitHub авто-деплой настроен, но был нестабилен)
 
 ### Frontend (Cloudflare Pages)
@@ -123,19 +140,21 @@ cd frontend; npm run dev               # :5173 (proxy /auth/* -> localhost:3000)
 
 ---
 
-## Текущий статус (сен 2026)
-- ✅ Google OAuth — полный цикл работает
-- ✅ Dashboard — навигация, guards, logout (не тестирован на проде)
-- ✅ Railway backend — деплоится, миграции применяются
-- ✅ Cloudflare Pages — фронтенд задеплоен, авто-деплой настроен
-- ✅ **Twilio webhooks (voice + status + Caller Name Lookup) — автонастройка при добавлении номера через `POST /api/phone-numbers`**
+## Текущий статус (ноя 2026)
+- ✅ Google OAuth, Dashboard, Railway backend, Cloudflare Pages.
+- ✅ Twilio webhooks + номера + recording/transcript.
+- 🔄 **Voice cascade migration** — план `docs/superpowers/plans/2026-11-18-voice-cascade-and-tts-config.md`; legacy Voice Agent API пока работает за `VOICE_ENGINE=legacy`.
 
 ---
 
 ## Twilio Phone Numbers — один номер + его SID/token
 
-Каждый номер добавляется отдельно через `/dashboard/Numbers` (или `POST /api/phone-numbers`)
-вместе со своим Twilio Account SID + Auth Token — master или любого sub-аккаунта.
+Зарегистрированные пользователи создают конфигурацию `call AI Agent` на панели управления.
+Есть два варианта добавления номера:
+
+- 1. Пользователь добавляет номер из своей учетной записи twilio, вместе со своим Twilio Account SID + Auth Token — master или любого sub-аккаунта.
+- 2. Пользователь добавляет свой реальный номер и настраивает переадресацию вызовов на своем смартфоне. Номер для переадресации вызовов предоставляется приложением `CallMax`.
+
 Отдельного блока «сохранить SID/token» больше нет: креды хранятся per-номер
 (`TwilioAccount` 1→N на юзера), бэкенд **автоматически**:
 
@@ -163,5 +182,7 @@ cd frontend; npm run dev               # :5173 (proxy /auth/* -> localhost:3000)
 ## Полезные ссылки
 - **Railway проект**: `0fe2509b-120a-4bae-8077-62c9633772e4` (env `callmax env`)
 - **Cloudflare Pages**: проект `callmax` (аккаунт Mashtmsc@gmail.com)
-- **AssemblyAI Voice Agent**: `wss://agents.assemblyai.com/v1/ws` (US, `audio/pcmu`)
-- **Session memory**: `.opencode/session-memory.md` (история ключевых решений)
+- **AssemblyAI voice (current)**: STT `wss://streaming.us.assemblyai.com/v3/ws`, TTS `wss://tts.us.assemblyai.com/v1/ws`, Gateway `https://llm-gateway.assemblyai.com/v1`
+- **Legacy Voice Agent (rollback only)**: `wss://agents.us.assemblyai.com/v1/ws`
+- **Session memory**: `.opencode/session-memory.md` (краткая память решений)
+- **Voice plan**: `docs/superpowers/plans/2026-11-18-voice-cascade-and-tts-config.md`

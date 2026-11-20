@@ -1,11 +1,13 @@
 {
-  "version": 1,
+  "version": 2,
   "skills": {
     "assemblyai": {
       "source": "AssemblyAI/assemblyai-skill",
+      "commit": "f584ec557e97ca9ce8151ec4d3b6e2ec8e3ade75",
       "sourceType": "github",
       "skillPath": "skills/assemblyai/SKILL.md",
-      "computedHash": "2970a2a1a53bf339cc39443e809d559d400dd2d8f7c3c8f7ce1c4511d9e64327"
+      "computedHash": "e61503d2a26f20303826484975238d28f8a78304d0e9fdfea14d2dc5043c012e",
+      "installMode": "copy"
     }
   }
 }

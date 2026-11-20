@@ -3,36 +3,72 @@ import type { Config } from "../config.js";
 import { prisma } from "../db/client.js";
 import { authGuard } from "../auth/middleware.js";
 import { decrypt } from "../utils/crypto.js";
-import { createAssemblyAgent, END_CALL_TOOL, updateAssemblyAgent, deleteAssemblyAgent, ensureRemoteAgent, remoteSyncNeeded } from "../assemblyai/client.js";
+import { deleteAssemblyAgent } from "../assemblyai/client.js";
+import { verifyGatewayLlmAccess } from "../voice/llm/verify.js";
 import { isAllowedGatewayModelId } from "../assemblyai/gatewayModels.js";
 import { ensureRecordingConfig, ensureTranscriptionConfig, resolveMediaFlags } from "../twilio/voiceConfigs.js";
 import { resolveCredsForNumber } from "../twilio/resolveCreds.js";
 import { resolveClientTwilioNumber, syncAgentNumberSources } from "../agents/numberSources.js";
 import { normalizeE164, type ValidationError } from "../validators/twilio.js";
-
-const VOICES = new Set([
-  "alba","eve","george","jane","jean","mary","michael","anna","charles","paul","vera","giovanni","lola","juergen","rafael","estelle",
-]);
+import { isAaiTtsLanguage, normalizeVoice, type TtsProvider } from "../voice/catalog.js";
 
 const FALLBACKS = new Set(["forward","agent_pool","queue","voicemail"]);
 const DIRECTIONS = new Set(["inbound","outbound"]);
-const LLM_MODES = new Set(["managed","gateway","custom"]);
+const LLM_MODES = new Set(["gateway","custom"]);
+const DEFAULT_GATEWAY_MODEL = "gemini-3.6-flash";
+
+type ResolvedLlm = { base_url: string; model: string; api_key: string; is_gateway: boolean };
 
 function buildLlm(
   agent: { llmMode: string; llmGatewayModelId: string | null; externalLlmModelId: string | null },
   external: { baseUrl: string; modelId: string; apiKeyEnc: string } | null,
   config: Config
-): { base_url: string; model: string; api_key: string }[] {
-  if (agent.llmMode === "managed") return [];
-  if (agent.llmMode === "gateway" && agent.llmGatewayModelId) {
-    // ponytail: use gateway endpoint, api_key = ASSEMBLYAI_API_KEY
-    return [{ base_url: "https://llm-gateway.assemblyai.com/v1", model: agent.llmGatewayModelId, api_key: config.assemblyAiApiKey }];
+): ResolvedLlm | null {
+  if (agent.llmMode === "gateway") {
+    return {
+      base_url: config.aaiLlmGatewayBaseUrl ?? "https://llm-gateway.assemblyai.com/v1",
+      model: agent.llmGatewayModelId ?? DEFAULT_GATEWAY_MODEL,
+      api_key: config.assemblyAiApiKey,
+      is_gateway: true,
+    };
   }
   if (agent.llmMode === "custom" && external) {
-    const key = decrypt(external.apiKeyEnc, config.sessionSecret);
-    return [{ base_url: external.baseUrl, model: external.modelId, api_key: key }];
+    return {
+      base_url: external.baseUrl,
+      model: external.modelId,
+      api_key: decrypt(external.apiKeyEnc, config.sessionSecret),
+      is_gateway: false,
+    };
   }
-  return [];
+  return null;
+}
+
+function providerFor(ttsConfig: { provider: string } | null | undefined): TtsProvider {
+  return ttsConfig?.provider === "gemini" ? "gemini" : "assemblyai";
+}
+
+function parseLanguageCodes(raw: unknown): { codes: string[] } | { error: string } {
+  if (!Array.isArray(raw)) return { error: "languageCodes must be an array" };
+  const codes = [...new Set(raw.map((v) => String(v).trim().toLowerCase()).filter(Boolean))];
+  if (codes.length > 10) return { error: "languageCodes max 10" };
+  if (codes.some((c) => !/^[a-z]{2}$/.test(c))) return { error: "languageCodes must be ISO 639-1 (e.g. en, it)" };
+  return { codes };
+}
+
+function parseKeyterms(raw: unknown): { keyterms: string[] } | { error: string } {
+  if (!Array.isArray(raw)) return { error: "keyterms must be an array" };
+  const keyterms = [...new Set(raw.map((v) => String(v).trim()).filter(Boolean))];
+  if (keyterms.length > 100) return { error: "keyterms max 100" };
+  if (keyterms.some((t) => t.length > 50)) return { error: "each keyterm max 50 chars" };
+  return { keyterms };
+}
+
+function aaiLanguageWarnings(provider: TtsProvider, codes: string[]): string[] {
+  if (provider !== "assemblyai") return [];
+  const unsupported = codes.filter((c) => !isAaiTtsLanguage(c));
+  return unsupported.length
+    ? [`AssemblyAI TTS-1 supports en/es/de/fr/it/pt only; ${unsupported.join(", ")} will fall back to Gemini (if configured) or English.`]
+    : [];
 }
 
 async function isGatewayModelAllowed(modelId: string): Promise<boolean> {
@@ -45,35 +81,20 @@ async function isGatewayModelAllowed(modelId: string): Promise<boolean> {
   return isAllowedGatewayModelId(modelId);
 }
 
-// Publish DB patch: assemblyAgentId changes ONLY when the remote agent was
-// recreated (stale 404). A plain update keeps the id — the number binding and
-// call routing depend on it.
-export function buildPublishUpdate(
-  snapshot: Record<string, unknown>,
-  ensured: { id: string; recreated: boolean },
-): Record<string, unknown> {
-  const data: Record<string, unknown> = {
-    status: "active",
-    publishedConfig: { ...snapshot, assemblyAgentId: ensured.id } as never,
-    publishedAt: new Date(),
-  };
-  if (ensured.recreated) data.assemblyAgentId = ensured.id;
-  return data;
-}
-
+// Publish snapshot is local-only now: publishing no longer touches AssemblyAI.
 export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, { config }) => {
   app.get("/api/agents", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req) => {
     const list = await prisma.agent.findMany({
       where: { userId: req.userId! },
       orderBy: { createdAt: "desc" },
-      include: { defaultNumber: true, reserveNumber: true, externalLlmModel: { select: { id: true, name: true, modelId: true } } },
+      include: { defaultNumber: true, reserveNumber: true, ttsConfig: true, externalLlmModel: { select: { id: true, name: true, modelId: true } } },
     });
     return { agents: list };
   });
 
   app.get("/api/agents/:id", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
     const { id } = req.params as { id: string };
-    const agent = await prisma.agent.findFirst({ where: { id, userId: req.userId! }, include: { defaultNumber: true, reserveNumber: true, externalLlmModel: { select: { id: true, name: true, modelId: true, baseUrl: true } } } });
+    const agent = await prisma.agent.findFirst({ where: { id, userId: req.userId! }, include: { defaultNumber: true, reserveNumber: true, ttsConfig: true, externalLlmModel: { select: { id: true, name: true, modelId: true, baseUrl: true } } } });
     if (!agent) return reply.code(404).send({ error: "not found" });
     return { agent };
   });
@@ -83,10 +104,15 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     const name = String(b.name ?? "").trim();
     const systemPrompt = String(b.systemPrompt ?? "").trim();
     const greeting = String(b.greeting ?? "").trim();
-    const voice = String(b.voice ?? "alba").trim();
-    const llmMode = String(b.llmMode ?? "managed").trim();
-    const llmGatewayModelId = b.llmGatewayModelId ? String(b.llmGatewayModelId).trim() : null;
+    const voiceRaw = b.voice === undefined || b.voice === null || String(b.voice).trim() === "" ? null : String(b.voice).trim();
+    const llmMode = String(b.llmMode ?? "gateway").trim();
+    const llmGatewayModelId = llmMode === "gateway"
+      ? (b.llmGatewayModelId ? String(b.llmGatewayModelId).trim() : DEFAULT_GATEWAY_MODEL)
+      : null;
     const externalLlmModelId = b.externalLlmModelId ? String(b.externalLlmModelId).trim() : null;
+    const ttsConfigId = b.ttsConfigId ? String(b.ttsConfigId).trim() : null;
+    const langParse = b.languageCodes !== undefined ? parseLanguageCodes(b.languageCodes) : { codes: [] as string[] };
+    const keytermsParse = b.keyterms !== undefined ? parseKeyterms(b.keyterms) : { keyterms: [] as string[] };
     const defaultNumberId = b.defaultNumberId ? String(b.defaultNumberId).trim() : null;
     const reserveNumberId = b.reserveNumberId ? String(b.reserveNumberId).trim() : null;
     const maxConcurrentCalls = Number(b.maxConcurrentCalls ?? 1);
@@ -106,9 +132,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     if (!name) return reply.code(400).send({ error: "name required" });
     if (!systemPrompt) return reply.code(400).send({ error: "systemPrompt required" });
     if (!greeting) return reply.code(400).send({ error: "greeting required" });
-    if (!VOICES.has(voice)) return reply.code(400).send({ error: `voice must be one of ${[...VOICES].join(", ")}` });
     if (!LLM_MODES.has(llmMode)) return reply.code(400).send({ error: "llmMode invalid" });
-    if (llmMode === "gateway" && !llmGatewayModelId) return reply.code(400).send({ error: "llmGatewayModelId required for gateway" });
     if (llmMode === "gateway" && llmGatewayModelId && !(await isGatewayModelAllowed(llmGatewayModelId))) {
       return reply.code(400).send({ error: `unknown gateway model ${llmGatewayModelId}`, code: "unknown_gateway_model" });
     }
@@ -117,6 +141,16 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       const ex = await prisma.externalLlmModel.findFirst({ where: { id: externalLlmModelId, userId: req.userId! } });
       if (!ex) return reply.code(400).send({ error: "externalLlmModel not found" });
     }
+    if ("error" in langParse) return reply.code(400).send({ error: langParse.error });
+    if ("error" in keytermsParse) return reply.code(400).send({ error: keytermsParse.error });
+    const ttsConfig = ttsConfigId ? await prisma.ttsConfig.findUnique({ where: { id: ttsConfigId } }) : null;
+    if (ttsConfigId && !ttsConfig) return reply.code(400).send({ error: "ttsConfig not found" });
+    const provider = providerFor(ttsConfig);
+    const voice = voiceRaw === null ? null : normalizeVoice(provider, voiceRaw);
+    if (voiceRaw !== null && voice === null) {
+      return reply.code(400).send({ error: `voice "${voiceRaw}" is not available for ${provider} TTS` });
+    }
+    const warnings = aaiLanguageWarnings(provider, langParse.codes);
     if (!FALLBACKS.has(fallbackStrategy)) return reply.code(400).send({ error: "fallbackStrategy invalid" });
     if (!DIRECTIONS.has(direction)) return reply.code(400).send({ error: "direction must be inbound or outbound" });
     if (!Number.isInteger(maxConcurrentCalls) || maxConcurrentCalls < 1 || maxConcurrentCalls > 10) return reply.code(400).send({ error: "maxConcurrentCalls 1-10" });
@@ -184,6 +218,9 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
         llmMode,
         llmGatewayModelId: llmMode === "gateway" ? llmGatewayModelId : null,
         externalLlmModelId: llmMode === "custom" ? externalLlmModelId : null,
+        ttsConfigId,
+        languageCodes: langParse.codes,
+        keyterms: keytermsParse.keyterms,
         defaultNumberId: resolvedDefaultNumberId,
         reserveNumberId,
         maxConcurrentCalls,
@@ -196,18 +233,19 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
         status: "draft",
       },
     });
-    return { agent, autoEnabled: resolved.autoEnabled, autoDisabled: resolved.autoDisabled };
+    return { agent, autoEnabled: resolved.autoEnabled, autoDisabled: resolved.autoDisabled, warnings };
   });
 
   app.put("/api/agents/:id", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
     const { id } = req.params as { id: string };
-    const existing = await prisma.agent.findFirst({ where: { id, userId: req.userId! } });
+    const existing = await prisma.agent.findFirst({ where: { id, userId: req.userId! }, include: { ttsConfig: true } });
     if (!existing) return reply.code(404).send({ error: "not found" });
 
     const b = req.body as Record<string, unknown>;
     // allow partial updates — reuse validation but optional
     const updates: Record<string, unknown> = {};
     const mediaAuto = { autoEnabled: [] as string[], autoDisabled: [] as string[] };
+    const warnings: string[] = [];
 
     if (b.name !== undefined) {
       const v = String(b.name).trim();
@@ -224,20 +262,51 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       if (!v) return reply.code(400).send({ error: "greeting empty" });
       updates.greeting = v;
     }
+    let targetProvider: TtsProvider = providerFor((existing as { ttsConfig?: { provider: string } | null }).ttsConfig);
+    if (b.ttsConfigId !== undefined) {
+      const tid = b.ttsConfigId ? String(b.ttsConfigId).trim() : null;
+      if (tid) {
+        const row = await prisma.ttsConfig.findUnique({ where: { id: tid } });
+        if (!row) return reply.code(400).send({ error: "ttsConfig not found" });
+        updates.ttsConfigId = tid;
+        targetProvider = providerFor(row);
+      } else {
+        updates.ttsConfigId = null;
+        targetProvider = "assemblyai";
+      }
+    }
     if (b.voice !== undefined) {
-      const v = String(b.voice).trim();
-      if (!VOICES.has(v)) return reply.code(400).send({ error: "voice invalid" });
+      const raw = b.voice === null || String(b.voice).trim() === "" ? null : String(b.voice).trim();
+      const v = raw === null ? null : normalizeVoice(targetProvider, raw);
+      if (raw !== null && v === null) {
+        return reply.code(400).send({ error: `voice "${raw}" is not available for ${targetProvider} TTS` });
+      }
       updates.voice = v;
+    } else if (updates.ttsConfigId !== undefined) {
+      const currentVoice = (existing as { voice?: string | null }).voice ?? null;
+      if (currentVoice && !normalizeVoice(targetProvider, currentVoice)) {
+        updates.voice = null;
+        warnings.push(`Voice "${currentVoice}" is not available for ${targetProvider} TTS — reset to Auto.`);
+      }
+    }
+    if (b.languageCodes !== undefined) {
+      const parsed = parseLanguageCodes(b.languageCodes);
+      if ("error" in parsed) return reply.code(400).send({ error: parsed.error });
+      updates.languageCodes = parsed.codes;
+      warnings.push(...aaiLanguageWarnings(targetProvider, parsed.codes));
+    }
+    if (b.keyterms !== undefined) {
+      const parsed = parseKeyterms(b.keyterms);
+      if ("error" in parsed) return reply.code(400).send({ error: parsed.error });
+      updates.keyterms = parsed.keyterms;
     }
     if (b.llmMode !== undefined) {
       const v = String(b.llmMode).trim();
       if (!LLM_MODES.has(v)) return reply.code(400).send({ error: "llmMode invalid" });
       updates.llmMode = v;
       // clear dependent fields if mode changed
-      if (v === "managed") { updates.llmGatewayModelId = null; updates.externalLlmModelId = null; }
       if (v === "gateway") {
-        const gid = b.llmGatewayModelId ? String(b.llmGatewayModelId).trim() : null;
-        if (!gid) return reply.code(400).send({ error: "llmGatewayModelId required" });
+        const gid = b.llmGatewayModelId ? String(b.llmGatewayModelId).trim() : DEFAULT_GATEWAY_MODEL;
         if (!(await isGatewayModelAllowed(gid))) {
           return reply.code(400).send({ error: `unknown gateway model ${gid}`, code: "unknown_gateway_model" });
         }
@@ -375,81 +444,19 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       updates.status = v;
     }
 
-    let updated = await prisma.agent.update({ where: { id }, data: updates });
-
-    // ponytail: any edit on a published agent syncs the remote config (remoteSyncNeeded).
-    // The stored agent only holds prompt/voice/llm/tools — local-only fields make the
-    // sync PUT a harmless no-op that also refreshes publishedConfig.
-    if (existing.assemblyAgentId) {
-      if (remoteSyncNeeded(updates)) {
-        const fresh = await prisma.agent.findUnique({ where: { id }, include: { externalLlmModel: true, defaultNumber: true, reserveNumber: true } });
-        if (fresh) {
-          const llm = buildLlm(fresh as never, fresh.externalLlmModel as never, config);
-          try {
-            // self-healing: stale assemblyAgentId (404) -> recreate remotely, persist new id
-            const ensured = await ensureRemoteAgent(config, existing.assemblyAgentId, {
-              name: fresh.name,
-              systemPrompt: fresh.systemPrompt,
-              greeting: fresh.greeting,
-              voice: fresh.voice,
-              llm,
-              tools: [END_CALL_TOOL],
-            }, undefined, { log: req.log });
-            // store snapshot without api_key
-            const snapshot = {
-              name: fresh.name,
-              system_prompt: fresh.systemPrompt,
-              greeting: fresh.greeting,
-              voice: fresh.voice,
-              llm: llm.map((e) => ({ base_url: e.base_url, model: e.model })),
-              input: { format: { encoding: "audio/pcmu" } },
-              output: { format: { encoding: "audio/pcmu" } },
-              defaultNumber: fresh.defaultNumber?.phoneNumber ?? null,
-              reserveNumber: fresh.reserveNumber?.phoneNumber ?? null,
-              maxConcurrentCalls: fresh.maxConcurrentCalls,
-              fallbackStrategy: fresh.fallbackStrategy,
-              callRecord: fresh.callRecord,
-              callTranscript: fresh.callTranscript,
-              maxDurationSeconds: fresh.maxDurationSeconds,
-              assemblyAgentId: ensured.id,
-              updatedAt: new Date().toISOString(),
-            };
-            const patch: Record<string, unknown> = { publishedConfig: snapshot as never, publishedAt: new Date() };
-            let note: string | undefined;
-            if (ensured.recreated) {
-              req.log.warn({ oldId: existing.assemblyAgentId, newId: ensured.id, host: config.aaiEndpointHost }, "aai agent recreated (GET 404 on this host)");
-              patch.assemblyAgentId = ensured.id;
-              note = `Remote agent was missing in AssemblyAI, re-created (new id ${ensured.id}).`;
-            }
-            await prisma.agent.update({ where: { id }, data: patch });
-            // the patch landed after `updated` was read — re-read so the
-            // response carries publishedConfig/publishedAt, not stale state.
-            const synced = await prisma.agent.findUnique({ where: { id } });
-            if (synced) updated = synced;
-            if (note) return reply.code(200).send({ agent: updated, warning: note, ...mediaAuto });
-          } catch (err) {
-            req.log.warn(err, "sync to AssemblyAI failed on PUT");
-            return reply.code(200).send({ agent: updated, warning: "DB updated but AssemblyAI sync failed: " + String((err as Error).message), ...mediaAuto });
-          }
-        }
-      }
-    }
-
-    return { agent: updated, ...mediaAuto };
+    const updated = await prisma.agent.update({ where: { id }, data: updates });
+    return { agent: updated, ...mediaAuto, warnings };
   });
 
   app.delete("/api/agents/:id", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
     const { id } = req.params as { id: string };
     const existing = await prisma.agent.findFirst({ where: { id, userId: req.userId! } });
     if (!existing) return reply.code(404).send({ error: "not found" });
-    const deleteRemote = (req.query as { deleteRemote?: string }).deleteRemote === "true";
-    if (existing.assemblyAgentId && !deleteRemote) {
-      return reply.code(409).send({
-        error: "agent has a remote AssemblyAI agent; pass ?deleteRemote=true to delete it as well",
-        code: "remote_delete_required",
-      });
-    }
+
+    // Local row is the source of truth from now on; a legacy remote agent is
+    // cleaned up best-effort only when explicitly asked.
     let remoteWarning: string | undefined;
+    const deleteRemote = (req.query as { deleteRemote?: string }).deleteRemote === "true";
     if (deleteRemote && existing.assemblyAgentId) {
       try {
         await deleteAssemblyAgent(config, existing.assemblyAgentId);
@@ -463,63 +470,56 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     return { ok: true };
   });
 
-  // Publish -> create or update AssemblyAI stored agent, bind numbers
+  // Publish = local validation + activation. The cascade runs in our backend,
+  // so the only remote dependency left is the LLM itself (probed here).
   app.post("/api/agents/:id/publish", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
     const { id } = req.params as { id: string };
-    const agent = await prisma.agent.findUnique({ where: { id }, include: { externalLlmModel: true } });
+    const agent = await prisma.agent.findUnique({
+      where: { id },
+      include: { externalLlmModel: true, ttsConfig: true, defaultNumber: true, reserveNumber: true },
+    });
     if (!agent || agent.userId !== req.userId) return reply.code(404).send({ error: "not found" });
-    if (!config.assemblyAiApiKey) return reply.code(400).send({ error: "ASSEMBLYAI_API_KEY not configured on server" });
+
+    const llm = buildLlm(agent as never, agent.externalLlmModel as never, config);
+    if (!llm) return reply.code(400).send({ error: "agent has no usable LLM configuration" });
+
+    const provider = providerFor(agent.ttsConfig);
+    const voice = agent.voice ? normalizeVoice(provider, agent.voice) : null;
+    if (agent.voice && !voice) {
+      return reply.code(400).send({ error: `voice "${agent.voice}" is not available for ${provider} TTS` });
+    }
 
     try {
-      const llm = buildLlm(agent as never, agent.externalLlmModel as never, config);
-
-      // build snapshot without api_key for DB
-      const defaultPn = agent.defaultNumberId ? await prisma.phoneNumber.findUnique({ where: { id: agent.defaultNumberId } }) : null;
-      const reservePn = agent.reserveNumberId ? await prisma.phoneNumber.findUnique({ where: { id: agent.reserveNumberId } }) : null;
-      const snapshot = {
-        name: agent.name,
-        system_prompt: agent.systemPrompt,
-        greeting: agent.greeting,
-        voice: agent.voice,
-        llm: llm.map((e) => ({ base_url: e.base_url, model: e.model })),
-        input: { format: { encoding: "audio/pcmu" } },
-        output: { format: { encoding: "audio/pcmu" } },
-        defaultNumber: defaultPn?.phoneNumber ?? null,
-        reserveNumber: reservePn?.phoneNumber ?? null,
-        maxConcurrentCalls: agent.maxConcurrentCalls,
-        fallbackStrategy: agent.fallbackStrategy,
-        callRecord: agent.callRecord,
-        callTranscript: agent.callTranscript,
-        maxDurationSeconds: agent.maxDurationSeconds,
-        publishedAt: new Date().toISOString(),
-      };
-      if (!agent.assemblyAgentId) {
-        const { id: aaiId } = await createAssemblyAgent(config, {
-          name: agent.name,
-          systemPrompt: agent.systemPrompt,
-          greeting: agent.greeting,
-          voice: agent.voice,
-          llm,
-          tools: [END_CALL_TOOL],
-        }, { log: req.log });
-        const updated = await prisma.agent.update({ where: { id }, data: { assemblyAgentId: aaiId, status: "active", publishedConfig: { ...snapshot, assemblyAgentId: aaiId } as never, publishedAt: new Date() } });
-        return { agent: updated, assemblyAgentId: aaiId };
-      } else {
-        // self-healing: stale assemblyAgentId (404) -> recreate remotely, persist new id
-        const ensured = await ensureRemoteAgent(config, agent.assemblyAgentId, {
-          name: agent.name,
-          systemPrompt: agent.systemPrompt,
-          greeting: agent.greeting,
-          voice: agent.voice,
-          llm,
-          tools: [END_CALL_TOOL],
-        }, undefined, { log: req.log });
-        const updated = await prisma.agent.update({ where: { id }, data: buildPublishUpdate(snapshot, ensured) });
-        return { agent: updated, assemblyAgentId: ensured.id };
-      }
+      await verifyGatewayLlmAccess([{ base_url: llm.base_url, model: llm.model, api_key: llm.api_key }]);
     } catch (err) {
-      req.log.error(err, "publish failed");
+      req.log.warn(err, "publish probe failed");
       return reply.code(502).send({ error: String((err as Error).message) });
     }
+
+    // Snapshot without api_key — it is served back to the client as publishedConfig.
+    const snapshot = {
+      name: agent.name,
+      system_prompt: agent.systemPrompt,
+      greeting: agent.greeting,
+      voice,
+      voiceEngine: agent.voiceEngine,
+      tts: { provider, modelId: agent.ttsConfig?.modelId ?? "assemblyai-tts-1" },
+      llm: { base_url: llm.base_url, model: llm.model, mode: agent.llmMode },
+      languageCodes: agent.languageCodes,
+      keyterms: agent.keyterms,
+      defaultNumber: agent.defaultNumber?.phoneNumber ?? null,
+      reserveNumber: agent.reserveNumber?.phoneNumber ?? null,
+      maxConcurrentCalls: agent.maxConcurrentCalls,
+      fallbackStrategy: agent.fallbackStrategy,
+      callRecord: agent.callRecord,
+      callTranscript: agent.callTranscript,
+      maxDurationSeconds: agent.maxDurationSeconds,
+      publishedAt: new Date().toISOString(),
+    };
+    const updated = await prisma.agent.update({
+      where: { id },
+      data: { status: "active", publishedConfig: snapshot as never, publishedAt: new Date() },
+    });
+    return { agent: updated, warnings: aaiLanguageWarnings(provider, agent.languageCodes) };
   });
 };

@@ -126,7 +126,7 @@ describe("POST /api/agents provisions voice configs on the number's sub account"
 
   it("PUT enabling record without any defaultNumber → 409 default_number_required", async () => {
     mockPrisma.agent.findFirst.mockResolvedValue({
-      id: "a1", llmMode: "managed", callRecord: false, callTranscript: false, defaultNumberId: null,
+      id: "a1", llmMode: "gateway", callRecord: false, callTranscript: false, defaultNumberId: null,
     });
     const app = await buildApp();
     apps.push(app);
@@ -145,7 +145,7 @@ describe("POST /api/agents provisions voice configs on the number's sub account"
     const pnB = { id: "pnB", userId: "u1", phoneNumber: "+15550003333", twilioAccountId: "accB", callerNameLookup: false };
     const accB = { id: "accB", userId: "u1", accountSid: SUBB_SID, authTokenEnc: encrypt(SUBB_TOKEN, SECRET) };
     mockPrisma.agent.findFirst.mockResolvedValue({
-      id: "a1", assemblyAgentId: null, llmMode: "managed",
+      id: "a1", assemblyAgentId: null, llmMode: "gateway",
       callRecord: true, callTranscript: false, defaultNumberId: "pn1",
     });
     mockPrisma.phoneNumber.findFirst.mockImplementation(async ({ where }: { where: { id: string } }) =>

@@ -54,48 +54,15 @@ afterEach(async () => {
   while (apps.length) await apps.pop()?.close();
 });
 
-function stubEnsureOk(remoteId: string) {
+function stubProbeOk() {
   globalThis.fetch = vi.fn()
-    .mockResolvedValueOnce(new Response(JSON.stringify({ id: remoteId }), { status: 200 }))
-    .mockResolvedValueOnce(new Response(JSON.stringify({}), { status: 200 })) as unknown as typeof fetch;
+    .mockResolvedValue(new Response(JSON.stringify({ id: "chatcmpl-1" }), { status: 200 })) as unknown as typeof fetch;
 }
 
-describe("PUT /api/agents/:id returns fresh state", () => {
-  it("returns the post-patch row (publishedConfig), not the stale pre-patch row", async () => {
-    mockPrisma.agent.findFirst.mockResolvedValue({
-      id: "a1", assemblyAgentId: "aa1", llmMode: "managed", callRecord: false, callTranscript: false,
-    });
-    mockPrisma.agent.update
-      .mockResolvedValueOnce({ id: "a1", name: "n1" })
-      .mockResolvedValueOnce({ id: "a1", name: "n1", publishedConfig: {} });
-    mockPrisma.agent.findUnique
-      .mockResolvedValueOnce({
-        id: "a1", name: "n1", llmMode: "managed", voice: "alba", systemPrompt: "p",
-        greeting: "g", externalLlmModel: null, defaultNumber: null, reserveNumber: null,
-        maxConcurrentCalls: 1, fallbackStrategy: "forward", callRecord: false,
-        callTranscript: false, maxDurationSeconds: 180,
-      })
-      .mockResolvedValueOnce({
-        id: "a1", name: "n1",
-        publishedConfig: { assemblyAgentId: "aa1" },
-        publishedAt: "2026-10-11T00:00:00.000Z",
-      });
-    stubEnsureOk("aa1");
-
-    const app = await buildApp();
-    apps.push(app);
-    const res = await app.inject({
-      method: "PUT", url: "/api/agents/a1",
-      headers: { cookie: `session=${token}` }, payload: { name: "n1" },
-    });
-    expect(res.statusCode).toBe(200);
-    expect(res.json().agent.publishedConfig).toMatchObject({ assemblyAgentId: "aa1" });
-  });
-});
-
-describe("DELETE /api/agents/:id guards remote orphans", () => {
-  it("409s when the agent has a remote id and deleteRemote is not set (no local delete)", async () => {
+describe("DELETE /api/agents/:id", () => {
+  it("deletes locally even when a legacy remote id is stored", async () => {
     mockPrisma.agent.findFirst.mockResolvedValue({ id: "a1", assemblyAgentId: "aa1" });
+    mockPrisma.agent.delete.mockResolvedValue({ id: "a1" });
 
     const app = await buildApp();
     apps.push(app);
@@ -103,9 +70,8 @@ describe("DELETE /api/agents/:id guards remote orphans", () => {
       method: "DELETE", url: "/api/agents/a1",
       headers: { cookie: `session=${token}` },
     });
-    expect(res.statusCode).toBe(409);
-    expect(res.json().code).toBe("remote_delete_required");
-    expect(mockPrisma.agent.delete).not.toHaveBeenCalled();
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.agent.delete).toHaveBeenCalledWith({ where: { id: "a1" } });
   });
 
   it("deletes locally when there is no remote agent", async () => {
@@ -123,21 +89,20 @@ describe("DELETE /api/agents/:id guards remote orphans", () => {
   });
 });
 
-describe("POST /api/agents/:id/publish never calls a live voice catalog", () => {
+describe("POST /api/agents/:id/publish is local", () => {
   const agentRow = {
     id: "a1", userId: "u1", assemblyAgentId: null, name: "op1", systemPrompt: "p",
-    greeting: "g", voice: "alba", llmMode: "managed", llmGatewayModelId: null,
+    greeting: "g", voice: "alba", llmMode: "gateway", llmGatewayModelId: "gemini-3.6-flash",
+    voiceEngine: "legacy", ttsConfig: null, languageCodes: [], keyterms: [],
     externalLlmModel: null, defaultNumberId: null, reserveNumberId: null,
     maxConcurrentCalls: 1, fallbackStrategy: "forward", callRecord: false,
     callTranscript: false, maxDurationSeconds: 180,
   };
 
-  it("publishes with two AAI calls (create + verify) and no GET /v1/voices", async () => {
+  it("probes the LLM and activates locally without touching the Voice Agent API", async () => {
     mockPrisma.agent.findUnique.mockResolvedValue(agentRow);
     mockPrisma.agent.update.mockImplementation(async ({ data }: never) => ({ ...agentRow, ...(data as object) }));
-    globalThis.fetch = vi.fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify({ id: "aa9" }), { status: 201 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ id: "aa9" }), { status: 200 })) as unknown as typeof fetch;
+    stubProbeOk();
 
     const app = await buildApp();
     apps.push(app);
@@ -146,10 +111,26 @@ describe("POST /api/agents/:id/publish never calls a live voice catalog", () => 
       headers: { cookie: `session=${token}` },
     });
     expect(res.statusCode).toBe(200);
-    expect(res.json().assemblyAgentId).toBe("aa9");
+    expect(mockPrisma.agent.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ status: "active" }),
+    }));
     const urls = (globalThis.fetch as unknown as { mock: { calls: unknown[][] } }).mock.calls
       .map((c) => String(c[0]));
-    expect(urls.some((u) => u.includes("/v1/voices"))).toBe(false);
+    expect(urls).toEqual([expect.stringContaining("/chat/completions")]);
+    expect(urls.some((u) => u.includes("/v1/agents"))).toBe(false);
+  });
+
+  it("400s when the agent has no usable LLM", async () => {
+    mockPrisma.agent.findUnique.mockResolvedValue({ ...agentRow, llmMode: "custom", externalLlmModel: null });
+
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/agents/a1/publish",
+      headers: { cookie: `session=${token}` },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(mockPrisma.agent.update).not.toHaveBeenCalled();
   });
 });
 
@@ -206,7 +187,7 @@ describe("direction + clientNumber validation (Stage D)", () => {
   });
 
   it("PUT: direction + clientNumber flow through optional updates", async () => {
-    mockPrisma.agent.findFirst.mockResolvedValue({ id: "a1", assemblyAgentId: null, llmMode: "managed", callRecord: false, callTranscript: false });
+    mockPrisma.agent.findFirst.mockResolvedValue({ id: "a1", assemblyAgentId: null, llmMode: "gateway", callRecord: false, callTranscript: false });
     mockPrisma.agent.update.mockResolvedValue({ id: "a1", name: "n1" });
     const app = await buildApp();
     apps.push(app);
@@ -222,7 +203,7 @@ describe("direction + clientNumber validation (Stage D)", () => {
   });
 
   it("PUT: invalid direction → 400, not saved", async () => {
-    mockPrisma.agent.findFirst.mockResolvedValue({ id: "a1", assemblyAgentId: null, llmMode: "managed", callRecord: false, callTranscript: false });
+    mockPrisma.agent.findFirst.mockResolvedValue({ id: "a1", assemblyAgentId: null, llmMode: "gateway", callRecord: false, callTranscript: false });
     const app = await buildApp();
     apps.push(app);
     const res = await app.inject({
@@ -308,7 +289,7 @@ describe("number sources (ClientTwilioNumber / ClientRealNumber)", () => {
 
   it("PUT: defaultNumber marks the linked row ClientTwilioNumber", async () => {
     mockPrisma.agent.findFirst.mockResolvedValue({
-      id: "a1", assemblyAgentId: null, llmMode: "managed",
+      id: "a1", assemblyAgentId: null, llmMode: "gateway",
       callRecord: false, callTranscript: false, defaultNumberId: null, clientNumber: null,
     });
     mockPrisma.phoneNumber.findFirst.mockResolvedValue({
@@ -333,7 +314,7 @@ describe("number sources (ClientTwilioNumber / ClientRealNumber)", () => {
 
   it("PUT: Main creates a ClientRealNumber row for the real number", async () => {
     mockPrisma.agent.findFirst.mockResolvedValue({
-      id: "a1", assemblyAgentId: null, llmMode: "managed",
+      id: "a1", assemblyAgentId: null, llmMode: "gateway",
       callRecord: false, callTranscript: false, defaultNumberId: "pn_pool", clientNumber: null,
     });
     mockPrisma.phoneNumber.findFirst.mockResolvedValue(null);
@@ -355,7 +336,7 @@ describe("number sources (ClientTwilioNumber / ClientRealNumber)", () => {
 
   it("PUT: Main keeps the pool number when defaultNumber is null", async () => {
     mockPrisma.agent.findFirst.mockResolvedValue({
-      id: "a1", assemblyAgentId: null, llmMode: "managed",
+      id: "a1", assemblyAgentId: null, llmMode: "gateway",
       callRecord: false, callTranscript: false, defaultNumberId: "pn_pool", clientNumber: null,
     });
     mockPrisma.phoneNumber.findFirst

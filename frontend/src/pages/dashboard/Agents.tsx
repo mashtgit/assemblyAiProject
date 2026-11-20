@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { Button } from "../../theme";
-import { api, type Agent } from "../../lib/api";
+import { api, type Agent, type TtsConfig, type TtsProvider } from "../../lib/api";
 import NumberConnect from "../../components/NumberConnect";
 import { validateE164 } from "../../lib/validators";
 
@@ -16,7 +16,26 @@ function kindText(kind: string): string {
   return kind;
 }
 
-const VOICES = ["alba","eve","george","jane","jean","mary","michael","anna","charles","paul","vera","giovanni","lola","juergen","rafael","estelle"] as const;
+// STT detects all of these; AAI TTS-1 can speak only the first six, so the rest
+// need the Gemini pipeline (shown as a hint under the picker).
+const LANGUAGES: { code: string; label: string }[] = [
+  { code: "en", label: "English" },
+  { code: "es", label: "Spanish" },
+  { code: "de", label: "German" },
+  { code: "fr", label: "French" },
+  { code: "it", label: "Italian" },
+  { code: "pt", label: "Portuguese" },
+  { code: "nl", label: "Dutch" },
+  { code: "pl", label: "Polish" },
+  { code: "tr", label: "Turkish" },
+  { code: "ru", label: "Russian" },
+  { code: "uk", label: "Ukrainian" },
+  { code: "ar", label: "Arabic" },
+  { code: "hi", label: "Hindi" },
+  { code: "ja", label: "Japanese" },
+  { code: "ko", label: "Korean" },
+  { code: "zh", label: "Chinese" },
+];
 
 export default function Agents() {
   const [showForm, setShowForm] = useState(false);
@@ -24,6 +43,9 @@ export default function Agents() {
   const [phones, setPhones] = useState<{ id: string; phoneNumber: string; twilioSid: string | null; source?: string }[]>([]);
   const [models, setModels] = useState<{ id: string; name: string; modelId: string }[]>([]);
   const [gatewayModels, setGatewayModels] = useState<{ modelId: string; name: string }[]>([]);
+  const [ttsConfigs, setTtsConfigs] = useState<TtsConfig[]>([]);
+  const [flavorVoices, setFlavorVoices] = useState<Record<TtsProvider, { id: string; name: string }[]>>({ assemblyai: [], gemini: [] });
+  const [aaiLanguages, setAaiLanguages] = useState<string[]>([]);
   const [err, setErr] = useState("");
   const [loading, setLoading] = useState(true);
   const [viewJson, setViewJson] = useState<{ name: string; json: unknown } | null>(null);
@@ -34,8 +56,11 @@ export default function Agents() {
   const [name, setName] = useState("");
   const [greeting, setGreeting] = useState("");
   const [prompt, setPrompt] = useState("");
-  const [voice, setVoice] = useState("alba");
-  const [llmValue, setLlmValue] = useState("managed"); // managed | gatewayId | customId (id)
+  const [voice, setVoice] = useState(""); // "" = Auto
+  const [ttsConfigId, setTtsConfigId] = useState("");
+  const [languageCodes, setLanguageCodes] = useState<string[]>([]);
+  const [keyterms, setKeyterms] = useState("");
+  const [llmValue, setLlmValue] = useState(""); // gatewayId | customId (id); "" = gateway default
   const [defaultNumberId, setDefaultNumberId] = useState("");
   const [twilioNumber, setTwilioNumber] = useState("");
   const [reserveNumberId, setReserveNumberId] = useState("");
@@ -67,30 +92,34 @@ export default function Agents() {
     setLoading(false);
     // phones/models/gateway-models are secondary — a failure here must NOT block the list refresh (delete fix)
     // secondary load — pool + carriers join the same best-effort batch
-    Promise.allSettled([api.getPhoneNumbers(), api.getLlmModels(), api.getGatewayModels(), api.getSaasNumbers(), api.getCarrierCodes()]).then(([p, m, g, s, c]) => {
+    Promise.allSettled([api.getPhoneNumbers(), api.getLlmModels(), api.getGatewayModels(), api.getSaasNumbers(), api.getCarrierCodes(), api.getTtsConfigs(), api.getTtsVoices()]).then(([p, m, g, s, c, t, v]) => {
       if (p.status === "fulfilled") setPhones(p.value.phoneNumbers);
       if (m.status === "fulfilled") setModels(m.value.models.map((x) => ({ id: x.id, name: x.name, modelId: x.modelId })));
       if (g.status === "fulfilled") setGatewayModels(g.value.models.map((x) => ({ modelId: x.modelId, name: x.name })));
       if (s.status === "fulfilled") setPool(s.value.pool);
       if (c.status === "fulfilled") setCarriers(c.value.carriers);
+      if (t.status === "fulfilled") setTtsConfigs(t.value.configs);
+      if (v.status === "fulfilled") {
+        setFlavorVoices(v.value.voices);
+        setAaiLanguages(v.value.aaiLanguages);
+      }
     });
   }
 
   useEffect(() => { load(); }, []);
 
   function resolveLlm() {
-    if (llmValue === "managed") return { llmMode: "managed" as const };
     if (gatewayModels.some((m) => m.modelId === llmValue)) return { llmMode: "gateway" as const, llmGatewayModelId: llmValue };
-    // custom model id
     const found = models.find((x) => x.id === llmValue);
     if (found) return { llmMode: "custom" as const, externalLlmModelId: llmValue };
-    return { llmMode: "managed" as const };
+    // backend default: Gateway gemini-3.6-flash
+    return { llmMode: "gateway" as const };
   }
 
   function llmValueFromAgent(a: Agent): string {
-    if (a.llmMode === "gateway") return a.llmGatewayModelId ?? "managed";
-    if (a.llmMode === "custom") return a.externalLlmModelId ?? "managed";
-    return "managed";
+    if (a.llmMode === "gateway") return a.llmGatewayModelId ?? "";
+    if (a.llmMode === "custom") return a.externalLlmModelId ?? "";
+    return "";
   }
 
   function editAgent(a: Agent) {
@@ -98,7 +127,10 @@ export default function Agents() {
     setName(a.name);
     setGreeting(a.greeting);
     setPrompt(a.systemPrompt);
-    setVoice(a.voice);
+    setVoice(a.voice ?? "");
+    setTtsConfigId(a.ttsConfigId ?? "");
+    setLanguageCodes(a.languageCodes ?? []);
+    setKeyterms((a.keyterms ?? []).join(", "));
     setLlmValue(llmValueFromAgent(a));
     setDefaultNumberId(a.defaultNumberId ?? "");
     setTwilioNumber(a.direction === "inbound" && !a.clientNumber ? (a.defaultNumber?.phoneNumber ?? "") : "");
@@ -119,7 +151,7 @@ export default function Agents() {
   function resetForm() {
     setName(""); setGreeting(""); setPrompt("");
     setDefaultNumberId(""); setTwilioNumber(""); setReserveNumberId("");
-    setVoice("alba"); setLlmValue("managed");
+    setVoice(""); setTtsConfigId(""); setLanguageCodes([]); setKeyterms(""); setLlmValue("");
     setMaxConcurrent(1); setMaxDuration(180); setFallback("forward"); setCallRecord(false); setCallTranscript(false);
     setDirection("inbound"); setClientNumber(""); setScenario("your_twilio");
     setForwardPoolId(""); setCarrierPick(""); setOutboundSource("own");
@@ -133,8 +165,9 @@ export default function Agents() {
     if (direction === "inbound" && scenario === "main" && clientNumber.trim()) {
       try { validateE164(clientNumber.trim()); } catch (e) { setErr((e as Error).message); return; }
     }
-    const mediaNotes = (r: { warning?: string; autoEnabled?: string[]; autoDisabled?: string[] }) => [
-      r.warning ? `Saved, but AssemblyAI sync failed: ${r.warning}` : "",
+    const mediaNotes = (r: { warning?: string; warnings?: string[]; autoEnabled?: string[]; autoDisabled?: string[] }) => [
+      r.warning ?? "",
+      ...(r.warnings ?? []),
       r.autoEnabled?.length ? `Auto-enabled: ${r.autoEnabled.join(", ")} (transcript needs recording).` : "",
       r.autoDisabled?.length ? `Auto-disabled: ${r.autoDisabled.join(", ")} (no transcript without recording).` : "",
     ].filter(Boolean).join(" ");
@@ -144,7 +177,10 @@ export default function Agents() {
         name: name.trim(),
         greeting: greeting.trim(),
         systemPrompt: prompt.trim(),
-        voice,
+        voice: voice || null,
+        ttsConfigId: ttsConfigId || null,
+        languageCodes,
+        keyterms: keyterms.split(/[,\n]/).map((s) => s.trim()).filter(Boolean),
         ...llm,
         direction,
         clientNumber: direction === "inbound" && scenario === "main" ? (clientNumber.trim() || null) : null,
@@ -193,7 +229,8 @@ export default function Agents() {
   async function publish(id: string) {
     setErr("");
     try {
-      await api.publishAgent(id);
+      const r = await api.publishAgent(id);
+      if (r.warnings?.length) setErr(r.warnings.join(" "));
       await load();
     } catch (e) { setErr(String((e as Error).message)); }
   }
@@ -217,17 +254,23 @@ export default function Agents() {
         setViewJson({ name: a.name, json: cfg });
         return;
       }
-      // draft: show current DB config even before publish (no assemblyAgentId yet)
+      // draft: show current DB config even before publish
       const draft = {
         name: full.name,
         system_prompt: full.systemPrompt,
         greeting: full.greeting,
         voice: full.voice,
-        llmMode: full.llmMode,
-        llmGatewayModelId: full.llmGatewayModelId,
-        externalLlmModelId: full.externalLlmModelId,
-        input: { format: { encoding: "audio/pcmu" } },
-        output: { format: { encoding: "audio/pcmu" } },
+        tts: {
+          provider: full.ttsConfig?.provider ?? "assemblyai",
+          modelId: full.ttsConfig?.modelId ?? "assemblyai-tts-1",
+        },
+        languageCodes: full.languageCodes,
+        keyterms: full.keyterms,
+        llm: {
+          mode: full.llmMode,
+          model: full.llmMode === "gateway" ? full.llmGatewayModelId : full.externalLlmModelId,
+        },
+        voiceEngine: full.voiceEngine,
         defaultNumber: full.defaultNumber?.phoneNumber ?? null,
         reserveNumber: full.reserveNumber?.phoneNumber ?? null,
         maxConcurrentCalls: full.maxConcurrentCalls,
@@ -236,7 +279,7 @@ export default function Agents() {
         callRecord: full.callRecord,
         callTranscript: full.callTranscript,
         status: full.status,
-        note: "draft — not published to AssemblyAI yet",
+        note: "draft — not activated yet",
       };
       setViewJson({ name: a.name + " (draft)", json: draft });
     } catch (e) { setErr(String((e as Error).message)); }
@@ -255,10 +298,16 @@ export default function Agents() {
 
   // derived — phone-number scenario UI
   const editingAgent = agents.find((a) => a.id === editingId);
-  const editingPublished = Boolean(editingAgent?.assemblyAgentId);
+  const editingPublished = editingAgent?.status === "active";
   const forwardNumber = pool.find((n) => n.id === forwardPoolId)?.phoneNumber ?? editingAgent?.defaultNumber?.phoneNumber ?? "";
   const poolOptions = pool.filter((n) => n.status === "free" || n.mine);
   const pickedCarrier = carriers.find((c) => c.carrier === carrierPick) ?? null;
+  const tts = ttsConfigs.find((c) => c.id === ttsConfigId) ?? null;
+  const provider: TtsProvider = tts?.provider ?? "assemblyai";
+  const providerVoices = flavorVoices[provider] ?? [];
+  const unsupportedLanguages = provider === "assemblyai" && aaiLanguages.length > 0
+    ? languageCodes.filter((c) => !aaiLanguages.includes(c))
+    : [];
 
   return (
     <div>
@@ -293,18 +342,18 @@ export default function Agents() {
                   <tr key={a.id} className="border-t border-slate-100">
                     <td className="px-4 py-2 font-medium">{a.name}</td>
                     <td className="px-4 py-2"><span className={`inline-flex px-2 py-0.5 rounded-full text-xs ${a.direction === "outbound" ? "bg-amber-50 text-amber-700" : "bg-emerald-50 text-emerald-700"}`}>{a.direction ?? "inbound"}</span></td>
-                    <td className="px-4 py-2"><span className="inline-flex px-2 py-0.5 rounded bg-slate-100 text-xs">{a.voice}</span></td>
-                    <td className="px-4 py-2"><span className={`inline-flex px-2 py-0.5 rounded-full text-xs ${a.status === "active" ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>{a.status}{a.assemblyAgentId ? " • aai" : ""}</span></td>
-                    <td className="px-4 py-2 text-xs">{a.llmMode === "managed" ? "default" : a.llmMode === "gateway" ? (() => { const g = gatewayModels.find((m) => m.modelId === a.llmGatewayModelId); return g ? `${g.name} (${g.modelId})` : (a.llmGatewayModelId ?? "gateway"); })() : models.find((m) => m.id === a.externalLlmModelId)?.name ?? "custom"}</td>
+                    <td className="px-4 py-2"><span className="inline-flex px-2 py-0.5 rounded bg-slate-100 text-xs">{a.voice ?? "Auto"}</span></td>
+                    <td className="px-4 py-2"><span className={`inline-flex px-2 py-0.5 rounded-full text-xs ${a.status === "active" ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>{a.status}</span></td>
+                    <td className="px-4 py-2 text-xs">{a.llmMode === "gateway" ? (() => { const g = gatewayModels.find((m) => m.modelId === a.llmGatewayModelId); return g ? `${g.name} (${g.modelId})` : (a.llmGatewayModelId ?? "gateway default"); })() : models.find((m) => m.id === a.externalLlmModelId)?.name ?? "custom"}</td>
                     <td className="px-4 py-2 font-mono text-xs">{a.defaultNumber?.phoneNumber ?? "—"}</td>
                     <td className="px-4 py-2 font-mono text-xs">{a.reserveNumber?.phoneNumber ?? "—"}</td>
                     <td className="px-4 py-2 text-center text-xs">{a.maxDurationSeconds ?? 180}s</td>
                     <td className="px-4 py-2 text-right space-x-1">
-                      <Button size="sm" variant="ghost" onClick={() => openConfig(a)} title={(a as unknown as { publishedConfig?: unknown }).publishedConfig ? "Show export JSON" : "Not published yet"}>
+                      <Button size="sm" variant="ghost" onClick={() => openConfig(a)} title={(a as unknown as { publishedConfig?: unknown }).publishedConfig ? "Show export JSON" : "Not activated yet"}>
                         JSON
                       </Button>
-                      {!(a.status === "active" && a.assemblyAgentId) && (
-                        <Button size="sm" variant="secondary" onClick={() => publish(a.id)} title="Publish to AssemblyAI">Publish</Button>
+                      {a.status !== "active" && (
+                        <Button size="sm" variant="secondary" onClick={() => publish(a.id)} title="Validate the LLM and activate the agent">Activate</Button>
                       )}
                       <Button size="sm" variant="ghost" onClick={() => editAgent(a)}>Edit</Button>
                       <Button size="sm" variant="ghost" onClick={() => setConfirmDel(a)}>Delete</Button>
@@ -330,26 +379,72 @@ export default function Agents() {
             <textarea placeholder="You are a helpful agent. Keep replies under 2 sentences. Call end_call when conversation should end per your instructions." rows={2} value={prompt} onChange={(e) => setPrompt(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm" />
             <p className="text-xs text-slate-400 mt-1">Built-in generic <code>end_call</code> tool — no hardcoded logic. The agent calls it when <b>your</b> instructions say to end (e.g. "end the call if the product is not interesting" or "say goodbye after the plan and end")</p>
           </div>
+          <div className="min-w-[220px] flex-1">
+            <label className="block text-sm font-medium mb-1">Voice pipeline</label>
+            <select
+              value={ttsConfigId}
+              onChange={(e) => { setTtsConfigId(e.target.value); setVoice(""); }}
+              className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm"
+            >
+              {ttsConfigs.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.modelId})</option>)}
+            </select>
+            <p className="text-xs text-slate-400 mt-1">
+              {provider === "gemini"
+                ? "Gemini TTS speaks all languages, but the reply text is sent to Google for synthesis."
+                : "AssemblyAI TTS-1 speaks en/es/de/fr/it/pt only — no Russian or Arabic."}
+            </p>
+          </div>
           <div className="min-w-[180px] flex-1">
             <label className="block text-sm font-medium mb-1">Voice</label>
             <select value={voice} onChange={(e) => setVoice(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm">
-              {VOICES.map((v) => <option key={v} value={v}>{v}</option>)}
+              <option value="">Auto — pick a native voice per language</option>
+              {providerVoices.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
             </select>
           </div>
           <div className="min-w-[220px] flex-1">
             <label className="block text-sm font-medium mb-1">LLM</label>
             <select value={llmValue} onChange={(e) => setLlmValue(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm">
-              <optgroup label="Managed"><option value="managed">default (AssemblyAI managed)</option></optgroup>
-              <optgroup label="LLM Gateway (AssemblyAI)">
-                {gatewayModels.length === 0
-                  ? <option value="" disabled>No gateway models — check backend seed</option>
-                  : gatewayModels.map((m) => <option key={m.modelId} value={m.modelId}>{m.name} ({m.modelId})</option>)}
-              </optgroup>
+              <option value="">Gateway default (gemini-3.6-flash)</option>
+              {gatewayModels.length > 0 && <optgroup label="LLM Gateway (AssemblyAI)">
+                {gatewayModels.map((m) => <option key={m.modelId} value={m.modelId}>{m.name} ({m.modelId})</option>)}
+              </optgroup>}
               {models.length > 0 && <optgroup label="Your models (/dashboard/models)">
                 {models.map((m) => <option key={m.id} value={m.id}>{m.name} ({m.modelId})</option>)}
               </optgroup>}
             </select>
             {models.length === 0 && <p className="text-xs text-slate-400 mt-1">Add your model in <a href="/dashboard/models" className="underline">Models</a></p>}
+          </div>
+          <div className="w-full">
+            <label className="block text-sm font-medium mb-1">Languages</label>
+            <div className="flex flex-wrap gap-2">
+              {LANGUAGES.map((l) => {
+                const on = languageCodes.includes(l.code);
+                return (
+                  <button
+                    key={l.code}
+                    type="button"
+                    onClick={() => setLanguageCodes(on ? languageCodes.filter((c) => c !== l.code) : [...languageCodes, l.code])}
+                    className={`px-2.5 py-1 rounded-full border text-xs ${on ? "bg-primary text-white border-primary" : "bg-white border-slate-200 text-slate-600 hover:bg-slate-50"}`}
+                  >
+                    {l.label}
+                  </button>
+                );
+              })}
+            </div>
+            <p className="text-xs text-slate-400 mt-1">
+              Empty = detect per call. Reply language follows the caller's last turn.
+              {unsupportedLanguages.length > 0 && ` ${unsupportedLanguages.join(", ")} need the Gemini pipeline — AssemblyAI TTS-1 will fall back to English.`}
+            </p>
+          </div>
+          <div className="w-full">
+            <label className="block text-sm font-medium mb-1">Keyterms (STT hints)</label>
+            <input
+              placeholder="Acme, Promo-2026, Via Roma"
+              value={keyterms}
+              onChange={(e) => setKeyterms(e.target.value)}
+              className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm"
+            />
+            <p className="text-xs text-slate-400 mt-1">Comma-separated, up to 100 terms (50 chars each) — improves recognition of names and products.</p>
           </div>
           <div className="w-full flex flex-wrap items-center gap-6">
             <span className="text-sm font-medium">Call type</span>
@@ -462,7 +557,7 @@ export default function Agents() {
 
                   {editingPublished && (
                     <div className="w-full p-3 rounded-lg bg-emerald-50 text-emerald-900 text-xs">
-                      This agent is published. Test forwarding now: call your Main number ({clientNumber || "your number"}) from another phone — the agent should answer.
+                      This agent is active. Test forwarding now: call your Main number ({clientNumber || "your number"}) from another phone — the agent should answer.
                     </div>
                   )}
                 </>
@@ -538,8 +633,8 @@ export default function Agents() {
           </div>
           <p className="text-xs text-slate-400">
             {editingId
-              ? "Saving applies the changes (PUT). For a published agent they sync to AssemblyAI automatically."
-              : "After Save, click Publish in the table to create it in AssemblyAI (POST /v1/agents). ASSEMBLYAI_API_KEY is required on the server."}
+              ? "Saving applies the changes (PUT). Re-activate to validate the LLM again if you changed the model."
+              : "After Save, click Activate in the table to validate the LLM and put the agent into service."}
           </p>
         </div>
       )}
@@ -554,7 +649,7 @@ export default function Agents() {
               </div>
             </div>
             <pre className="p-4 overflow-auto text-xs bg-slate-50 flex-1">{JSON.stringify(viewJson.json, null, 2)}</pre>
-            <p className="px-4 py-2 text-xs text-slate-400 border-t">Stored in DB Agent.publishedConfig (no api_key), mirrored in the AssemblyAI stored agent. Empty before Publish.</p>
+            <p className="px-4 py-2 text-xs text-slate-400 border-t">Stored in DB Agent.publishedConfig (no api_key). Empty before Activate.</p>
           </div>
         </div>
       )}
@@ -563,7 +658,7 @@ export default function Agents() {
         <div className="fixed inset-0 bg-black/40 grid place-items-center p-4 z-50" onClick={() => setConfirmDel(null)}>
           <div className="bg-white rounded-xl max-w-sm w-full p-5" onClick={(e) => e.stopPropagation()}>
             <h3 className="font-semibold mb-2">Delete agent “{confirmDel.name}”?</h3>
-            <p className="text-sm text-slate-500 mb-4">The agent will be removed from the database and from AssemblyAI (if published). This cannot be undone.</p>
+            <p className="text-sm text-slate-500 mb-4">The agent will be removed from the database. This cannot be undone.</p>
             <div className="flex justify-end gap-2">
               <Button size="sm" variant="ghost" onClick={() => setConfirmDel(null)}>Cancel</Button>
               <Button size="sm" variant="secondary" onClick={() => { const a = confirmDel; setConfirmDel(null); del(a); }}>Delete</Button>

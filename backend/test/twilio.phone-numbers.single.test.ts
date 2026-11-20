@@ -23,8 +23,10 @@ const MASKED = "ACbbbb…****";
 
 const { mockPrisma } = vi.hoisted(() => ({
   mockPrisma: {
-    phoneNumber: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
+    phoneNumber: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
     twilioAccount: { findMany: vi.fn(), upsert: vi.fn() },
+    agent: { updateMany: vi.fn() },
+    saasNumber: { update: vi.fn() },
   },
 }));
 vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
@@ -290,5 +292,24 @@ describe("GET /api/phone-numbers account mask", () => {
     });
     expect(body.phoneNumbers[1].account).toBeNull();
     expect(JSON.stringify(body)).not.toContain(SUB_SID);
+  });
+});
+
+describe("DELETE /api/phone-numbers/:id", () => {
+  it("ClientRealNumber detaches Agent.clientNumber", async () => {
+    mockPrisma.phoneNumber.findFirst.mockResolvedValue({
+      id: "pn-real", userId: "u1", phoneNumber: E164, source: "ClientRealNumber",
+    });
+    const app = await buildApp();
+    const res = await app.inject({
+      method: "DELETE", url: "/api/phone-numbers/pn-real",
+      headers: { cookie: `session=${token}` },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.agent.updateMany).toHaveBeenCalledWith({
+      where: { userId: "u1", clientNumber: E164 },
+      data: { clientNumber: null },
+    });
+    expect(mockPrisma.phoneNumber.delete).toHaveBeenCalledWith({ where: { id: "pn-real" } });
   });
 });

@@ -104,7 +104,14 @@ export const api = {
   deleteAgent: (id: string, deleteRemote?: boolean) =>
     request<{ ok: true }>(`/api/agents/${id}${deleteRemote ? "?deleteRemote=true" : ""}`, { method: "DELETE" }),
   publishAgent: (id: string) =>
-    request<{ agent: Agent; assemblyAgentId: string }>(`/api/agents/${id}/publish`, { method: "POST" }),
+    request<{ agent: Agent; warnings?: string[] }>(`/api/agents/${id}/publish`, { method: "POST" }),
+
+  // Platform TTS registry (seed-only) + voice catalog
+  getTtsConfigs: () => request<{ configs: TtsConfig[] }>("/api/tts-configs"),
+  getTtsVoices: () =>
+    request<{ voices: Record<TtsProvider, { id: string; name: string; gender: string }[]>; models: Record<TtsProvider, string[]>; aaiLanguages: string[] }>(
+      "/api/tts-configs/voices",
+    ),
 
   // Callmax number pool ("Main" scenario) + carrier forward codes
   getSaasNumbers: () =>
@@ -136,12 +143,26 @@ export const api = {
 };
 
 // ponytail: minimal types for stage2
+export type TtsProvider = "assemblyai" | "gemini";
+export type TtsConfig = {
+  id: string;
+  type: string; // default | custom
+  name: string;
+  provider: TtsProvider;
+  modelId: string;
+};
+
 export type Agent = {
   id: string;
   name: string;
   direction: string; // inbound | outbound
   clientNumber: string | null; // real number of the client ("Main" scenario)
-  voice: string;
+  voice: string | null; // null = Auto (language-native default)
+  ttsConfigId: string | null;
+  ttsConfig?: TtsConfig | null;
+  languageCodes: string[];
+  keyterms: string[];
+  voiceEngine?: string; // legacy | byo
   status: string;
   greeting: string;
   systemPrompt: string;

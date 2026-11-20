@@ -6,6 +6,7 @@ import Fastify from "fastify";
 import { loadConfig } from "./config.js";
 import { registerSecurity } from "./security.js";
 import { agentsRoutes } from "./routes/agents.routes.js";
+import { ttsConfigsRoutes } from "./routes/ttsConfigs.routes.js";
 import authRoutes from "./routes/auth.routes.js";
 import { llmModelsRoutes } from "./routes/llmModels.routes.js";
 import { llmGatewayRoutes } from "./routes/llmGateway.routes.js";
@@ -59,6 +60,7 @@ async function main() {
   await app.register(llmModelsRoutes, { config });
   await app.register(llmGatewayRoutes, { config });
   await app.register(agentsRoutes, { config });
+  await app.register(ttsConfigsRoutes, { config });
   await app.register(twilioMediaRoutes, { config });
 
   app.get("/healthz", async () => ({ ok: true }));

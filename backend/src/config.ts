@@ -9,7 +9,14 @@ export interface Config {
     clientSecret: string;
     redirectUri: string;
   };
-  aaiEndpointHost: string;
+  aaiEndpointHost: string; // legacy Voice Agent only (rollback path)
+  voiceEngine: "legacy" | "byo"; // global kill switch; per-agent override lives in Agent.voiceEngine
+  aaiStreamingHost: string; // STT v3
+  aaiTtsHost: string; // AssemblyAI TTS
+  aaiLlmGatewayBaseUrl: string;
+  aaiSttMode: string; // balanced | min_latency | max_accuracy
+  aaiVoiceFocus: boolean;
+  geminiPlatformApiKey: string; // platform-owned custom TTS; empty = disabled
   nodeEnv: string; // "production" on Railway; debug endpoints gated off there
   assemblyAiApiKey: string; // optional at runtime, required for Voice Agent publish/call
   publicBaseUrl: string; // e.g. https://backend-callmax-env.up.railway.app (for TwiML Stream url)
@@ -43,6 +50,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       redirectUri: required("GOOGLE_REDIRECT_URI"),
     },
     aaiEndpointHost: env.AAI_ENDPOINT_HOST ?? "agents.us.assemblyai.com",
+    voiceEngine: env.VOICE_ENGINE === "byo" ? "byo" : "legacy",
+    aaiStreamingHost: env.AAI_STREAMING_HOST ?? "streaming.us.assemblyai.com",
+    aaiTtsHost: env.AAI_TTS_HOST ?? "tts.us.assemblyai.com",
+    aaiLlmGatewayBaseUrl: env.AAI_LLM_GATEWAY_URL ?? "https://llm-gateway.assemblyai.com/v1",
+    aaiSttMode: env.AAI_STT_MODE ?? "balanced",
+    aaiVoiceFocus: env.AAI_VOICE_FOCUS === "1",
+    geminiPlatformApiKey: env.GEMINI_PLATFORM_API ?? "",
     nodeEnv: env.NODE_ENV ?? "development",
     assemblyAiApiKey: env.ASSEMBLYAI_API_KEY ?? env.AAI_API_KEY ?? "",
     publicBaseUrl: env.PUBLIC_BASE_URL ?? (() => { throw new Error("Missing required env var: PUBLIC_BASE_URL"); })(),

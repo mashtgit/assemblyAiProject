@@ -118,18 +118,35 @@ model GatewayLlmModel {
   updatedAt DateTime @updatedAt
 }
 
+// Platform-owned TTS registry (CallMax pays; tenants only pick a row).
+// No key columns: the Gemini credential lives only in Railway GEMINI_PLATFORM_API.
+model TtsConfig {
+  id        String   @id @default(cuid())
+  type      String   @default("custom") // default | custom
+  name      String   @unique
+  provider  String // assemblyai | gemini
+  modelId   String // assemblyai-tts-1 | gemini-3.8-flash-tts | gemini-3.8-flash-lite-tts
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  agents    Agent[]
+}
+
 model Agent {
   id                 String            @id @default(cuid())
   userId             String
   name               String
   direction          String            @default("inbound") // inbound | outbound
   clientNumber       String? // user's real number, "Main" scenario (info-only)
-  voice              String            @default("alba")
+  voice              String? // null = Auto; AAI: aai-* | legacy bare; Gemini: Kore/Puck/...
   systemPrompt       String            @db.Text
   greeting           String            @db.Text
-  llmMode            String            @default("managed") // managed | gateway | custom
+  llmMode            String            @default("gateway") // gateway | custom
   llmGatewayModelId  String?
   externalLlmModelId String?
+  ttsConfigId        String? // null = default AssemblyAI TTS-1
+  languageCodes      String[]          @default([]) // ISO 639-1
+  keyterms           String[]          @default([]) // <=100 terms, <=50 chars each
+  voiceEngine        String            @default("legacy") // legacy | byo (temporary until phase 5)
   defaultNumberId    String?
   reserveNumberId    String?
   maxConcurrentCalls Int               @default(1)
@@ -147,12 +164,14 @@ model Agent {
   updatedAt          DateTime          @updatedAt
   user               User              @relation(fields: [userId], references: [id], onDelete: Cascade)
   externalLlmModel   ExternalLlmModel? @relation(fields: [externalLlmModelId], references: [id], onDelete: SetNull)
+  ttsConfig          TtsConfig?        @relation(fields: [ttsConfigId], references: [id], onDelete: SetNull)
   defaultNumber      PhoneNumber?      @relation("AgentDefaultNumber", fields: [defaultNumberId], references: [id], onDelete: SetNull)
   reserveNumber      PhoneNumber?      @relation("AgentReserveNumber", fields: [reserveNumberId], references: [id], onDelete: SetNull)
   calls              Call[]
 
   @@index([userId])
   @@index([status])
+  @@index([ttsConfigId])
 }
 
 model Call {

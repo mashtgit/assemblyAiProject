@@ -1,11 +1,14 @@
 # План реализации: каскадный голосовой стек + TTS-конфиги
 
 > **Дата:** 2026-11-18
-> **Статус:** план реализации (не стратегия). Основан на `docs/research/2026-11-18-voice-stack-migration-strategy.md` (рев. 2).
+> **Статус (21.11.2026):** фазы 0–3 реализованы (`ab1ddf0`, `81b2b81`); автоматические тесты/сборки зелёные. Реальные звонки проверяет владелец. Фазы 4–5 не начаты и требуют отдельного согласия.
 > **Рев. 2 (19.11.2026):** кастомный TTS — платформенный актив CallMax, без клиентских ключей. Ключ Gemini хранится в Railway как `GEMINI_PLATFORM_API`; `TtsConfig` — глобальный реестр моделей. ADC / JSON сервисного аккаунта не используем.
+> **Фактически реализованные механизмы:** `docs/voice-runtime.md` (текущая точка истины; этот файл сохраняет план и гейты).
 > **Область:** backend (Fastify + Prisma), Twilio Media Streams bridge, модель `Agent`/`Call`, API и UI агентов, TTS-конфиги.
 > **Не входит:** Pipecat/LiveKit-сайдкар, исходящие кампании, переписывание записи/транскрипции Twilio, чистка Haiku 4.5.
 > **Формат:** фазы → этапы → шаги. Каждый этап заканчивается проверкой; без неё следующий не начинается.
+
+**Зафиксированные отклонения реализации от ранних шагов плана:** legacy bridge оставлен inline в `twilioMedia.routes.ts`, чтобы не менять rollback-путь до Phase 5; общий TTS shape реализован союзом `AaiTts | GeminiTts` (`speak` + `whenIdle` + `cancel` + `close`), отдельного `tts/types.ts` нет; неполный аудиочанк на stop не отправляется в STT; playback подтверждается Twilio `mark`, а не одним `FlushDone`.
 
 ---
 
@@ -25,7 +28,7 @@
 | 8 | Смена языка внутри звонка — **поддерживается**. | `Map<language, TtsSession>` для AAI; Gemini определяет язык сам. |
 | 9 | Голос: `Agent.voice = null` — «Auto». | AAI — голос по умолчанию для языка; Gemini — `Kore`. Пол — фильтр UI, не поле БД. |
 | 10 | RU/AR при TTS по умолчанию (AAI) — **не поддерживаются**. | Если у агента есть кастомный Gemini TTS — fallback на него; иначе English + warning в логе. |
-| 11 | `Agent.voiceEngine` + env `VOICE_ENGINE` — dual-path. | `VOICE_ENGINE=legacy` — глобальный kill switch. |
+| 11 | `Agent.voiceEngine` + env `VOICE_ENGINE` — dual-path. | `VOICE_ENGINE=legacy` — глобальный kill switch; `VOICE_ENGINE=byo` разрешает per-agent выбор, поэтому старые legacy-агенты не переключаются автоматически. |
 | 12 | `assemblyAgentId`/`publishedConfig` живут до фазы 5. | Нужны для отката; byo-путь их не использует. |
 | 13 | Legacy-агенты на время dual-run **не синхронизируются с remote**. | Их remote-конфиг заморожен; локальные правки применяются после переключения на byo. |
 
@@ -55,7 +58,7 @@
 | `maxDurationSeconds`, `maxConcurrentCalls`, `fallbackStrategy` | Логика звонка остаётся. |
 | `end_call` как продуктовое поведение | Меняется только триггер завершения. |
 | Биллинг/стоимость (`backfillCallCost`) | Не зависит от движка. |
-| Auth, подписи Twilio, rate limit | Не меняются. |
+| HTTP-подписи Twilio, rate limit | Подписи остаются; Media Stream WS дополнительно получает expiring HMAC token, привязанный к call+agent. |
 
 ### 1.2 Что заменяется
 
@@ -95,8 +98,8 @@ Twilio media (20 мс μ-law 8k, base64)
 
 ### 1.3 Один звонок по шагам
 
-1. Twilio `POST /twilio/voice` → найти агента по номеру → создать `Call` → вернуть `<Connect><Stream>`.
-2. Twilio WS `start` → получить `streamSid`/`callSid` (query может быть срезан; fallback по `callSid`).
+1. Twilio `POST /twilio/voice` → найти агента по номеру → создать `Call` → вернуть `<Connect><Stream>` с `callId`, `agentId` и подписанным token в nested `<Parameter>`.
+2. Twilio WS `start` → проверить token из `start.customParameters`, привязанный к call+agent; query-параметры не считаются надёжным каналом идентичности.
 3. Открыть STT, дождаться `Begin`, записать `assemblySessionId` (переиспользуем поле).
 4. Открыть/предоткрыть TTS для первого языка агента; синтезировать `greeting`.
 5. `media` 20 мс → `MulawChunker` 100 мс → binary в STT.
@@ -109,7 +112,7 @@ Twilio media (20 мс μ-law 8k, base64)
 ### 1.4 Аудио и чанки
 
 - Twilio присылает **20 мс** μ-law 8 kHz = 160 байт. STT v3 принимает **20–1000 мс**; буферизуем **100 мс = 800 байт** (5 кадров), чтобы не спамить сокет и не ловить `3007`.
-- На `stop` — `flush()` остатка и `{"type":"Terminate"}` в STT.
+- На `stop` — не отправлять неполный чанк за пределами допустимых 20–1000 мс; отправить `{"type":"Terminate"}` в STT (в том числе если запрос на завершение пришёл до `Begin`).
 - TTS отдаёт **base64 μ-law 8 kHz**; кладём прямо в `media.payload`. Заголовков/WAV быть не должно.
 - Twilio буферизует `media` любого размера; пейсинг не нужен. `mark` нужен, чтобы знать, когда аудио реально проиграно.
 - Не апсемплить 8k → 16k: docs прямо предупреждают об ухудшении точности.
@@ -639,21 +642,25 @@ export function streamChat(opts: {
   - Ждать TTS `FlushDone` + Twilio `mark`; таймаут 10 с → teardown.
 - Шаг 3.4.2. Лимит tool-round: максимум 3; сейчас только `end_call`.
 - Шаг 3.4.3. `agent_context`: после каждой реплики агента — `UpdateConfiguration` в STT.
-- Шаг 3.4.4. История: `user` из STT final, `assistant` после TTS flush; trim.
+- Шаг 3.4.4. История: `user` из STT final, `assistant` только после TTS delivery **и Twilio playback mark**; trim. При barge-in неуслышанный assistant-turn не сохраняется.
 - **Проверка:** `end_call` завершает звонок после goodbye; контекст не растёт бесконечно.
 
 **Этап 3.5 — Логи, метрики, тесты**
 
-- Шаг 3.5.1. Логи на каждый звонок: `callId`, `turnOrder`, `language_code`, `eot_to_llm_ms`, `llm_first_token_ms`, `tts_first_audio_ms`, `eot_to_first_media_ms`, `bargeIns`, `toolCalls`, `ttsProvider`, `ttsLanguage`.
+- Шаг 3.5.1. Логи на каждый звонок: `callId`, `turnOrder`, `languageCode`, `eotToLlmMs`, `llmFirstTokenMs`, `ttsFirstAudioMs`, `eotToFirstMediaMs`, `bargeIns`, `toolCalls`, `ttsProvider`, `ttsLanguage`.
 - Шаг 3.5.2. `Call.assemblySessionId` = STT `Begin.id`; `Call.status` как сейчас.
 - Шаг 3.5.3. Тесты: полный fake-call; barge-in; end_call; max duration; STT/TTS close.
 - **Проверка:** `npm test`; 10 звонков; latency в бюджете; стоимость посчитана.
 
 **Гейт фазы 3:** паритет с legacy по сценариям: приветствие, ответ на языке, перебивание, end_call, max duration, запись, транскрипт.
 
+> **Статус 21.11.2026:** этапы 3.1–3.5 реализованы и покрыты автоматическими тестами. Гейт реальных звонков/latency остаётся за владельцем; до его подтверждения Phase 4 не начинается.
+
 ---
 
 ### Фаза 4 — Cutover (1 день)
+
+> **Не начата.** Требуется отдельное согласие владельца после E2E-звонков.
 
 **Этап 4.1 — Пилот на реальных агентах**
 
@@ -712,7 +719,7 @@ export function streamChat(opts: {
 | Contract | `Begin.configuration.model`, `unknown_params`; Gateway tools; Gemini SSE | live smoke |
 | E2E | реальный Twilio-звонок EN/IT/ES/RU | тестовый номер |
 | Regression | recording, batch transcript, cost, max duration, busy/forward | 10 звонков |
-| Security | ключи не в ответах/логах; SSRF (фиксированные хосты); auth на TTS CRUD | code review + tests |
+| Security | ключи не в ответах/логах; signed Media Stream token; custom LLM = public HTTPS + public DNS; auth на TTS registry | code review + tests |
 | Performance | EOT→first media < 2.5 с; нет `3007`/`3006` | логи |
 
 ### Обязательные команды перед merge

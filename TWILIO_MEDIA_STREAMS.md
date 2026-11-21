@@ -17,6 +17,8 @@ publisher:
 
 # Media Streams Overview
 
+> **CallMax implementation note (2026-11-21):** this file preserves Twilio's general reference. The implemented project behavior is documented in `docs/voice-runtime.md`. CallMax uses bidirectional `<Connect><Stream>` with nested custom `<Parameter>` values for `callId`, `agentId`, and an expiring HMAC token. `/media-stream` validates that token before loading an agent, requires authenticated `start` within 5 seconds, caps messages at 64 KiB and pre-start media at 50 frames. Inbound 20 ms μ-law frames are grouped into 100 ms STT chunks; outbound playback uses `media` + `mark`, and barge-in uses `clear`.
+
 Learn how to use Twilio Media Streams to capture, transmit, and receive raw audio from live voice calls over WebSockets in near real-time. This feature allows you to access both inbound and outbound audio tracks for immediate external processing. You can use this guide to implement self-service automation, create inbound contact centers, create outbound contact centers, deploy AI agents, and create AI/ML transcriptions.
 
 See [Related reference documentation](#related-reference-documentation) to learn more about the TwiML and API resources used in this guide.

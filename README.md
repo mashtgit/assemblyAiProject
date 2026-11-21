@@ -58,6 +58,7 @@ assemblyai/
 - **Media Stream auth:** TwiML передаёт подписанный ограниченный по времени call-token в `start.customParameters`; WebSocket не принимает аудио без валидного token + `callId` + `agentId`.
 - **Legacy:** legacy-агенты заморожены и служат только для отката; Activate не синхронизирует remote-конфигурацию и для них заблокирован до миграции на BYO.
 - **Voice Agent API retired:** не добавлять новый код на `agents.assemblyai.com`; только legacy-путь для отката.
+- **Текущая реализация:** `docs/voice-runtime.md` — фактические runtime-механизмы, security boundaries и verification gate.
 - **План:** `docs/superpowers/plans/2026-11-18-voice-cascade-and-tts-config.md`.
 
 ---
@@ -73,7 +74,7 @@ assemblyai/
   - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`
   - `SESSION_SECRET`, `SESSION_TTL_SECONDS=604800`
   - `PUBLIC_BASE_URL=https://backend-callmax-env.up.railway.app`
-  - `ASSEMBLYAI_API_KEY`, `VOICE_ENGINE=byo` (после cutover; `legacy` — глобальный откат)
+  - `ASSEMBLYAI_API_KEY`, `VOICE_ENGINE=byo` (разрешает per-agent BYO; старые `Agent.voiceEngine=legacy` остаются legacy; `VOICE_ENGINE=legacy` — глобальный аварийный откат)
   - `AAI_STREAMING_HOST=streaming.us.assemblyai.com`, `AAI_TTS_HOST=tts.us.assemblyai.com`, `AAI_LLM_GATEWAY_URL=https://llm-gateway.assemblyai.com/v1`, `AAI_STT_MODE=balanced`
   - `AAI_ENDPOINT_HOST=agents.us.assemblyai.com` — только legacy Voice Agent
 - **Ручной деплой**: `railway up --service backend --detach` (GitHub авто-деплой настроен, но был нестабилен)

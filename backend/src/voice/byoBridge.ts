@@ -1,0 +1,488 @@
+import type { FastifyBaseLogger } from "fastify";
+import { MulawChunker } from "./audio.js";
+import { SentenceSplitter, sanitizeForSpeech } from "./sentence.js";
+import { greetingLanguage, ttsLanguageFor, ttsVoiceFor } from "./language.js";
+import { connectStt, type SttSession, type SttTurn } from "./stt/aaiStt.js";
+import { openAaiTts, type AaiTts } from "./tts/aaiTts.js";
+import { openGeminiTts, type GeminiTts } from "./tts/geminiTts.js";
+import { ttsCandidates, type TtsCandidate } from "./tts/router.js";
+import { END_CALL_TOOL } from "./llm/tools.js";
+import { streamChat, type ChatMessage } from "./llm/chat.js";
+import { buildMessages } from "./llm/messages.js";
+import { isAaiGateway, type LlmEntry } from "./llm/verify.js";
+import type { TtsProvider } from "./catalog.js";
+import { assertPublicHttpsUrl } from "../utils/publicUrl.js";
+
+export type TtsLike = AaiTts | GeminiTts;
+
+export type ByoAgent = {
+  name: string;
+  systemPrompt: string;
+  greeting: string;
+  voice: string | null;
+  languageCodes: string[];
+  keyterms: string[];
+  maxDurationSeconds: number;
+};
+
+export type BridgeSender = {
+  media(base64Mulaw: string): void;
+  clear(): void;
+  mark(name: string): void;
+};
+
+export type BridgeDeps = {
+  agent: ByoAgent;
+  callId: string;
+  log: Pick<FastifyBaseLogger, "info" | "warn" | "error">;
+  sender: BridgeSender;
+  config: {
+    aaiStreamingHost: string;
+    aaiTtsHost: string;
+    aaiSttMode: string;
+    aaiVoiceFocus: boolean;
+    assemblyAiApiKey: string;
+    geminiPlatformApiKey: string;
+  };
+  llm: LlmEntry;
+  ttsProvider: TtsProvider;
+  ttsModelId: string;
+  onEnd: (reason: string) => void;
+  onSttBegin?: (sessionId: string) => void;
+  openStt?: (opts: Parameters<typeof connectStt>[0]) => SttSession;
+  openTts?: (opts: {
+    provider: TtsProvider;
+    modelId: string;
+    language: string;
+    voice: string;
+    onAudio: (base64Mulaw: string) => void;
+    onError: (err: Error) => void;
+  }) => Promise<TtsLike>;
+  chat?: typeof streamChat;
+  now?: () => number;
+};
+
+export type ByoBridge = {
+  start(): Promise<void>;
+  media(base64Mulaw: string): void;
+  mark(name: string): void;
+  speechStarted(): void;
+  stop(reason: string): void;
+};
+
+const GOODBYE: Record<string, string> = {
+  en: "Goodbye.",
+  it: "Arrivederci.",
+  es: "Adiós.",
+  de: "Auf Wiedersehen.",
+  fr: "Au revoir.",
+  pt: "Adeus.",
+  ru: "До свидания.",
+  ar: "مع السلامة.",
+};
+
+const MAX_TTS_SESSIONS = 3;
+
+export function createByoBridge(deps: BridgeDeps): ByoBridge {
+  const { agent, log, sender, config } = deps;
+  const chunker = new MulawChunker();
+  const systemPrompt = `${agent.systemPrompt}\n\nThis is a live phone call. Keep replies short — one or two sentences.`;
+  const history: ChatMessage[] = [{ role: "assistant", content: agent.greeting }];
+  const ttsSessions = new Map<string, TtsLike>();
+  let stt: SttSession | null = null;
+  let currentLanguage = greetingLanguage(agent.languageCodes);
+  let activeTtsProvider: TtsProvider = deps.ttsProvider;
+  let activeTtsLanguage = currentLanguage;
+  let agentSpeaking = false;
+  let speechGeneration = 0;
+  let bargeIns = 0;
+  let toolCalls = 0;
+  let ending = false;
+  let llmAbort: AbortController | null = null;
+  let maxTimer: NodeJS.Timeout | null = null;
+  let markWaiter: { name: string; resolve: (received: boolean) => void } | null = null;
+  let activeTurnMetrics: {
+    turnOrder: number;
+    languageCode: string;
+    eotAt: number;
+    ttsRequestedAt: number | null;
+    firstMediaLogged: boolean;
+  } | null = null;
+
+  function handleTtsAudio(base64Mulaw: string): void {
+    const metrics = activeTurnMetrics;
+    if (metrics && !metrics.firstMediaLogged) {
+      const at = (deps.now ?? Date.now)();
+      metrics.firstMediaLogged = true;
+      log.info({
+        callId: deps.callId,
+        turnOrder: metrics.turnOrder,
+        languageCode: metrics.languageCode,
+        ttsFirstAudioMs: metrics.ttsRequestedAt === null ? null : at - metrics.ttsRequestedAt,
+        eotToFirstMediaMs: at - metrics.eotAt,
+        ttsProvider: activeTtsProvider,
+        ttsLanguage: activeTtsLanguage,
+      }, "byo first media");
+    }
+    sender.media(base64Mulaw);
+  }
+
+  function handleTtsError(err: Error): void {
+    log.error({ callId: deps.callId, err: String(err) }, "TTS runtime error");
+    teardown("tts-error");
+  }
+
+  async function ttsFor(language: string): Promise<TtsLike> {
+    const candidates = ttsCandidates({
+      provider: deps.ttsProvider,
+      modelId: deps.ttsModelId,
+      language,
+      geminiAvailable: Boolean(config.geminiPlatformApiKey),
+    });
+    let lastError: unknown;
+    for (const candidate of candidates) {
+      if (candidate.warning) log.warn({ callId: deps.callId, language }, candidate.warning);
+      const key = `${candidate.provider}:${candidate.provider === "gemini" ? "shared" : candidate.language}`;
+      const existing = ttsSessions.get(key);
+      if (existing) {
+        activeTtsProvider = candidate.provider;
+        activeTtsLanguage = candidate.language;
+        return existing;
+      }
+      if (ttsSessions.size >= MAX_TTS_SESSIONS) {
+        const [oldKey, old] = ttsSessions.entries().next().value as [string, TtsLike];
+        old.close();
+        ttsSessions.delete(oldKey);
+      }
+      const voice = ttsVoiceFor(candidate.provider, agent.voice, candidate.language);
+      try {
+        const session = deps.openTts
+          ? await deps.openTts({
+              provider: candidate.provider,
+              modelId: candidate.modelId,
+              language: candidate.language,
+              voice,
+              onAudio: handleTtsAudio,
+              onError: handleTtsError,
+            })
+          : await defaultOpenTts(deps, candidate, voice, handleTtsAudio, handleTtsError);
+        ttsSessions.set(key, session);
+        activeTtsProvider = candidate.provider;
+        activeTtsLanguage = candidate.language;
+        return session;
+      } catch (err) {
+        lastError = err;
+        log.warn(
+          { callId: deps.callId, provider: candidate.provider, language: candidate.language, err: String(err) },
+          "TTS open failed; trying fallback",
+        );
+      }
+    }
+    throw lastError instanceof Error ? lastError : new Error("No usable TTS provider");
+  }
+
+  function speakWith(session: TtsLike, text: string): number {
+    const spoken = sanitizeForSpeech(text);
+    if (!spoken) return speechGeneration;
+    agentSpeaking = true;
+    if (activeTurnMetrics && activeTurnMetrics.ttsRequestedAt === null) {
+      activeTurnMetrics.ttsRequestedAt = (deps.now ?? Date.now)();
+    }
+    const generation = ++speechGeneration;
+    session.speak(spoken);
+    return generation;
+  }
+
+  function teardown(reason: string) {
+    if (ending) return;
+    ending = true;
+    agentSpeaking = false;
+    speechGeneration += 1;
+    markWaiter?.resolve(false);
+    if (maxTimer) clearTimeout(maxTimer);
+    llmAbort?.abort();
+    for (const session of ttsSessions.values()) session.close();
+    ttsSessions.clear();
+    try {
+      sender.clear();
+    } catch {
+      /* socket already gone */
+    }
+    stt?.terminate();
+    log.info({ callId: deps.callId, reason }, "byo bridge teardown");
+    deps.onEnd(reason);
+  }
+
+  function localizedGoodbye(language: string): string {
+    return GOODBYE[language] ?? GOODBYE.en;
+  }
+
+  async function endWithGoodbye(text: string) {
+    const tts = await ttsFor(currentLanguage).catch(() => null);
+    if (tts) {
+      const generation = speakWith(tts, text);
+      await waitForPlayback(tts, "goodbye", generation, 10_000);
+    }
+    teardown("end_call");
+  }
+
+  async function waitForPlayback(
+    session: TtsLike,
+    markName: string,
+    generation: number,
+    timeoutMs = 15_000,
+  ): Promise<boolean> {
+    const delivered = await new Promise<boolean>((resolve) => {
+      let done = false;
+      const finish = (value: boolean) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const timer = setTimeout(() => finish(false), timeoutMs);
+      timer.unref?.();
+      void session.whenIdle().then(() => finish(true), () => finish(false));
+    });
+    if (!delivered) {
+      if (generation === speechGeneration) agentSpeaking = false;
+      log.error({ callId: deps.callId, markName }, "TTS delivery timed out");
+      return false;
+    }
+    if (ending || generation !== speechGeneration) return false;
+    const played = await waitForMark(markName, timeoutMs);
+    if (generation === speechGeneration) agentSpeaking = false;
+    if (!played) log.warn({ callId: deps.callId, markName }, "Twilio playback mark timed out");
+    return played;
+  }
+
+  function waitForMark(name: string, timeoutMs: number): Promise<boolean> {
+    return new Promise((resolve) => {
+      let done = false;
+      const timer = setTimeout(() => finish(false), timeoutMs);
+      timer.unref?.();
+      const finish = (received: boolean) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        if (markWaiter?.name === name) markWaiter = null;
+        resolve(received);
+      };
+      markWaiter = { name, resolve: finish };
+      sender.mark(name);
+    });
+  }
+
+  async function reply(language: string, turnOrder: number, eotAt: number) {
+    const controller = new AbortController();
+    llmAbort = controller;
+    const startedAt = (deps.now ?? Date.now)();
+    activeTurnMetrics = {
+      turnOrder,
+      languageCode: language,
+      eotAt,
+      ttsRequestedAt: null,
+      firstMediaLogged: false,
+    };
+    const tts = await ttsFor(language).catch((err) => {
+      log.error({ callId: deps.callId, err: String(err) }, "TTS session failed");
+      return null;
+    });
+    if (!tts || ending) return;
+
+    const splitter = new SentenceSplitter();
+    let answer = "";
+    let playbackGeneration = 0;
+    let shouldEndCall = false;
+    let endCallMessage: string | null = null;
+    let firstTokenAt = 0;
+
+    try {
+      const chat = deps.chat ?? streamChat;
+      for await (const event of chat({
+        llm: deps.llm,
+        messages: buildMessages(systemPrompt, history, language),
+        tools: [END_CALL_TOOL],
+        signal: controller.signal,
+      })) {
+        if (firstTokenAt === 0) firstTokenAt = (deps.now ?? Date.now)();
+        if (event.type === "text") {
+          answer += event.text;
+          for (const sentence of splitter.push(event.text)) {
+            playbackGeneration = speakWith(tts, sentence);
+          }
+        } else if (event.type === "tool_call" && event.name === "end_call") {
+          toolCalls += 1;
+          shouldEndCall = true;
+          try {
+            const args = JSON.parse(event.args) as { message?: string };
+            endCallMessage = args.message?.trim() || null;
+          } catch {
+            endCallMessage = null;
+          }
+          break;
+        }
+      }
+      for (const sentence of splitter.flush()) playbackGeneration = speakWith(tts, sentence);
+      const spokenAnswer = sanitizeForSpeech(answer);
+      if (spokenAnswer) {
+        const played = await waitForPlayback(tts, `reply-${turnOrder}`, playbackGeneration);
+        if (!played || controller.signal.aborted || ending) return;
+        history.push({ role: "assistant", content: spokenAnswer });
+        // Give the model the agent half of the dialog so short answers ("yes",
+        // "7pm") transcribe correctly on the next turn.
+        stt?.update({ agentContext: spokenAnswer });
+      }
+      log.info(
+        {
+          callId: deps.callId,
+          turnOrder,
+          languageCode: language,
+          eotToLlmMs: startedAt - eotAt,
+          llmFirstTokenMs: firstTokenAt ? firstTokenAt - startedAt : null,
+          ttsProvider: activeTtsProvider,
+          ttsLanguage: activeTtsLanguage,
+          bargeIns,
+          toolCalls,
+        },
+        "byo reply",
+      );
+    } catch (err) {
+      if (controller.signal.aborted || ending) return;
+      log.error({ callId: deps.callId, err: String(err) }, "LLM reply failed");
+      const generation = speakWith(tts, "Sorry, I'm having trouble. Goodbye.");
+      await waitForPlayback(tts, `error-${turnOrder}`, generation, 8000);
+      teardown("llm-error");
+      return;
+    } finally {
+      if (llmAbort === controller) llmAbort = null;
+    }
+
+    if (shouldEndCall) {
+      await endWithGoodbye(endCallMessage || localizedGoodbye(language));
+    }
+  }
+
+  function interruptForSpeech() {
+    const wasSpeaking = agentSpeaking;
+    if (!wasSpeaking && !llmAbort) return;
+    agentSpeaking = false;
+    if (wasSpeaking) bargeIns += 1;
+    speechGeneration += 1;
+    llmAbort?.abort();
+    markWaiter?.resolve(false);
+    if (!wasSpeaking) return;
+    sender.clear();
+    for (const session of ttsSessions.values()) session.cancel();
+  }
+
+  function onTurn(turn: SttTurn) {
+    if (ending || !turn.endOfTurn) return;
+    const text = turn.transcript.trim();
+    if (!text) return;
+    // Backchannels ("mm-hm") while the agent speaks must not start a reply.
+    if (agentSpeaking && text.replace(/[^\p{L}\p{N}]/gu, "").length < 3) return;
+    if (turn.languageCode) currentLanguage = turn.languageCode;
+    history.push({ role: "user", content: text });
+    void reply(currentLanguage, turn.turnOrder, (deps.now ?? Date.now)());
+  }
+
+  return {
+    async start() {
+      try {
+        if (!config.assemblyAiApiKey) throw new Error("ASSEMBLYAI_API_KEY missing");
+        if (deps.ttsProvider === "gemini" && !config.geminiPlatformApiKey) {
+          throw new Error("GEMINI_PLATFORM_API missing");
+        }
+        if (!isAaiGateway(deps.llm.base_url)) await assertPublicHttpsUrl(deps.llm.base_url);
+        stt = (deps.openStt ?? connectStt)({
+          host: config.aaiStreamingHost,
+          apiKey: config.assemblyAiApiKey,
+          mode: config.aaiSttMode,
+          languageCodes: agent.languageCodes,
+          keyterms: agent.keyterms,
+          voiceFocus: config.aaiVoiceFocus,
+          agentContext: agent.greeting,
+          onBegin: (id, configuration) => {
+            log.info({ callId: deps.callId, sttSessionId: id, model: configuration.model }, "byo STT ready");
+            deps.onSttBegin?.(id);
+          },
+          onSpeechStarted: interruptForSpeech,
+          onTurn,
+          onError: (err) => {
+            log.error({ callId: deps.callId, err: String(err) }, "STT error");
+            teardown("stt-error");
+          },
+          onClose: (code, reason) => {
+            log.info({ callId: deps.callId, code, reason }, "STT closed");
+            teardown("stt-close");
+          },
+        });
+        const greetingTts = await ttsFor(currentLanguage);
+        const greetingSplitter = new SentenceSplitter();
+        const greetingChunks = [
+          ...greetingSplitter.push(`${agent.greeting} `),
+          ...greetingSplitter.flush(),
+        ];
+        let greetingGeneration = speechGeneration;
+        for (const sentence of greetingChunks) {
+          greetingGeneration = speakWith(greetingTts, sentence);
+        }
+        void waitForPlayback(greetingTts, "greeting", greetingGeneration).catch((err) => {
+          log.error({ callId: deps.callId, err: String(err) }, "Greeting playback tracking failed");
+        });
+        const maxDur = Number(agent.maxDurationSeconds ?? 180);
+        if (maxDur >= 60 && maxDur <= 10800) {
+          maxTimer = setTimeout(() => teardown("max-duration"), maxDur * 1000);
+          maxTimer.unref?.();
+        }
+        log.info({ callId: deps.callId, language: currentLanguage, ttsProvider: deps.ttsProvider }, "byo bridge started");
+      } catch (err) {
+        teardown("start-error");
+        throw err;
+      }
+    },
+    media(base64Mulaw) {
+      if (ending || !stt) return;
+      for (const chunk of chunker.push(base64Mulaw)) stt.sendAudio(chunk);
+    },
+    mark(name) {
+      if (markWaiter?.name === name) markWaiter.resolve(true);
+    },
+    speechStarted() {
+      interruptForSpeech();
+    },
+    stop(reason) {
+      teardown(reason);
+    },
+  };
+}
+
+// Real providers; tests inject `openTts` instead.
+async function defaultOpenTts(
+  deps: BridgeDeps,
+  candidate: TtsCandidate,
+  voice: string,
+  onAudio: (base64Mulaw: string) => void,
+  onError: (err: Error) => void,
+): Promise<TtsLike> {
+  if (candidate.provider === "gemini") {
+    return openGeminiTts({
+      apiKey: deps.config.geminiPlatformApiKey,
+      model: candidate.modelId,
+      voice,
+      onAudio,
+      onError,
+    });
+  }
+  const { language: aaiLanguage } = ttsLanguageFor("assemblyai", candidate.language);
+  return openAaiTts({
+    host: deps.config.aaiTtsHost,
+    apiKey: deps.config.assemblyAiApiKey,
+    voice,
+    language: aaiLanguage,
+    onAudio,
+    onError,
+    onClose: (code, reason) => onError(new Error(`AssemblyAI TTS closed (${code}): ${reason}`)),
+  });
+}

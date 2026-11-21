@@ -8,6 +8,10 @@ import { fetchCallerName, fetchCallPrice, deleteTwilioRecording, fetchRecordingM
 import { verifyTwilioFormWebhook, verifyTwilioJsonWebhook } from "../twilio/signature.js";
 import { extractTranscriptSegments, isCompletedStatus, isFailedStatus, isTerminalCallStatus, joinTranscriptSentences, normalizeCallStatus, startCallRecording, startCallRecordingResilient, submitBatchTranscription } from "../twilio/voiceConfigs.js";
 import { lookupAuthTokenByAccountSid, resolveCredsForCall, resolveCredsForNumber } from "../twilio/resolveCreds.js";
+import { buildLlm, providerFor } from "../voice/llm/resolve.js";
+import { createByoBridge } from "../voice/byoBridge.js";
+import { agentVoiceEngine } from "../voice/engine.js";
+import { createMediaStreamToken, verifyMediaStreamToken } from "../voice/mediaToken.js";
 import WebSocket from "ws";
 
 // Twilio Media Streams ↔ AssemblyAI Voice Agent bridge (Media Streams, not SIP)
@@ -15,6 +19,25 @@ import WebSocket from "ws";
 
 function twimlResponse(xml: string): string {
   return `<?xml version="1.0" encoding="UTF-8"?><Response>${xml}</Response>`;
+}
+
+function xmlAttribute(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/"/g, "&quot;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/'/g, "&apos;");
+}
+
+export function buildMediaStreamTwiml(streamUrl: string, callId: string, agentId: string, token: string): string {
+  return twimlResponse(
+    `<Connect><Stream url="${xmlAttribute(streamUrl)}">` +
+    `<Parameter name="callId" value="${xmlAttribute(callId)}"/>` +
+    `<Parameter name="agentId" value="${xmlAttribute(agentId)}"/>` +
+    `<Parameter name="token" value="${xmlAttribute(token)}"/>` +
+    `</Stream></Connect>`,
+  );
 }
 
 // Lazy cost backfill predicate (Task 8): terminal calls older than 5 min with
@@ -67,7 +90,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     body: Record<string, unknown>,
     opts?: { allowMissingAccount?: boolean },
   ): Promise<boolean> {
-    if (process.env.TWILIO_SKIP_SIGNATURE === "1") {
+    if (process.env.TWILIO_SKIP_SIGNATURE === "1" && config.nodeEnv !== "production") {
       req.log.warn("twilio signature check skipped via TWILIO_SKIP_SIGNATURE=1");
       return false;
     }
@@ -135,10 +158,15 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     // Find phoneNumber by To (inbound) or From (outbound test)
     let pn = to ? await prisma.phoneNumber.findFirst({ where: { phoneNumber: to } }) : null;
     let agent = null as Awaited<ReturnType<typeof prisma.agent.findFirst>> | null;
+    // Legacy agents route through their AssemblyAI deployment; byo agents are
+    // served by our cascade, so they do not need assemblyAgentId.
+    const routable = config.voiceEngine === "legacy"
+      ? { assemblyAgentId: { not: null } }
+      : { OR: [{ voiceEngine: "byo" }, { assemblyAgentId: { not: null } }] };
     if (pn) {
-      agent = await prisma.agent.findFirst({ where: { defaultNumberId: pn.id, status: "active", assemblyAgentId: { not: null } } });
+      agent = await prisma.agent.findFirst({ where: { defaultNumberId: pn.id, status: "active", ...routable } });
       if (!agent) {
-        agent = await prisma.agent.findFirst({ where: { userId: pn.userId, status: "active", assemblyAgentId: { not: null } }, orderBy: { updatedAt: "desc" } });
+        agent = await prisma.agent.findFirst({ where: { userId: pn.userId, status: "active", ...routable }, orderBy: { updatedAt: "desc" } });
       }
     }
     // fallback for outbound test: lookup by From only when To matched nothing (e.g., From=+14143..., To=+995...)
@@ -146,19 +174,21 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       const pnFrom = await prisma.phoneNumber.findFirst({ where: { phoneNumber: from } });
       if (pnFrom) {
         pn = pnFrom;
-        agent = await prisma.agent.findFirst({ where: { defaultNumberId: pnFrom.id, status: "active", assemblyAgentId: { not: null } } });
+        agent = await prisma.agent.findFirst({ where: { defaultNumberId: pnFrom.id, status: "active", ...routable } });
         if (!agent) {
-          agent = await prisma.agent.findFirst({ where: { userId: pnFrom.userId, status: "active", assemblyAgentId: { not: null } }, orderBy: { updatedAt: "desc" } });
+          agent = await prisma.agent.findFirst({ where: { userId: pnFrom.userId, status: "active", ...routable }, orderBy: { updatedAt: "desc" } });
         }
       }
     }
+    const engine = agentVoiceEngine(config, agent);
 
     (hit as Record<string,unknown>).pn = pn?.phoneNumber ?? null;
     (hit as Record<string,unknown>).agentId = agent?.id ?? null;
     (hit as Record<string,unknown>).assemblyId = agent?.assemblyAgentId ?? null;
-    app.log.info({ to, from, pn: pn?.phoneNumber ?? null, agentId: agent?.id ?? null, assemblyId: agent?.assemblyAgentId ?? null }, "twilio voice lookup");
-    // If no agent or no assemblyAgentId -> say not configured
-    if (!agent?.assemblyAgentId) {
+    (hit as Record<string,unknown>).engine = engine;
+    app.log.info({ to, from, pn: pn?.phoneNumber ?? null, agentId: agent?.id ?? null, assemblyId: agent?.assemblyAgentId ?? null, engine }, "twilio voice lookup");
+    // Legacy requires its remote deployment; byo needs only the local active row.
+    if (!agent || (engine === "legacy" && !agent.assemblyAgentId)) {
       app.log.warn({ to, from, pnId: pn?.id ?? null, agentFound: !!agent }, "twilio voice no agent");
       const debugUserId = pn?.userId ?? agent?.userId;
       if (debugUserId) {
@@ -283,12 +313,13 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       })();
     }
 
-    // ponytail: & must be &amp; inside XML attr, else Twilio 12100 parse failure
-    const streamUrl = `${wssUrlFromHttp(config.publicBaseUrl, "/media-stream")}?callId=${encodeURIComponent(call.id)}&amp;agentId=${encodeURIComponent(agent.id)}`;
+    const streamUrl = wssUrlFromHttp(config.publicBaseUrl, "/media-stream");
     app.log.info({ callSid, agentId: agent.id, streamUrl }, "TwiML Stream");
     reply.type("text/xml");
-    // Media Streams bidirectional: <Connect><Stream>
-    return twimlResponse(`<Connect><Stream url="${streamUrl}" /></Connect>`);
+    // Twilio sends nested Parameter values in start.customParameters; query
+    // parameters on Stream URLs are not a reliable identity channel.
+    const mediaToken = createMediaStreamToken(call.id, agent.id, config.sessionSecret);
+    return buildMediaStreamTwiml(streamUrl, call.id, agent.id, mediaToken);
   }
 
   app.post("/twilio/voice", handleTwilioVoice);
@@ -508,9 +539,17 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     const url = new URL(req.url, `http://${req.headers.host}`);
     let callId = url.searchParams.get("callId") ?? "";
     let agentId = url.searchParams.get("agentId") ?? "";
-    app.log.info({ callId, agentId, url: req.url }, "media-stream WS incoming");
+    let mediaToken = url.searchParams.get("token") ?? "";
+    app.log.info({ callId, agentId, path: url.pathname }, "media-stream WS incoming");
 
     let setupStarted = false;
+    let authenticatedStart = false;
+    const startAuthTimer = setTimeout(() => {
+      if (authenticatedStart) return;
+      app.log.warn("Twilio media stream did not authenticate in time");
+      try { socket.close(1008, "authenticated start required"); } catch {}
+    }, 5000);
+    startAuthTimer.unref?.();
     let pendingStartInfo: { streamSid: string; callSid: string | null } | null = null;
     let pendingStop = false;
     const earlyMedia: string[] = [];
@@ -519,10 +558,11 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       onMedia: (payload: string) => void;
       onStop: () => void;
       onClose: () => void;
+      onMark?: (name: string) => void;
     } | null = null;
 
-    // Demux attached immediately: `start` carries identity (query is stripped by
-    // Twilio; customParameters may be empty). Final fallback: start.callSid -> Call row.
+    // Demux attached immediately: Twilio carries the signed identity in
+    // start.customParameters (query parameters on Stream URLs are unreliable).
     socket.on("message", (raw) => {
       let msg: Record<string, unknown>;
       try {
@@ -537,33 +577,20 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
           const cp = start?.customParameters ?? {};
           if (!callId) callId = String(cp.callid ?? cp.callId ?? "");
           if (!agentId) agentId = String(cp.agentid ?? cp.agentId ?? "");
+          if (!mediaToken) mediaToken = String(cp.token ?? "");
           const startCallSid = String(start?.callSid ?? "");
-          // fallback: resolve via Twilio CallSid stored by /twilio/voice
-          if ((!callId || !agentId) && startCallSid) {
-            try {
-              const found = await prisma.call.findFirst({ where: { twilioCallSid: startCallSid }, orderBy: { createdAt: "desc" } });
-              if (found) {
-                if (!callId) callId = found.id;
-                if (!agentId && found.agentId) agentId = found.agentId;
-              }
-            } catch {}
-          }
-          // last resort (single active call): most recent in-progress
-          if ((!callId || !agentId)) {
-            try {
-              const recent = await prisma.call.findFirst({ where: { status: "in-progress" }, orderBy: { createdAt: "desc" } });
-              if (recent) {
-                if (!callId) callId = recent.id;
-                if (!agentId && recent.agentId) agentId = recent.agentId;
-                app.log.warn({ callId, agentId, startCallSid }, "Twilio start resolved via recent in-progress fallback");
-              }
-            } catch {}
-          }
-          app.log.info({ callId, agentId, customParameters: cp, streamSid: start?.streamSid ?? null, startCallSid }, "Twilio start");
+          app.log.info({ callId, agentId, customParameterKeys: Object.keys(cp), streamSid: start?.streamSid ?? null, startCallSid }, "Twilio start");
           if (!callId || !agentId) {
             try { socket.close(1008, "missing callId/agentId"); } catch {}
             return;
           }
+          if (!verifyMediaStreamToken(mediaToken, callId, agentId, config.sessionSecret)) {
+            app.log.warn({ callId, agentId }, "Twilio media token rejected");
+            try { socket.close(1008, "invalid media token"); } catch {}
+            return;
+          }
+          authenticatedStart = true;
+          clearTimeout(startAuthTimer);
           pendingStartInfo = { streamSid: String(start?.streamSid ?? ""), callSid: startCallSid || null };
           if (hookApi) hookApi.onStart();
           else void ensureSetup();
@@ -573,17 +600,23 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
         const payload = String(media?.payload ?? "");
         if (!payload) return;
         if (hookApi) hookApi.onMedia(payload);
-        else earlyMedia.push(payload);
+        else if (earlyMedia.length < 50) earlyMedia.push(payload);
+        else {
+          app.log.warn({ callId, bufferedFrames: earlyMedia.length }, "media received before authenticated start");
+          try { socket.close(1008, "start required before media"); } catch {}
+        }
       } else if (ev === "stop") {
         app.log.info({ callId }, "Twilio stop");
         if (hookApi) hookApi.onStop();
         else pendingStop = true;
       } else if (ev === "mark") {
-        // no-op
+        const mark = msg.mark as { name?: string } | undefined;
+        hookApi?.onMark?.(String(mark?.name ?? ""));
       }
     });
 
     socket.on("close", () => {
+      clearTimeout(startAuthTimer);
       app.log.info({ callId }, "Twilio ws closed");
       if (hookApi) hookApi.onClose();
       else if (callId) {
@@ -592,6 +625,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     });
 
     socket.on("error", (err) => {
+      clearTimeout(startAuthTimer);
       app.log.error(err, "Twilio ws error");
       if (hookApi) hookApi.onClose();
     });
@@ -607,11 +641,139 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       }
     }
 
-    // Load agent, then connect to AssemblyAI
+    type AgentWithVoice = NonNullable<Awaited<ReturnType<typeof prisma.agent.findUnique>>> & {
+      ttsConfig: { provider: string; modelId: string } | null;
+      externalLlmModel: { baseUrl: string; modelId: string; apiKeyEnc: string } | null;
+    };
+
+    // Own cascade: Twilio media → STT 3.7 → LLM → AAI TTS/Gemini TTS → Twilio.
+    async function runByoCascade(agent: AgentWithVoice) {
+      const llm = buildLlm(agent, agent.externalLlmModel, config);
+      if (!llm) {
+        socket.close(1011, "agent has no usable LLM");
+        return;
+      }
+      let streamSid = pendingStartInfo?.streamSid ?? "";
+      const pendingAudio: string[] = [];
+      let started = false;
+
+      const bridge = createByoBridge({
+        agent: {
+          name: agent.name,
+          systemPrompt: agent.systemPrompt,
+          greeting: agent.greeting,
+          voice: agent.voice,
+          languageCodes: agent.languageCodes,
+          keyterms: agent.keyterms,
+          maxDurationSeconds: agent.maxDurationSeconds,
+        },
+        callId,
+        log: app.log,
+        sender: {
+          media(b64) {
+            if (!streamSid) {
+              if (pendingAudio.length < 50) pendingAudio.push(b64);
+              return;
+            }
+            socket.send(JSON.stringify({ event: "media", streamSid, media: { payload: b64 } }));
+          },
+          clear() {
+            if (streamSid) socket.send(JSON.stringify({ event: "clear", streamSid }));
+          },
+          mark(name) {
+            if (streamSid) socket.send(JSON.stringify({ event: "mark", streamSid, mark: { name } }));
+          },
+        },
+        config: {
+          aaiStreamingHost: config.aaiStreamingHost,
+          aaiTtsHost: config.aaiTtsHost,
+          aaiSttMode: config.aaiSttMode,
+          aaiVoiceFocus: config.aaiVoiceFocus,
+          assemblyAiApiKey: config.assemblyAiApiKey,
+          geminiPlatformApiKey: config.geminiPlatformApiKey,
+        },
+        llm,
+        ttsProvider: providerFor(agent.ttsConfig),
+        ttsModelId: agent.ttsConfig?.modelId ?? "assemblyai-tts-1",
+        onEnd(reason) {
+          void (async () => {
+            try {
+              const row = await prisma.call.findUnique({ where: { id: callId } });
+              const creds = await resolveCredsForCall(callId, config);
+              if (row?.twilioCallSid && creds) {
+                await hangupTwilioCall(config, creds.accountSid, creds.authToken, row.twilioCallSid);
+              }
+            } catch (e) {
+              app.log.warn({ callId, reason, err: String(e) }, "byo PSTN hangup failed");
+            }
+          })();
+          prisma.call.updateMany({ where: { id: callId, status: "in-progress" }, data: { status: "completed" } }).catch(() => {});
+          setTimeout(() => {
+            try { socket.close(); } catch {}
+          }, 1500).unref?.();
+        },
+        onSttBegin(sessionId) {
+          prisma.call.update({ where: { id: callId }, data: { assemblySessionId: sessionId } }).catch(() => {});
+        },
+      });
+
+      const start = () => {
+        if (started) return;
+        started = true;
+        void bridge.start().catch((err) => {
+          app.log.error({ callId, err: String(err) }, "byo bridge start failed");
+          try { socket.close(1011, "voice cascade failed"); } catch {}
+        });
+      };
+
+      hookApi = {
+        onStart() {
+          if (pendingStartInfo?.streamSid) streamSid = pendingStartInfo.streamSid;
+          if (pendingStartInfo?.callSid) {
+            prisma.call.update({ where: { id: callId }, data: { twilioCallSid: pendingStartInfo.callSid } }).catch(() => {});
+          }
+          pendingStartInfo = null;
+          for (const b64 of pendingAudio.splice(0)) {
+            socket.send(JSON.stringify({ event: "media", streamSid, media: { payload: b64 } }));
+          }
+          start();
+        },
+        onMedia(payload) {
+          bridge.media(payload);
+        },
+        onStop() {
+          bridge.stop("twilio-stop");
+        },
+        onClose() {
+          bridge.stop("twilio-close");
+        },
+        onMark(name) {
+          bridge.mark(name);
+        },
+      };
+      hookApi.onStart();
+
+      // Media/stop buffered before the bridge existed.
+      for (const payload of earlyMedia.splice(0)) bridge.media(payload);
+      if (pendingStop) {
+        pendingStop = false;
+        bridge.stop("twilio-stop");
+      }
+    }
+
+    // Load agent, then run our cascade (byo) or the legacy AssemblyAI Voice Agent.
     async function runBridge() {
-      const agent = await prisma.agent.findUnique({ where: { id: agentId } });
-      if (!agent?.assemblyAgentId) {
+      const agent = await prisma.agent.findUnique({
+        where: { id: agentId },
+        include: { ttsConfig: true, externalLlmModel: true },
+      });
+      const engine = agentVoiceEngine(config, agent);
+      if (!agent || (engine === "legacy" && !agent.assemblyAgentId)) {
         socket.close(1008, "agent not found");
+        return;
+      }
+      if (engine === "byo") {
+        await runByoCascade(agent as AgentWithVoice);
         return;
       }
       if (!config.assemblyAiApiKey) {

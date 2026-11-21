@@ -2,7 +2,6 @@ import type { FastifyPluginAsync } from "fastify";
 import type { Config } from "../config.js";
 import { prisma } from "../db/client.js";
 import { authGuard } from "../auth/middleware.js";
-import { decrypt } from "../utils/crypto.js";
 import { deleteAssemblyAgent } from "../assemblyai/client.js";
 import { verifyGatewayLlmAccess } from "../voice/llm/verify.js";
 import { isAllowedGatewayModelId } from "../assemblyai/gatewayModels.js";
@@ -10,42 +9,13 @@ import { ensureRecordingConfig, ensureTranscriptionConfig, resolveMediaFlags } f
 import { resolveCredsForNumber } from "../twilio/resolveCreds.js";
 import { resolveClientTwilioNumber, syncAgentNumberSources } from "../agents/numberSources.js";
 import { normalizeE164, type ValidationError } from "../validators/twilio.js";
-import { isAaiTtsLanguage, normalizeVoice, type TtsProvider } from "../voice/catalog.js";
+import { TTS_MODELS, isAaiTtsLanguage, isTtsProvider, normalizeVoice, type TtsProvider } from "../voice/catalog.js";
+import { buildLlm, DEFAULT_GATEWAY_MODEL, providerFor } from "../voice/llm/resolve.js";
+import { agentVoiceEngine } from "../voice/engine.js";
 
 const FALLBACKS = new Set(["forward","agent_pool","queue","voicemail"]);
 const DIRECTIONS = new Set(["inbound","outbound"]);
 const LLM_MODES = new Set(["gateway","custom"]);
-const DEFAULT_GATEWAY_MODEL = "gemini-3.6-flash";
-
-type ResolvedLlm = { base_url: string; model: string; api_key: string; is_gateway: boolean };
-
-function buildLlm(
-  agent: { llmMode: string; llmGatewayModelId: string | null; externalLlmModelId: string | null },
-  external: { baseUrl: string; modelId: string; apiKeyEnc: string } | null,
-  config: Config
-): ResolvedLlm | null {
-  if (agent.llmMode === "gateway") {
-    return {
-      base_url: config.aaiLlmGatewayBaseUrl ?? "https://llm-gateway.assemblyai.com/v1",
-      model: agent.llmGatewayModelId ?? DEFAULT_GATEWAY_MODEL,
-      api_key: config.assemblyAiApiKey,
-      is_gateway: true,
-    };
-  }
-  if (agent.llmMode === "custom" && external) {
-    return {
-      base_url: external.baseUrl,
-      model: external.modelId,
-      api_key: decrypt(external.apiKeyEnc, config.sessionSecret),
-      is_gateway: false,
-    };
-  }
-  return null;
-}
-
-function providerFor(ttsConfig: { provider: string } | null | undefined): TtsProvider {
-  return ttsConfig?.provider === "gemini" ? "gemini" : "assemblyai";
-}
 
 function parseLanguageCodes(raw: unknown): { codes: string[] } | { error: string } {
   if (!Array.isArray(raw)) return { error: "languageCodes must be an array" };
@@ -230,6 +200,8 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
         recordingConfigId,
         transcriptionConfigId,
         maxDurationSeconds,
+        // New agents run on our cascade; legacy rows keep serving through AssemblyAI.
+        voiceEngine: "byo",
         status: "draft",
       },
     });
@@ -242,6 +214,9 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     if (!existing) return reply.code(404).send({ error: "not found" });
 
     const b = req.body as Record<string, unknown>;
+    if (b.status !== undefined && String(b.status).trim() === "active") {
+      return reply.code(400).send({ error: "Use Activate to make an agent active", code: "use_activate" });
+    }
     // allow partial updates — reuse validation but optional
     const updates: Record<string, unknown> = {};
     const mediaAuto = { autoEnabled: [] as string[], autoDisabled: [] as string[] };
@@ -440,8 +415,12 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     }
     if (b.status !== undefined) {
       const v = String(b.status).trim();
-      if (!["draft","active","archived"].includes(v)) return reply.code(400).send({ error: "status invalid" });
+      if (!["draft","archived"].includes(v)) return reply.code(400).send({ error: "status invalid" });
       updates.status = v;
+    } else if (existing.status === "active") {
+      // Any edit invalidates the activation checks. Publish/Activate probes the
+      // updated LLM/runtime configuration before calls can use it again.
+      updates.status = "draft";
     }
 
     const updated = await prisma.agent.update({ where: { id }, data: updates });
@@ -480,13 +459,46 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     });
     if (!agent || agent.userId !== req.userId) return reply.code(404).send({ error: "not found" });
 
-    const llm = buildLlm(agent as never, agent.externalLlmModel as never, config);
+    const llm = buildLlm(agent, agent.externalLlmModel, config);
     if (!llm) return reply.code(400).send({ error: "agent has no usable LLM configuration" });
 
+    const languages = parseLanguageCodes(agent.languageCodes);
+    if ("error" in languages) return reply.code(400).send({ error: languages.error });
+    const keyterms = parseKeyterms(agent.keyterms);
+    if ("error" in keyterms) return reply.code(400).send({ error: keyterms.error });
+    if (agent.ttsConfig && (
+      !isTtsProvider(agent.ttsConfig.provider) ||
+      !TTS_MODELS[agent.ttsConfig.provider as TtsProvider]?.includes(agent.ttsConfig.modelId)
+    )) {
+      return reply.code(400).send({ error: "Stored TTS configuration is invalid", code: "invalid_tts_config" });
+    }
     const provider = providerFor(agent.ttsConfig);
     const voice = agent.voice ? normalizeVoice(provider, agent.voice) : null;
     if (agent.voice && !voice) {
       return reply.code(400).send({ error: `voice "${agent.voice}" is not available for ${provider} TTS` });
+    }
+
+    // "Active" must mean "will answer calls": refuse when the engine that would
+    // serve this agent cannot run it. Legacy needs its remote deployment; byo
+    // needs the platform keys for STT/TTS (and Gemini TTS for the custom voice).
+    const engine = agentVoiceEngine(config, agent);
+    if (engine === "legacy" && !agent.assemblyAgentId) {
+      return reply.code(409).send({
+        error: "This agent has no AssemblyAI deployment, and the server runs VOICE_ENGINE=legacy. Set VOICE_ENGINE=byo to activate agents on the local cascade.",
+        code: "voice_runtime_unavailable",
+      });
+    }
+    if (engine === "legacy") {
+      return reply.code(409).send({
+        error: "Activate does not deploy or update AssemblyAI Voice Agents. Migrate this agent to the BYO runtime before activating changes.",
+        code: "legacy_publish_disabled",
+      });
+    }
+    if (engine === "byo" && !config.assemblyAiApiKey) {
+      return reply.code(409).send({ error: "ASSEMBLYAI_API_KEY is not configured on the server", code: "voice_runtime_unavailable" });
+    }
+    if (engine === "byo" && provider === "gemini" && !config.geminiPlatformApiKey) {
+      return reply.code(409).send({ error: "GEMINI_PLATFORM_API is not configured on the server", code: "voice_runtime_unavailable" });
     }
 
     try {

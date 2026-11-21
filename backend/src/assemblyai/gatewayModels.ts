@@ -2,8 +2,8 @@
 // Entries are checked for tools/tool_choice support (verified via GET /v1/models);
 // NOTE: Gateway `stream` is documented as OpenAI-models-only, while Voice Agent
 // BYO LLM wants streamed completions — non-OpenAI entries are offered but not
-// streaming-guaranteed. Publish-time `verifyGatewayLlmAccess` (client.ts) probes
-// actual usability so a dead model fails loudly instead of muting the agent.
+// streaming-guaranteed. Publish-time `verifyGatewayLlmAccess` (voice/llm/verify.ts)
+// probes actual usability so a dead model fails loudly instead of muting the agent.
 // modelId is the official Gateway ID and is case-sensitive (e.g. "qwen3-32B").
 // ponytail: static fallback so validation works even if the DB table is not yet migrated.
 

@@ -5,6 +5,7 @@ const gwLlm = [{ base_url: "https://llm-gateway.assemblyai.com/v1", model: "gpt-
 
 describe("verifyGatewayLlmAccess", () => {
   const originalFetch = globalThis.fetch;
+  const allowPublicUrl = async () => {};
   afterEach(() => { globalThis.fetch = originalFetch; vi.restoreAllMocks(); });
 
   it("passes when the gateway accepts the model", async () => {
@@ -22,7 +23,7 @@ describe("verifyGatewayLlmAccess", () => {
     const custom = [{ base_url: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini", api_key: "sk-or-test" }] as never;
     globalThis.fetch = vi.fn()
       .mockResolvedValueOnce(new Response(JSON.stringify({ choices: [] }), { status: 200 })) as unknown as typeof fetch;
-    await expect(verifyGatewayLlmAccess(custom)).resolves.toBeUndefined();
+    await expect(verifyGatewayLlmAccess(custom, allowPublicUrl)).resolves.toBeUndefined();
     const [, init] = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0] as [string, RequestInit];
     expect((init.headers as Record<string, string>).authorization).toBe("Bearer sk-or-test");
     // user-controlled URL: redirects must not be followed (SSRF)
@@ -37,7 +38,7 @@ describe("verifyGatewayLlmAccess", () => {
         { status: 401 },
       )) as unknown as typeof fetch;
     let msg = "";
-    try { await verifyGatewayLlmAccess(custom); } catch (e) { msg = (e as Error).message; }
+    try { await verifyGatewayLlmAccess(custom, allowPublicUrl); } catch (e) { msg = (e as Error).message; }
     expect(msg).toMatch(/Custom LLM probe/);
     expect(msg).toContain("https://openrouter.ai/api/v1");
     expect(msg).not.toMatch(/AssemblyAI account|billing plan|Data Controls/);
@@ -47,9 +48,18 @@ describe("verifyGatewayLlmAccess", () => {
     const custom = [{ base_url: "https://openrouter.ai/api/v1", model: "openai/gpt-4o-mini", api_key: "sk-or-test" }] as never;
     globalThis.fetch = vi.fn().mockRejectedValueOnce(new Error("ENOTFOUND")) as unknown as typeof fetch;
     let msg = "";
-    try { await verifyGatewayLlmAccess(custom); } catch (e) { msg = (e as Error).message; }
+    try { await verifyGatewayLlmAccess(custom, allowPublicUrl); } catch (e) { msg = (e as Error).message; }
     expect(msg).toMatch(/Custom LLM probe .* failed to reach https:\/\/openrouter\.ai\/api\/v1/);
     expect(msg).not.toMatch(/LLM Gateway/);
+  });
+
+  it("blocks a custom provider before fetch when its host is not public", async () => {
+    const custom = [{ base_url: "https://internal.example/v1", model: "m", api_key: "key" }] as never;
+    const check = vi.fn(async () => { throw new Error("baseUrl must resolve only to a public host"); });
+    globalThis.fetch = vi.fn() as unknown as typeof fetch;
+    await expect(verifyGatewayLlmAccess(custom, check)).rejects.toThrow("public host");
+    expect(check).toHaveBeenCalledWith("https://internal.example/v1");
+    expect(globalThis.fetch).not.toHaveBeenCalled();
   });
 
   it("throws an actionable error when the account has no access", async () => {

@@ -17,16 +17,14 @@ import { twilioMediaRoutes } from "./routes/twilioMedia.routes.js";
 async function main() {
   const config = loadConfig();
   const app = Fastify({ logger: true });
-  // ponytail: boot identity for ghost-agent diagnosis — host + key last4 only, never the secret
-  const { createHash } = await import("node:crypto");
   app.log.info(
     {
       aaiHost: config.aaiEndpointHost,
-      aaiKeyLast4: config.assemblyAiApiKey ? `...${config.assemblyAiApiKey.slice(-4)}` : "MISSING",
-      aaiKeyLen: config.assemblyAiApiKey.length,
-      aaiKeySha: config.assemblyAiApiKey
-        ? createHash("sha256").update(config.assemblyAiApiKey).digest("hex").slice(0, 16)
-        : "MISSING",
+      aaiApiKeyConfigured: Boolean(config.assemblyAiApiKey),
+      voiceEngine: config.voiceEngine,
+      aaiStreamingHost: config.aaiStreamingHost,
+      aaiTtsHost: config.aaiTtsHost,
+      aaiLlmGatewayBaseUrl: config.aaiLlmGatewayBaseUrl,
       nodeEnv: config.nodeEnv,
     },
     "assemblyai config",
@@ -40,7 +38,9 @@ async function main() {
   await registerSecurity(app);
   await app.register(cookie);
   await app.register(formbody);
-  await app.register(websocket);
+  await app.register(websocket, {
+    options: { maxPayload: 64 * 1024, perMessageDeflate: false },
+  });
   // Debug request logging — only outside production (avoids logging every POST body in prod)
   if (config.nodeEnv !== "production") {
     const allHits: Array<{ ts: string; method: string; url: string; headers: unknown; query: unknown; body?: unknown }> = [];
@@ -86,14 +86,15 @@ async function main() {
     });
   }
 
-  // ponytail: ghost-agent diagnosis — which remote ids does THIS runtime see?
-  // After listen (never delays readiness), best-effort, no secrets in output.
-  try {
-    const { fetchLiveAgentIds } = await import("./assemblyai/client.js");
-    const live = await fetchLiveAgentIds(config);
-    app.log.info({ liveAgentIds: live.map((a) => `${a.name}:${a.id.slice(0, 14)}`) }, "assemblyai boot snapshot");
-  } catch (err) {
-    app.log.warn({ err: String((err as Error).message) }, "assemblyai boot snapshot failed");
+  // Remote Voice Agent inventory only belongs to the rollback runtime.
+  if (config.voiceEngine === "legacy") {
+    try {
+      const { fetchLiveAgentIds } = await import("./assemblyai/client.js");
+      const live = await fetchLiveAgentIds(config);
+      app.log.info({ liveAgentIds: live.map((a) => `${a.name}:${a.id.slice(0, 14)}`) }, "assemblyai boot snapshot");
+    } catch (err) {
+      app.log.warn({ err: String((err as Error).message) }, "assemblyai boot snapshot failed");
+    }
   }
 }
 

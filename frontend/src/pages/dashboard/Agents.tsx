@@ -250,7 +250,7 @@ export default function Agents() {
       const r = await api.getAgent(a.id);
       const full = r.agent as Agent & { publishedConfig?: unknown; publishedAt?: string };
       const cfg = full.publishedConfig;
-      if (cfg) {
+      if (cfg && full.status === "active") {
         setViewJson({ name: a.name, json: cfg });
         return;
       }
@@ -343,13 +343,16 @@ export default function Agents() {
                     <td className="px-4 py-2 font-medium">{a.name}</td>
                     <td className="px-4 py-2"><span className={`inline-flex px-2 py-0.5 rounded-full text-xs ${a.direction === "outbound" ? "bg-amber-50 text-amber-700" : "bg-emerald-50 text-emerald-700"}`}>{a.direction ?? "inbound"}</span></td>
                     <td className="px-4 py-2"><span className="inline-flex px-2 py-0.5 rounded bg-slate-100 text-xs">{a.voice ?? "Auto"}</span></td>
-                    <td className="px-4 py-2"><span className={`inline-flex px-2 py-0.5 rounded-full text-xs ${a.status === "active" ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>{a.status}</span></td>
+                    <td className="px-4 py-2">
+                      <span className={`inline-flex px-2 py-0.5 rounded-full text-xs ${a.status === "active" ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>{a.status}</span>
+                      <span className="block mt-1 text-[11px] text-slate-400">{a.voiceEngine === "byo" ? "CallMax runtime" : "Legacy (frozen)"}</span>
+                    </td>
                     <td className="px-4 py-2 text-xs">{a.llmMode === "gateway" ? (() => { const g = gatewayModels.find((m) => m.modelId === a.llmGatewayModelId); return g ? `${g.name} (${g.modelId})` : (a.llmGatewayModelId ?? "gateway default"); })() : models.find((m) => m.id === a.externalLlmModelId)?.name ?? "custom"}</td>
                     <td className="px-4 py-2 font-mono text-xs">{a.defaultNumber?.phoneNumber ?? "—"}</td>
                     <td className="px-4 py-2 font-mono text-xs">{a.reserveNumber?.phoneNumber ?? "—"}</td>
                     <td className="px-4 py-2 text-center text-xs">{a.maxDurationSeconds ?? 180}s</td>
                     <td className="px-4 py-2 text-right space-x-1">
-                      <Button size="sm" variant="ghost" onClick={() => openConfig(a)} title={(a as unknown as { publishedConfig?: unknown }).publishedConfig ? "Show export JSON" : "Not activated yet"}>
+                      <Button size="sm" variant="ghost" onClick={() => openConfig(a)} title={a.status === "active" && (a as unknown as { publishedConfig?: unknown }).publishedConfig ? "Show export JSON" : "Show current draft JSON"}>
                         JSON
                       </Button>
                       {a.status !== "active" && (
@@ -398,6 +401,9 @@ export default function Agents() {
             <label className="block text-sm font-medium mb-1">Voice</label>
             <select value={voice} onChange={(e) => setVoice(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm">
               <option value="">Auto — pick a native voice per language</option>
+              {voice && !providerVoices.some((v) => v.id === voice) && (
+                <option value={voice}>{voice} (unavailable for this pipeline)</option>
+              )}
               {providerVoices.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
             </select>
           </div>
@@ -631,9 +637,14 @@ export default function Agents() {
             </Button>
             {editingId && <Button size="sm" variant="ghost" onClick={() => { resetForm(); setShowForm(false); }}>Cancel</Button>}
           </div>
+          {editingAgent?.voiceEngine === "legacy" && (
+            <p className="w-full p-3 rounded-lg bg-amber-50 text-amber-800 text-xs">
+              This legacy agent is frozen: Activate never deploys to AssemblyAI. Saving makes it a draft; migrate it to the CallMax runtime before activating changes.
+            </p>
+          )}
           <p className="text-xs text-slate-400">
             {editingId
-              ? "Saving applies the changes (PUT). Re-activate to validate the LLM again if you changed the model."
+              ? "Saving returns the agent to draft. Click Activate in the table to validate the updated runtime and put it back into service."
               : "After Save, click Activate in the table to validate the LLM and put the agent into service."}
           </p>
         </div>
@@ -649,7 +660,7 @@ export default function Agents() {
               </div>
             </div>
             <pre className="p-4 overflow-auto text-xs bg-slate-50 flex-1">{JSON.stringify(viewJson.json, null, 2)}</pre>
-            <p className="px-4 py-2 text-xs text-slate-400 border-t">Stored in DB Agent.publishedConfig (no api_key). Empty before Activate.</p>
+            <p className="px-4 py-2 text-xs text-slate-400 border-t">Published snapshots are stored in Agent.publishedConfig; draft view shows current DB values. API keys are never included.</p>
           </div>
         </div>
       )}

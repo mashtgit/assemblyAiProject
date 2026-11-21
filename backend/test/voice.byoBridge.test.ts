@@ -1,0 +1,567 @@
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { createByoBridge, type BridgeDeps, type TtsLike } from "../src/voice/byoBridge.js";
+import type { LlmEvent } from "../src/voice/llm/chat.js";
+
+type Handler = (...args: unknown[]) => void;
+
+class FakeWs {
+  readyState = 1;
+  sent: unknown[] = [];
+  url = "";
+  private handlers = new Map<string, Handler[]>();
+  constructor(url: string) { this.url = url; }
+  on(ev: string, fn: Handler) {
+    const list = this.handlers.get(ev) ?? [];
+    list.push(fn);
+    this.handlers.set(ev, list);
+  }
+  once(ev: string, fn: Handler) {
+    const wrapped: Handler = (...a: unknown[]) => { this.off(ev, wrapped); fn(...a); };
+    this.on(ev, wrapped);
+  }
+  off(ev: string, fn: Handler) {
+    this.handlers.set(ev, (this.handlers.get(ev) ?? []).filter((h) => h !== fn));
+  }
+  emit(ev: string, ...a: unknown[]) {
+    for (const fn of [...(this.handlers.get(ev) ?? [])]) fn(...a);
+  }
+  send(data: unknown) { this.sent.push(data); }
+}
+
+type SttOptions = Parameters<NonNullable<BridgeDeps["openStt"]>>[0];
+type TtsOptions = Parameters<NonNullable<BridgeDeps["openTts"]>>[0];
+type ChatOptions = Parameters<NonNullable<BridgeDeps["chat"]>>[0];
+
+function baseDeps(overrides: Partial<BridgeDeps> = {}) {
+  const media: string[] = [];
+  const marks: string[] = [];
+  const clears: string[] = [];
+  const sttSends: Buffer[] = [];
+  const llmEvents: LlmEvent[] = [];
+  const ttsSpeaks: Array<{ language: string; text: string }> = [];
+  const ttsCloses: string[] = [];
+  const ttsCancels: string[] = [];
+  let ttsPending = 0;
+  const idleWaiters: Array<() => void> = [];
+
+  const finishTts = async () => {
+    ttsPending = 0;
+    for (const resolve of idleWaiters.splice(0)) resolve();
+    await Promise.resolve();
+  };
+
+  const openStt = vi.fn((opts: SttOptions) => {
+    const ws = new FakeWs("wss://x/v3/ws?agent_context=Hello!");
+    ws.on("message", (data: unknown) => {
+      try {
+        const msg = JSON.parse(String(data));
+        if (msg.type === "Begin" && opts.onBegin) opts.onBegin(String(msg.id ?? ""), msg.configuration ?? {});
+        else if (msg.type === "SpeechStarted" && opts.onSpeechStarted) opts.onSpeechStarted();
+        else if (msg.type === "Turn" && opts.onTurn) {
+          opts.onTurn({
+            transcript: String(msg.transcript ?? ""),
+            endOfTurn: msg.end_of_turn === true,
+            languageCode: msg.language_code ? String(msg.language_code) : null,
+            turnOrder: Number(msg.turn_order ?? 0),
+          });
+        }
+      } catch {}
+    });
+    ws.on("close", (code: number, reason: string) => opts.onClose?.(code, reason));
+    return { sendAudio: (buf: Buffer) => sttSends.push(buf), update: vi.fn(), terminate: vi.fn(), _ws: ws };
+  });
+  const openTts = vi.fn(async (opts: TtsOptions): Promise<TtsLike> => {
+    const key = opts.language;
+    return {
+      speak: (text: string) => {
+        ttsSpeaks.push({ language: key, text });
+        ttsPending += 1;
+      },
+      whenIdle: () => ttsPending === 0
+        ? Promise.resolve()
+        : new Promise<void>((resolve) => idleWaiters.push(resolve)),
+      cancel: () => {
+        ttsCancels.push(key);
+        void finishTts();
+      },
+      close: () => {
+        ttsCloses.push(`close:${key}`);
+        void finishTts();
+      },
+    };
+  });
+
+  const deps: BridgeDeps = {
+    agent: {
+      name: "support", systemPrompt: "You are helpful.", greeting: "Hello!",
+      voice: "aai-alba", languageCodes: ["en"], keyterms: ["CallMax"], maxDurationSeconds: 180,
+    },
+    callId: "call-1",
+    log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+    sender: {
+      media: (b64: string) => media.push(b64),
+      clear: () => clears.push("clear"),
+      mark: (name: string) => marks.push(name),
+    },
+    config: {
+      aaiStreamingHost: "streaming.assemblyai.com", aaiTtsHost: "tts.us.assemblyai.com",
+      aaiSttMode: "balanced", aaiVoiceFocus: true, assemblyAiApiKey: "aai-key", geminiPlatformApiKey: "gemini-key",
+    },
+    llm: { base_url: "https://llm-gateway.assemblyai.com/v1", model: "gemini-3.6-flash", api_key: "key" },
+    ttsProvider: "assemblyai" as const, ttsModelId: "assemblyai-tts-1",
+    onEnd: vi.fn((reason: string) => ttsCloses.push(`end:${reason}`)),
+    openStt,
+    openTts,
+    chat: async function* (_opts: ChatOptions) {
+      for (const e of llmEvents) {
+        await new Promise((r) => setTimeout(r, 10));
+        yield e;
+      }
+      yield { type: "done" };
+    },
+    now: () => 1000,
+    ...overrides,
+  };
+  return { deps, openStt, openTts, media, marks, clears, sttSends, llmEvents, ttsSpeaks, ttsCloses, ttsCancels, finishTts };
+}
+
+async function startBridge(ctx: ReturnType<typeof baseDeps>) {
+  const bridge = createByoBridge(ctx.deps);
+  await bridge.start();
+  return bridge;
+}
+
+async function finishPlayback(
+  ctx: ReturnType<typeof baseDeps>,
+  bridge: ReturnType<typeof createByoBridge>,
+  mark: string,
+) {
+  await ctx.finishTts();
+  await vi.waitFor(() => expect(ctx.marks).toContain(mark));
+  bridge.mark(mark);
+  await Promise.resolve();
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("createByoBridge", () => {
+  it("opens STT with agent context and speaks greeting", async () => {
+    const ctx = baseDeps();
+    const bridge = await startBridge(ctx);
+    expect(ctx.openStt).toHaveBeenCalled();
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    expect(stt.url).toContain("agent_context");
+    expect(ctx.ttsSpeaks.some((s) => s.text === "Hello!")).toBe(true);
+    await ctx.finishTts();
+    await vi.waitFor(() => expect(ctx.marks).toContain("greeting"));
+    bridge.mark("greeting");
+    expect(ctx.deps.onEnd).not.toHaveBeenCalled();
+  });
+
+  it("speaks a greeting even when it has no final punctuation", async () => {
+    const ctx = baseDeps({
+      agent: {
+        name: "support", systemPrompt: "You are helpful.", greeting: "Welcome",
+        voice: "aai-alba", languageCodes: ["en"], keyterms: [], maxDurationSeconds: 180,
+      },
+    });
+    const bridge = await startBridge(ctx);
+    expect(ctx.ttsSpeaks.some((s) => s.text === "Welcome")).toBe(true);
+  });
+
+  it("routes an unsupported AssemblyAI language to platform Gemini", async () => {
+    const ctx = baseDeps({
+      agent: {
+        name: "support", systemPrompt: "Ты полезный.", greeting: "Здравствуйте!",
+        voice: null, languageCodes: ["ru"], keyterms: [], maxDurationSeconds: 180,
+      },
+    });
+    await startBridge(ctx);
+    expect(ctx.openTts).toHaveBeenCalledWith(expect.objectContaining({
+      provider: "gemini",
+      modelId: "gemini-3.8-flash-tts",
+      language: "ru",
+      voice: "Kore",
+    }));
+  });
+
+  it("uses English AssemblyAI with a warning when no unsupported-language fallback exists", async () => {
+    const ctx = baseDeps({
+      agent: {
+        name: "support", systemPrompt: "Ты полезный.", greeting: "Hello!",
+        voice: null, languageCodes: ["ru"], keyterms: [], maxDurationSeconds: 180,
+      },
+      config: {
+        aaiStreamingHost: "streaming.assemblyai.com", aaiTtsHost: "tts.us.assemblyai.com",
+        aaiSttMode: "balanced", aaiVoiceFocus: true, assemblyAiApiKey: "aai-key", geminiPlatformApiKey: "",
+      },
+    });
+    await startBridge(ctx);
+    expect(ctx.openTts).toHaveBeenCalledWith(expect.objectContaining({
+      provider: "assemblyai",
+      modelId: "assemblyai-tts-1",
+      language: "en",
+      voice: "aai-kyla",
+    }));
+    expect(ctx.deps.log.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ callId: "call-1" }),
+      "AssemblyAI TTS does not support ru; using English",
+    );
+  });
+
+  it("falls back to Gemini when opening a supported-language AssemblyAI session fails", async () => {
+    const opened: string[] = [];
+    const session = {
+      speak: vi.fn(), whenIdle: () => Promise.resolve(), cancel: vi.fn(), close: vi.fn(),
+    };
+    const ctx = baseDeps({
+      agent: {
+        name: "support", systemPrompt: "Sei utile.", greeting: "Ciao!",
+        voice: null, languageCodes: ["it"], keyterms: [], maxDurationSeconds: 180,
+      },
+      openTts: vi.fn(async (opts: { provider: string }) => {
+        opened.push(opts.provider);
+        if (opts.provider === "assemblyai") throw new Error("AAI unavailable");
+        return session;
+      }),
+    });
+    await startBridge(ctx);
+    expect(opened).toEqual(["assemblyai", "gemini"]);
+    expect(session.speak).toHaveBeenCalledWith("Ciao!");
+  });
+
+  it("falls back to AssemblyAI when opening configured Gemini fails for a supported language", async () => {
+    const opened: string[] = [];
+    const session = {
+      speak: vi.fn(), whenIdle: () => Promise.resolve(), cancel: vi.fn(), close: vi.fn(),
+    };
+    const ctx = baseDeps({
+      ttsProvider: "gemini",
+      ttsModelId: "gemini-3.8-flash-tts",
+      agent: {
+        name: "support", systemPrompt: "Sei utile.", greeting: "Ciao!",
+        voice: null, languageCodes: ["it"], keyterms: [], maxDurationSeconds: 180,
+      },
+      openTts: vi.fn(async (opts: TtsOptions) => {
+        opened.push(opts.provider);
+        if (opts.provider === "gemini") throw new Error("Gemini unavailable");
+        return session;
+      }),
+    });
+    await startBridge(ctx);
+    expect(opened).toEqual(["gemini", "assemblyai"]);
+    expect(session.speak).toHaveBeenCalledWith("Ciao!");
+  });
+
+  it("media → chunker → STT sendAudio", async () => {
+    const ctx = baseDeps();
+    const bridge = await startBridge(ctx);
+    const frame = Buffer.alloc(160).toString("base64"); // one 20 ms Twilio frame
+    bridge.media(frame);
+    expect(ctx.sttSends).toHaveLength(0);
+    [1, 2, 3, 4].forEach(() => bridge.media(frame));
+    expect(ctx.sttSends).toHaveLength(1);
+    expect(ctx.sttSends[0]).toHaveLength(800);
+  });
+
+  it("final STT turn → LLM → TTS speak", async () => {
+    const ctx = baseDeps();
+    ctx.llmEvents.push({ type: "text", text: "Hi there. How can I help?" }, { type: "done" });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "hello", end_of_turn: true, turn_order: 1,
+    })));
+    await vi.waitFor(() => {
+      expect(ctx.ttsSpeaks.some((s) => s.text === "Hi there.")).toBe(true);
+      expect(ctx.ttsSpeaks.some((s) => s.text === "How can I help?")).toBe(true);
+    });
+    await ctx.finishTts();
+    await vi.waitFor(() => expect(ctx.marks).toContain("reply-1"));
+    bridge.mark("reply-1");
+    await vi.waitFor(() => expect(ctx.deps.log.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        callId: "call-1",
+        turnOrder: 1,
+        languageCode: "en",
+        eotToLlmMs: 0,
+        llmFirstTokenMs: 0,
+        ttsProvider: "assemblyai",
+        ttsLanguage: "en",
+        bargeIns: 0,
+        toolCalls: 0,
+      }),
+      "byo reply",
+    ));
+  });
+
+  it("sanitizes markdown and URLs before sending LLM text to TTS", async () => {
+    const ctx = baseDeps();
+    ctx.llmEvents.push({ type: "text", text: "Visit [our site](https://example.com). " }, { type: "done" });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "where", end_of_turn: true, turn_order: 1,
+    })));
+    await vi.waitFor(() => expect(ctx.ttsSpeaks.some((s) => s.text === "Visit our site.")).toBe(true));
+  });
+
+  it("logs first-media latency when TTS emits the first audio chunk", async () => {
+    const ctx = baseDeps({
+      openTts: vi.fn(async (opts: TtsOptions) => ({
+        speak: () => opts.onAudio("AUDIO"),
+        whenIdle: () => Promise.resolve(),
+        cancel: vi.fn(),
+        close: vi.fn(),
+      })),
+    });
+    ctx.llmEvents.push({ type: "text", text: "Hello back." }, { type: "done" });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "hello", end_of_turn: true, turn_order: 3,
+    })));
+
+    await vi.waitFor(() => expect(ctx.deps.log.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        callId: "call-1",
+        turnOrder: 3,
+        languageCode: "en",
+        ttsFirstAudioMs: 0,
+        eotToFirstMediaMs: 0,
+        ttsProvider: "assemblyai",
+        ttsLanguage: "en",
+      }),
+      "byo first media",
+    ));
+  });
+
+  it("updates STT agent context only after the reply finishes playing", async () => {
+    const ctx = baseDeps();
+    ctx.llmEvents.push({ type: "text", text: "Your order is ready." }, { type: "done" });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const sttSession = ctx.openStt.mock.results[0].value;
+    sttSession._ws.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "is it ready", end_of_turn: true, turn_order: 1,
+    })));
+    await vi.waitFor(() => expect(ctx.ttsSpeaks.some((s) => s.text === "Your order is ready.")).toBe(true));
+    expect(sttSession.update).not.toHaveBeenCalled();
+
+    await ctx.finishTts();
+    await vi.waitFor(() => expect(ctx.marks).toContain("reply-1"));
+    expect(sttSession.update).not.toHaveBeenCalled();
+    bridge.mark("reply-1");
+    await vi.waitFor(() => expect(sttSession.update).toHaveBeenCalledWith({
+      agentContext: "Your order is ready.",
+    }));
+  });
+
+  it("does not add an interrupted reply to STT agent context", async () => {
+    const ctx = baseDeps();
+    ctx.llmEvents.push({ type: "text", text: "This reply is interrupted." }, { type: "done" });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const sttSession = ctx.openStt.mock.results[0].value;
+    sttSession._ws.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "tell me", end_of_turn: true, turn_order: 1,
+    })));
+    await vi.waitFor(() => expect(ctx.ttsSpeaks.some((s) => s.text === "This reply is interrupted.")).toBe(true));
+
+    bridge.speechStarted();
+    await Promise.resolve();
+
+    expect(sttSession.update).not.toHaveBeenCalled();
+  });
+
+  it("barge-in (SpeechStarted) clears, cancels TTS, aborts LLM", async () => {
+    let llmSignal: AbortSignal | null = null;
+    const ctx = baseDeps({
+      chat: async function* (opts: { signal: AbortSignal }) {
+        llmSignal = opts.signal;
+        yield { type: "text", text: "A long reply. " };
+        await new Promise<void>((resolve) => opts.signal.addEventListener("abort", () => resolve(), { once: true }));
+      },
+    });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "x", end_of_turn: true, turn_order: 1,
+    })));
+    await vi.waitFor(() => expect(llmSignal).not.toBeNull());
+    bridge.speechStarted();
+    expect(ctx.clears).toContain("clear");
+    expect(ctx.ttsCancels).toContain("en");
+    expect(llmSignal?.aborted).toBe(true);
+  });
+
+  it("aborts a pending LLM when speech starts before TTS audio", async () => {
+    let llmSignal: AbortSignal | null = null;
+    const ctx = baseDeps({
+      chat: async function* (opts: { signal: AbortSignal }) {
+        llmSignal = opts.signal;
+        await new Promise<void>((resolve) => opts.signal.addEventListener("abort", () => resolve(), { once: true }));
+      },
+    });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "please wait", end_of_turn: true, turn_order: 1,
+    })));
+    await vi.waitFor(() => expect(llmSignal).not.toBeNull());
+
+    bridge.speechStarted();
+
+    expect(llmSignal?.aborted).toBe(true);
+    expect(ctx.clears).not.toContain("clear");
+  });
+
+  it("end_call tool_call → goodbye + teardown", async () => {
+    const ctx = baseDeps();
+    ctx.llmEvents.push({
+      type: "tool_call", id: "tc1", name: "end_call", args: JSON.stringify({ message: "Bye!" }),
+    });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "goodbye", end_of_turn: true, turn_order: 1,
+    })));
+    await vi.waitFor(() => expect(ctx.ttsSpeaks.some((s) => s.text === "Bye!")).toBe(true));
+    await ctx.finishTts();
+    await vi.waitFor(() => expect(ctx.marks).toContain("goodbye"));
+    bridge.mark("goodbye");
+    await vi.waitFor(() => expect(ctx.deps.onEnd).toHaveBeenCalledWith("end_call"));
+    expect(ctx.ttsCloses.some((c) => c === "close:en")).toBe(true);
+  });
+
+  it.each([
+    { code: "it", caller: "arrivederci", goodbye: "Arrivederci." },
+    { code: "ru", caller: "до свидания", goodbye: "До свидания." },
+  ])("end_call without a message speaks a localized goodbye in $code", async ({ code, caller, goodbye }) => {
+    const ctx = baseDeps({
+      agent: {
+        name: "support", systemPrompt: "Be helpful.", greeting: "Hello!",
+        voice: null, languageCodes: [code], keyterms: [], maxDurationSeconds: 180,
+      },
+    });
+    ctx.llmEvents.push({ type: "tool_call", id: "tc1", name: "end_call", args: "{}" });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: caller, end_of_turn: true, language_code: code, turn_order: 1,
+    })));
+    await vi.waitFor(() => expect(ctx.ttsSpeaks.some((s) => s.text === goodbye)).toBe(true));
+    await ctx.finishTts();
+    await vi.waitFor(() => expect(ctx.marks).toContain("goodbye"));
+    bridge.mark("goodbye");
+    await vi.waitFor(() => expect(ctx.deps.onEnd).toHaveBeenCalledWith("end_call"));
+  });
+
+  it("cleans up STT when opening greeting TTS fails", async () => {
+    const terminate = vi.fn();
+    const ctx = baseDeps({
+      openStt: vi.fn(() => ({ sendAudio: vi.fn(), update: vi.fn(), terminate })),
+      openTts: vi.fn(async () => { throw new Error("TTS unavailable"); }),
+    });
+    const bridge = createByoBridge(ctx.deps);
+
+    await expect(bridge.start()).rejects.toThrow("TTS unavailable");
+
+    expect(terminate).toHaveBeenCalledOnce();
+    expect(ctx.deps.onEnd).toHaveBeenCalledWith("start-error");
+  });
+
+  it("refuses a configured Gemini pipeline when the platform key is missing", async () => {
+    const ctx = baseDeps({
+      ttsProvider: "gemini",
+      ttsModelId: "gemini-3.8-flash-tts",
+      config: {
+        aaiStreamingHost: "streaming.assemblyai.com", aaiTtsHost: "tts.us.assemblyai.com",
+        aaiSttMode: "balanced", aaiVoiceFocus: true, assemblyAiApiKey: "aai-key", geminiPlatformApiKey: "",
+      },
+    });
+    const bridge = createByoBridge(ctx.deps);
+
+    await expect(bridge.start()).rejects.toThrow("GEMINI_PLATFORM_API missing");
+    expect(ctx.deps.onEnd).toHaveBeenCalledWith("start-error");
+  });
+
+  it("refuses a custom LLM URL that is not a public HTTPS endpoint", async () => {
+    const ctx = baseDeps({
+      llm: { base_url: "https://127.0.0.1/v1", model: "private", api_key: "key" },
+    });
+    const bridge = createByoBridge(ctx.deps);
+
+    await expect(bridge.start()).rejects.toThrow("public host");
+    expect(ctx.openStt).not.toHaveBeenCalled();
+    expect(ctx.deps.onEnd).toHaveBeenCalledWith("start-error");
+  });
+
+  it("tears down when an opened TTS provider reports a runtime error", async () => {
+    let reportError: ((err: Error) => void) | undefined;
+    const ctx = baseDeps({
+      openTts: vi.fn(async (opts: TtsOptions & { onError?: (err: Error) => void }) => {
+        reportError = opts.onError;
+        return {
+          speak: vi.fn(), whenIdle: () => Promise.resolve(), cancel: vi.fn(), close: vi.fn(),
+        };
+      }),
+    });
+    await startBridge(ctx);
+    expect(reportError).toBeTypeOf("function");
+
+    reportError?.(new Error("provider closed"));
+
+    expect(ctx.deps.onEnd).toHaveBeenCalledWith("tts-error");
+  });
+
+  it("tears down when max duration is reached", async () => {
+    vi.useFakeTimers();
+    const ctx = baseDeps({
+      agent: {
+        name: "support", systemPrompt: "You are helpful.", greeting: "Hello!",
+        voice: "aai-alba", languageCodes: ["en"], keyterms: [], maxDurationSeconds: 60,
+      },
+    });
+    await startBridge(ctx);
+
+    await vi.advanceTimersByTimeAsync(60_000);
+
+    expect(ctx.deps.onEnd).toHaveBeenCalledWith("max-duration");
+  });
+
+  it("STT close tears down the bridge", async () => {
+    const ctx = baseDeps();
+    const bridge = await startBridge(ctx);
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("close", 1000, Buffer.from(""));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(ctx.deps.onEnd).toHaveBeenCalledWith("stt-close");
+    expect(ctx.ttsCloses.some((c) => c === "close:en")).toBe(true);
+  });
+
+  it("STT errors tear down the bridge without waiting for a close frame", async () => {
+    let reportError: ((err: Error) => void) | undefined;
+    const ctx = baseDeps({
+      openStt: vi.fn((opts: SttOptions) => {
+        reportError = opts.onError ? (err) => opts.onError?.(err) : undefined;
+        return { sendAudio: vi.fn(), update: vi.fn(), terminate: vi.fn() };
+      }),
+    });
+    await startBridge(ctx);
+    expect(reportError).toBeTypeOf("function");
+
+    reportError?.(new Error("STT failed"));
+
+    expect(ctx.deps.onEnd).toHaveBeenCalledWith("stt-error");
+  });
+});

@@ -1,3 +1,5 @@
+import { assertPublicHttpsUrl } from "../../utils/publicUrl.js";
+
 // Publish-time LLM probe: a stored agent whose LLM cannot answer is mute after
 // its greeting, so a failed probe must surface as a loud publish error.
 export type LlmEntry = { base_url: string; model: string; api_key: string };
@@ -13,10 +15,14 @@ export function isAaiGateway(baseUrl: string): boolean {
   }
 }
 
-export async function verifyGatewayLlmAccess(llm: LlmEntry[]): Promise<void> {
+export async function verifyGatewayLlmAccess(
+  llm: LlmEntry[],
+  publicUrlCheck: (url: string) => Promise<void> = assertPublicHttpsUrl,
+): Promise<void> {
   const entry = llm[0];
   if (!entry) return;
   const gateway = isAaiGateway(entry.base_url);
+  if (!gateway) await publicUrlCheck(entry.base_url);
   const auth = gateway ? entry.api_key : `Bearer ${entry.api_key}`;
   let res: Response;
   try {

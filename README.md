@@ -4,8 +4,8 @@
 Платформа для колл-центров и для малово бизнеса: подключаете свой Twilio-аккаунт → создаёте голосовых агентов → они принимают входящие звонки (outbound отложен). 
 Голосовой стек — два варианта:
 - 1. assemblyai-stt-3-7-realtime-agent + LLM Gateway + assemblyai-tts-1
-- 2. assemblyai-stt-3-7-realtime-agent + LLM Gateway + `custum TTS` (Gemini 3.8 Flash TTS).
-`custum TTS` (по умолчанию Gemini 3.8 Flash TTS) предоставляется приложением `CallMax`.
+- 2. assemblyai-stt-3-7-realtime-agent + LLM Gateway + `custom TTS` (Gemini 3.8 Flash TTS).
+`custom TTS` (по умолчанию Gemini 3.8 Flash TTS) предоставляется приложением `CallMax`.
 
 ## Цель
 Дать бизнесу «колл-центр в коробке» без DevOps: сам Twilio, сам агент, своя аналитика. Мультиаренда — каждый клиент изолирован.
@@ -54,6 +54,9 @@ assemblyai/
 - **LLM:** LLM Gateway (`gemini-3.6-flash` по умолчанию) или custom OpenAI-compatible. `managed` удалён.
 - **TTS:** default `assemblyai-tts-1` (EN/ES/DE/FR/IT/PT); custom Gemini `gemini-3.8-flash-tts` (130 языков, `audio/mulaw` 8k) — платформенная модель CallMax; ключ хранится в Railway `GEMINI_PLATFORM_API`, в БД и в API его нет.
 - **Язык:** определяется по последней финальной реплике; для AAI TTS — отдельная сессия на язык.
+- **Activate:** только локально валидирует runtime/LLM/TTS и переводит BYO-агента в `active`; ничего не создаёт и не обновляет в AssemblyAI Voice Agent API. Любое редактирование active-агента возвращает его в `draft` и требует повторного Activate.
+- **Media Stream auth:** TwiML передаёт подписанный ограниченный по времени call-token в `start.customParameters`; WebSocket не принимает аудио без валидного token + `callId` + `agentId`.
+- **Legacy:** legacy-агенты заморожены и служат только для отката; Activate не синхронизирует remote-конфигурацию и для них заблокирован до миграции на BYO.
 - **Voice Agent API retired:** не добавлять новый код на `agents.assemblyai.com`; только legacy-путь для отката.
 - **План:** `docs/superpowers/plans/2026-11-18-voice-cascade-and-tts-config.md`.
 

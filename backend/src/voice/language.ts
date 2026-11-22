@@ -1,14 +1,39 @@
 import { AAI_LANGUAGE_NAMES, defaultVoice, isAaiTtsLanguage, isValidVoice, normalizeVoice, type TtsProvider } from "./catalog.js";
 
+// Confidence below this means a short-utterance detection is too unreliable to
+// switch the reply language on (see the voice-language design spec).
+export const MIN_LANGUAGE_CONFIDENCE = 0.6;
+
+// The 32 codes recognized by AssemblyAI-STT-3.7 plus common extra codes.
+// Unknown codes still fall back to English via languageName().
 export const LANGUAGE_NAMES: Record<string, string> = {
   en: "English", es: "Spanish", de: "German", fr: "French", it: "Italian", pt: "Portuguese",
   nl: "Dutch", pl: "Polish", tr: "Turkish", ru: "Russian", uk: "Ukrainian", ar: "Arabic",
   hi: "Hindi", ja: "Japanese", ko: "Korean", zh: "Chinese",
+  af: "Afrikaans", ca: "Catalan", da: "Danish", et: "Estonian", fi: "Finnish", gl: "Galician",
+  he: "Hebrew", mr: "Marathi", no: "Norwegian", nn: "Norwegian Nynorsk", fa: "Persian",
+  ro: "Romanian", sv: "Swedish", ur: "Urdu", vi: "Vietnamese", xh: "Xhosa", zu: "Zulu",
+  yue: "Cantonese",
+  cs: "Czech", sk: "Slovak", sr: "Serbian", el: "Greek", hu: "Hungarian", th: "Thai", id: "Indonesian",
 };
 
 export function languageName(code: string | null | undefined): string {
   if (!code) return LANGUAGE_NAMES.en;
   return LANGUAGE_NAMES[code] ?? languageName(null);
+}
+
+// A detected code is trusted only when the STT confidence clears the threshold;
+// otherwise the previous language stands (or the default on the first turn).
+export function chooseLanguage(
+  previous: string,
+  detected: string | null,
+  confidence: number | null,
+  defaultCode: string,
+): { code: string; accepted: boolean } {
+  if (detected !== null && confidence !== null && confidence >= MIN_LANGUAGE_CONFIDENCE) {
+    return { code: detected, accepted: true };
+  }
+  return { code: previous || defaultCode, accepted: false };
 }
 
 // The language the greeting is spoken in before the caller says anything.

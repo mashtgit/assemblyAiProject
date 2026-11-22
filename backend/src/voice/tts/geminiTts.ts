@@ -8,6 +8,16 @@ export type GeminiTts = {
   close(): void;
 };
 
+export class GeminiTtsError extends Error {
+  constructor(
+    public readonly status: number,
+    public readonly body: string,
+  ) {
+    super(`Gemini TTS ${status}: ${body.slice(0, 200)}`);
+    this.name = "GeminiTtsError";
+  }
+}
+
 type GeminiTtsOpts = {
   apiKey: string;
   model: string;
@@ -52,7 +62,7 @@ export function openGeminiTts(opts: GeminiTtsOpts): GeminiTts {
           }),
           signal: controller.signal,
         });
-        if (!res.ok || !res.body) throw new Error(`Gemini TTS ${res.status}: ${(await res.text().catch(() => "")).slice(0, 200)}`);
+        if (!res.ok || !res.body) throw new GeminiTtsError(res.status, await res.text().catch(() => ""));
         const decoder = new TextDecoder();
         let buf = "";
         for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {

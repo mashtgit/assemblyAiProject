@@ -107,6 +107,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
   const systemPrompt = `${agent.systemPrompt}\n\nThis is a live phone call. Keep replies short — one or two sentences.`;
   const history: ChatMessage[] = [{ role: "assistant", content: agent.greeting }];
   const ttsSessions = new Map<string, TtsLike>();
+  const failedProviders = new Set<TtsProvider>();
   let stt: SttSession | null = null;
   let currentLanguage = greetingLanguage(agent.languageCodes);
   let activeTtsProvider: TtsProvider = deps.ttsProvider;
@@ -145,9 +146,15 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     sender.media(base64Mulaw);
   }
 
-  function handleTtsError(err: Error): void {
-    log.error({ callId: deps.callId, err: String(err) }, "TTS runtime error");
-    teardown("tts-error");
+  function handleTtsError(provider: TtsProvider, err: Error): void {
+    failedProviders.add(provider);
+    log.error({ callId: deps.callId, err }, `TTS runtime error: ${String(err)}`);
+    for (const [key, session] of ttsSessions) {
+      if (key.startsWith(`${provider}:`)) {
+        session.close();
+        ttsSessions.delete(key);
+      }
+    }
   }
 
   async function ttsFor(language: string): Promise<TtsLike> {
@@ -156,6 +163,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
       modelId: deps.ttsModelId,
       language,
       geminiAvailable: Boolean(config.geminiPlatformApiKey),
+      excludedProviders: [...failedProviders],
     });
     let lastError: unknown;
     for (const candidate of candidates) {
@@ -181,9 +189,9 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
               language: candidate.language,
               voice,
               onAudio: handleTtsAudio,
-              onError: handleTtsError,
+              onError: (err) => handleTtsError(candidate.provider, err),
             })
-          : await defaultOpenTts(deps, candidate, voice, handleTtsAudio, handleTtsError);
+          : await defaultOpenTts(deps, candidate, voice, handleTtsAudio, (err) => handleTtsError(candidate.provider, err));
         ttsSessions.set(key, session);
         activeTtsProvider = candidate.provider;
         activeTtsLanguage = candidate.language;

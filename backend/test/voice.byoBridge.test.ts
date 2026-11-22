@@ -619,9 +619,11 @@ describe("createByoBridge", () => {
     expect(ctx.deps.onEnd).toHaveBeenCalledWith("start-error");
   });
 
-  it("tears down when an opened TTS provider reports a runtime error", async () => {
+  it("does not end the call when Gemini TTS open/speak fails", async () => {
     let reportError: ((err: Error) => void) | undefined;
     const ctx = baseDeps({
+      ttsProvider: "gemini",
+      ttsModelId: "gemini-3.8-flash-tts",
       openTts: vi.fn(async (opts: TtsOptions & { onError?: (err: Error) => void }) => {
         reportError = opts.onError;
         return {
@@ -632,9 +634,82 @@ describe("createByoBridge", () => {
     await startBridge(ctx);
     expect(reportError).toBeTypeOf("function");
 
-    reportError?.(new Error("provider closed"));
+    const err = new Error("Gemini TTS 401: unauthorized");
+    reportError?.(err);
 
-    expect(ctx.deps.onEnd).toHaveBeenCalledWith("tts-error");
+    expect(ctx.deps.onEnd).not.toHaveBeenCalled();
+    expect(ctx.deps.log.error).toHaveBeenCalledWith(
+      { callId: "call-1", err },
+      "TTS runtime error: Error: Gemini TTS 401: unauthorized",
+    );
+  });
+
+  it("falls back to the next provider for the same reply", async () => {
+    const opened: string[] = [];
+    const sessions: Array<{ speak: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }> = [];
+    let geminiError: ((err: Error) => void) | undefined;
+    const ctx = baseDeps({
+      ttsProvider: "gemini",
+      ttsModelId: "gemini-3.8-flash-tts",
+      openTts: vi.fn(async (opts: TtsOptions & { onError?: (err: Error) => void }) => {
+        opened.push(opts.provider);
+        const session = {
+          speak: vi.fn(), whenIdle: () => Promise.resolve(), cancel: vi.fn(), close: vi.fn(),
+        };
+        sessions.push(session);
+        if (opts.provider === "gemini") geminiError = opts.onError;
+        return session;
+      }),
+    });
+    ctx.llmEvents.push({ type: "text", text: "Ciao!" }, { type: "done" });
+    await startBridge(ctx);
+    expect(opened).toEqual(["gemini"]);
+
+    geminiError?.(new Error("Gemini TTS 401: unauthorized"));
+    expect(sessions[0].close).toHaveBeenCalledOnce();
+    expect(ctx.deps.onEnd).not.toHaveBeenCalledWith("tts-error");
+
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "ciao", end_of_turn: true, turn_order: 1,
+    })));
+
+    await vi.waitFor(() => expect(opened).toEqual(["gemini", "assemblyai"]));
+    await vi.waitFor(() => expect(sessions[1].speak).toHaveBeenCalledWith("Ciao!"));
+  });
+
+  it("uses English AssemblyAI with a warning when every TTS provider has failed", async () => {
+    let geminiError: ((err: Error) => void) | undefined;
+    const opened: Array<{ provider: string; language: string }> = [];
+    const ctx = baseDeps({
+      ttsProvider: "gemini",
+      ttsModelId: "gemini-3.8-flash-tts",
+      agent: {
+        name: "support", systemPrompt: "Ты полезный.", greeting: "Здравствуйте!",
+        voice: null, languageCodes: ["ru"], keyterms: [], maxDurationSeconds: 180,
+      },
+      openTts: vi.fn(async (opts: TtsOptions & { onError?: (err: Error) => void }) => {
+        opened.push({ provider: opts.provider, language: opts.language });
+        if (opts.provider === "gemini") geminiError = opts.onError;
+        return { speak: vi.fn(), whenIdle: () => Promise.resolve(), cancel: vi.fn(), close: vi.fn() };
+      }),
+    });
+    await startBridge(ctx);
+    expect(opened).toEqual([{ provider: "gemini", language: "ru" }]);
+
+    geminiError?.(new Error("Gemini TTS 401: unauthorized"));
+
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "привет", end_of_turn: true, turn_order: 1,
+    })));
+
+    await vi.waitFor(() => expect(opened).toHaveLength(2));
+    expect(opened[1]).toEqual({ provider: "assemblyai", language: "en" });
+    expect(ctx.deps.log.warn).toHaveBeenCalledWith(
+      { callId: "call-1", language: "ru" },
+      "All TTS providers failed; using English AssemblyAI",
+    );
   });
 
   it("tears down when max duration is reached", async () => {

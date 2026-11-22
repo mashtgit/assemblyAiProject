@@ -12,6 +12,7 @@ type TtsRouteOptions = {
   modelId: string;
   language: string;
   geminiAvailable: boolean;
+  excludedProviders?: TtsProvider[];
 };
 
 // Ordered open-time candidates. Runtime session management remains in the
@@ -28,19 +29,26 @@ export function ttsCandidates(opts: TtsRouteOptions): TtsCandidate[] {
     language: opts.language,
   });
 
+  let candidates: TtsCandidate[];
   if (opts.provider === "gemini") {
-    return isAaiTtsLanguage(opts.language)
+    candidates = isAaiTtsLanguage(opts.language)
       ? [gemini(opts.modelId), aai(opts.language)]
       : [gemini(opts.modelId)];
-  }
-  if (isAaiTtsLanguage(opts.language)) {
-    return opts.geminiAvailable
+  } else if (isAaiTtsLanguage(opts.language)) {
+    candidates = opts.geminiAvailable
       ? [aai(opts.language), gemini()]
       : [aai(opts.language)];
+  } else if (opts.geminiAvailable) {
+    candidates = [gemini()];
+  } else {
+    candidates = [{
+      ...aai("en"),
+      warning: `AssemblyAI TTS does not support ${opts.language}; using English`,
+    }];
   }
-  if (opts.geminiAvailable) return [gemini()];
-  return [{
-    ...aai("en"),
-    warning: `AssemblyAI TTS does not support ${opts.language}; using English`,
-  }];
+
+  const excluded = new Set(opts.excludedProviders ?? []);
+  const available = candidates.filter((candidate) => !excluded.has(candidate.provider));
+  if (available.length) return available;
+  return [{ ...aai("en"), warning: "All TTS providers failed; using English AssemblyAI" }];
 }

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { openGeminiTts } from "../src/voice/tts/geminiTts.js";
+import { GeminiTtsError, openGeminiTts } from "../src/voice/tts/geminiTts.js";
 
 const originalFetch = globalThis.fetch;
 
@@ -93,6 +93,23 @@ describe("openGeminiTts", () => {
     tts.speak("hello");
     await new Promise((r) => setTimeout(r, 100));
     expect(onError).toHaveBeenCalled();
+  });
+
+  it("surfaces HTTP status and body in the error message", async () => {
+    const onError = vi.fn();
+    globalThis.fetch = vi.fn(() => Promise.resolve(
+      new Response("unauthorized: invalid API key", { status: 401 }) as Response,
+    ));
+    const tts = openGeminiTts({ apiKey: "k", model: "m", voice: "Kore", onAudio: vi.fn(), onError });
+    tts.speak("hello");
+    await new Promise((r) => setTimeout(r, 100));
+
+    expect(onError).toHaveBeenCalledOnce();
+    const err = onError.mock.calls[0][0] as Error & { status?: number; body?: string };
+    expect(err).toBeInstanceOf(GeminiTtsError);
+    expect(err.status).toBe(401);
+    expect(err.body).toBe("unauthorized: invalid API key");
+    expect(err.message).toMatch(/401.*unauthorized/);
   });
 
   it("cancel aborts in-flight requests", async () => {

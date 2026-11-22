@@ -9,8 +9,10 @@ import { ensureRecordingConfig, ensureTranscriptionConfig, resolveMediaFlags } f
 import { resolveCredsForNumber } from "../twilio/resolveCreds.js";
 import { resolveClientTwilioNumber, syncAgentNumberSources } from "../agents/numberSources.js";
 import { normalizeE164, type ValidationError } from "../validators/twilio.js";
-import { TTS_MODELS, isAaiTtsLanguage, isTtsProvider, normalizeVoice, type TtsProvider } from "../voice/catalog.js";
+import { TTS_MODELS, defaultVoice, isAaiTtsLanguage, isTtsProvider, normalizeVoice, type TtsProvider } from "../voice/catalog.js";
+import { greetingLanguage, ttsLanguageFor } from "../voice/language.js";
 import { buildLlm, DEFAULT_GATEWAY_MODEL, providerFor } from "../voice/llm/resolve.js";
+import { verifyTtsAccess } from "../voice/tts/verify.js";
 import { agentVoiceEngine } from "../voice/engine.js";
 
 const FALLBACKS = new Set(["forward","agent_pool","queue","voicemail"]);
@@ -506,6 +508,23 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     } catch (err) {
       req.log.warn(err, "publish probe failed");
       return reply.code(502).send({ error: String((err as Error).message) });
+    }
+
+    // Probe the TTS the runtime would actually open: same provider, voice and
+    // language. Without this, a rejected provider only hangs up on a real call.
+    const probeCode = greetingLanguage(agent.languageCodes);
+    try {
+      await verifyTtsAccess({
+        provider,
+        modelId: agent.ttsConfig?.modelId ?? TTS_MODELS[provider][0],
+        voice: voice ?? defaultVoice(provider, probeCode),
+        language: ttsLanguageFor(provider, probeCode).language,
+        apiKey: provider === "gemini" ? config.geminiPlatformApiKey : config.assemblyAiApiKey,
+        aaiHost: config.aaiTtsHost,
+      });
+    } catch (err) {
+      req.log.warn(err, "publish TTS probe failed");
+      return reply.code(400).send({ error: String((err as Error).message) });
     }
 
     // Snapshot without api_key — it is served back to the client as publishedConfig.

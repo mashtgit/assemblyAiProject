@@ -11,9 +11,10 @@ const cfg = {
   sessionSecret: SECRET,
   assemblyAiApiKey: "test-key",
   aaiEndpointHost: "agents.assemblyai.com",
+  aaiTtsHost: "tts.us.assemblyai.com",
 } as unknown as Config;
 
-const { mockPrisma } = vi.hoisted(() => {
+const { mockPrisma, mockVerifyTts } = vi.hoisted(() => {
   const agent = {
     findFirst: vi.fn(),
     findUnique: vi.fn(),
@@ -30,9 +31,10 @@ const { mockPrisma } = vi.hoisted(() => {
     update: vi.fn(),
     updateMany: vi.fn(),
   };
-  return { mockPrisma: { agent, gatewayLlmModel, ttsConfig, phoneNumber } };
+  return { mockPrisma: { agent, gatewayLlmModel, ttsConfig, phoneNumber }, mockVerifyTts: vi.fn() };
 });
 vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
+vi.mock("../src/voice/tts/verify.js", () => ({ verifyTtsAccess: mockVerifyTts }));
 
 async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify();
@@ -49,6 +51,7 @@ beforeEach(() => {
   for (const model of Object.values(mockPrisma)) {
     for (const fn of Object.values(model)) (fn as { mockReset: () => void }).mockReset();
   }
+  mockVerifyTts.mockReset().mockResolvedValue(undefined);
 });
 afterEach(async () => {
   globalThis.fetch = originalFetch;
@@ -130,6 +133,31 @@ describe("POST /api/agents/:id/publish is local", () => {
       .map((c) => String(c[0]));
     expect(urls).toEqual([expect.stringContaining("/chat/completions")]);
     expect(urls.some((u) => u.includes("/v1/agents"))).toBe(false);
+    expect(mockVerifyTts).toHaveBeenCalledWith(expect.objectContaining({
+      provider: "assemblyai",
+      modelId: "assemblyai-tts-1",
+      voice: "aai-alba",
+      language: "english",
+      apiKey: "test-key",
+      aaiHost: "tts.us.assemblyai.com",
+    }));
+  });
+
+  it("400s with the probe error when TTS is broken, without activating", async () => {
+    mockPrisma.agent.findUnique.mockResolvedValue(agentRow);
+    stubProbeOk();
+    const failure = 'AssemblyAI TTS probe for voice "aai-alba" (english) on tts.us.assemblyai.com failed: invalid voice id';
+    mockVerifyTts.mockRejectedValueOnce(new Error(failure));
+
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/agents/a1/publish",
+      headers: { cookie: `session=${token}` },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toBe(failure);
+    expect(mockPrisma.agent.update).not.toHaveBeenCalled();
   });
 
   it("400s when the agent has no usable LLM", async () => {

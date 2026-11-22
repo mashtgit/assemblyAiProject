@@ -1,8 +1,8 @@
 import { languageName } from "../language.js";
 import type { ChatMessage } from "./chat.js";
 
-const MAX_HISTORY_MESSAGES = 20;
-const MAX_HISTORY_CHARS = 6000;
+const MAX_HISTORY_MESSAGES = 30;
+const MAX_HISTORY_CHARS = 8000;
 
 export function buildMessages(
   systemPrompt: string,

@@ -68,6 +68,27 @@ describe("connectStt", () => {
     expect((last().opts as { headers: Record<string, string> }).headers.authorization).toBe("key");
   });
 
+  it("adds prompt to the connection query when provided", () => {
+    session({ prompt: "Il cliente chiama per un ordine" });
+    expect(new URL(last().url).searchParams.get("prompt")).toBe("Il cliente chiama per un ordine");
+  });
+
+  it("omits prompt from the query when empty", () => {
+    session({ prompt: "" });
+    expect(new URL(last().url).searchParams.has("prompt")).toBe(false);
+  });
+
+  it("sends prompt in UpdateConfiguration", () => {
+    const stt = session();
+    const ws = last();
+    ws.readyState = 1;
+    ws.emit("message", Buffer.from(JSON.stringify({ type: "Begin", id: "s1", configuration: {} })));
+    stt.update({ prompt: "Chiamata su ordine 123" });
+    expect(JSON.parse(String(ws.sent.at(-1)))).toEqual({
+      type: "UpdateConfiguration", prompt: "Chiamata su ordine 123",
+    });
+  });
+
   it("queues audio until Begin, then sends binary frames", () => {
     const stt = session();
     const ws = last();
@@ -97,7 +118,9 @@ describe("connectStt", () => {
     ws.emit("message", Buffer.from(JSON.stringify({
       type: "Turn", transcript: "ciao", end_of_turn: true, language_code: "it", turn_order: 2,
     })));
-    expect(onTurn).toHaveBeenCalledWith({ transcript: "ciao", endOfTurn: true, languageCode: "it", turnOrder: 2 });
+    expect(onTurn).toHaveBeenCalledWith({
+      transcript: "ciao", endOfTurn: true, languageCode: "it", languageConfidence: null, turnOrder: 2,
+    });
 
     ws.emit("message", Buffer.from(JSON.stringify({ type: "Termination" })));
     ws.emit("close", 1000, Buffer.from(""));
@@ -106,6 +129,19 @@ describe("connectStt", () => {
     stt.update({ agentContext: "Come posso aiutare?" });
     const frame = JSON.parse(String(ws.sent.at(-1)));
     expect(frame).toEqual({ type: "UpdateConfiguration", agent_context: "Come posso aiutare?" });
+  });
+
+  it("forwards language_confidence from the Turn message", () => {
+    const onTurn = vi.fn();
+    session({ onTurn });
+    const ws = last();
+    ws.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "ciao", end_of_turn: true,
+      language_code: "it", language_confidence: 0.87, turn_order: 1,
+    })));
+    expect(onTurn).toHaveBeenCalledWith({
+      transcript: "ciao", endOfTurn: true, languageCode: "it", languageConfidence: 0.87, turnOrder: 1,
+    });
   });
 
   it("terminate sends a Terminate frame", () => {

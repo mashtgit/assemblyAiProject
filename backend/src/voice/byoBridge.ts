@@ -1,7 +1,7 @@
 import type { FastifyBaseLogger } from "fastify";
 import { MulawChunker } from "./audio.js";
 import { SentenceSplitter, sanitizeForSpeech } from "./sentence.js";
-import { greetingLanguage, ttsLanguageFor, ttsVoiceFor } from "./language.js";
+import { chooseLanguage, greetingLanguage, ttsLanguageFor, ttsVoiceFor } from "./language.js";
 import { connectStt, type SttSession, type SttTurn } from "./stt/aaiStt.js";
 import { openAaiTts, type AaiTts } from "./tts/aaiTts.js";
 import { openGeminiTts, type GeminiTts } from "./tts/geminiTts.js";
@@ -82,6 +82,24 @@ const GOODBYE: Record<string, string> = {
 };
 
 const MAX_TTS_SESSIONS = 3;
+const STT_PROMPT_MAX_CHARS = 1750;
+
+// Cut at a char boundary, never leaving a dangling UTF-16 surrogate pair.
+function safeSlice(value: string, max: number): string {
+  if (value.length <= max) return value;
+  const cut = value.slice(0, max);
+  return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
+}
+
+// Streaming STT caps `prompt` at 1750 chars. Reserve room for the short
+// language hint so it survives even when an agent's system prompt is huge.
+function buildSttPrompt(agent: ByoAgent): string {
+  const languages = agent.languageCodes.length
+    ? ` Expected languages: ${agent.languageCodes.join(", ")}.`
+    : "";
+  const base = safeSlice(agent.systemPrompt.trim(), STT_PROMPT_MAX_CHARS - languages.length);
+  return `${base}${languages}`.trim();
+}
 
 export function createByoBridge(deps: BridgeDeps): ByoBridge {
   const { agent, log, sender, config } = deps;
@@ -382,7 +400,26 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     if (!text) return;
     // Backchannels ("mm-hm") while the agent speaks must not start a reply.
     if (agentSpeaking && text.replace(/[^\p{L}\p{N}]/gu, "").length < 3) return;
-    if (turn.languageCode) currentLanguage = turn.languageCode;
+    const decision = chooseLanguage(
+      currentLanguage,
+      turn.languageCode,
+      turn.languageConfidence,
+      greetingLanguage(agent.languageCodes),
+    );
+    currentLanguage = decision.code;
+    log.info({
+      callId: deps.callId,
+      turnOrder: turn.turnOrder,
+      detectedLanguage: turn.languageCode,
+      languageConfidence: turn.languageConfidence,
+      accepted: decision.accepted,
+      language: decision.code,
+    }, "byo language decision");
+    // An interrupted reply leaves a user turn unanswered; mark it so the LLM
+    // never sees two consecutive user messages (the marker is never spoken).
+    if (history[history.length - 1]?.role === "user") {
+      history.push({ role: "assistant", content: "(answer interrupted)" });
+    }
     history.push({ role: "user", content: text });
     void reply(currentLanguage, turn.turnOrder, (deps.now ?? Date.now)());
   }
@@ -403,6 +440,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
           keyterms: agent.keyterms,
           voiceFocus: config.aaiVoiceFocus,
           agentContext: agent.greeting,
+          prompt: buildSttPrompt(agent),
           onBegin: (id, configuration) => {
             log.info({ callId: deps.callId, sttSessionId: id, model: configuration.model }, "byo STT ready");
             deps.onSttBegin?.(id);

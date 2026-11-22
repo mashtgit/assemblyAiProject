@@ -38,6 +38,7 @@ function baseDeps(overrides: Partial<BridgeDeps> = {}) {
   const clears: string[] = [];
   const sttSends: Buffer[] = [];
   const llmEvents: LlmEvent[] = [];
+  const chatMessages: Array<ChatOptions["messages"]> = [];
   const ttsSpeaks: Array<{ language: string; text: string }> = [];
   const ttsCloses: string[] = [];
   const ttsCancels: string[] = [];
@@ -62,6 +63,7 @@ function baseDeps(overrides: Partial<BridgeDeps> = {}) {
             transcript: String(msg.transcript ?? ""),
             endOfTurn: msg.end_of_turn === true,
             languageCode: msg.language_code ? String(msg.language_code) : null,
+            languageConfidence: typeof msg.language_confidence === "number" ? msg.language_confidence : null,
             turnOrder: Number(msg.turn_order ?? 0),
           });
         }
@@ -112,7 +114,8 @@ function baseDeps(overrides: Partial<BridgeDeps> = {}) {
     onEnd: vi.fn((reason: string) => ttsCloses.push(`end:${reason}`)),
     openStt,
     openTts,
-    chat: async function* (_opts: ChatOptions) {
+    chat: async function* (opts: ChatOptions) {
+      chatMessages.push(opts.messages);
       for (const e of llmEvents) {
         await new Promise((r) => setTimeout(r, 10));
         yield e;
@@ -122,7 +125,7 @@ function baseDeps(overrides: Partial<BridgeDeps> = {}) {
     now: () => 1000,
     ...overrides,
   };
-  return { deps, openStt, openTts, media, marks, clears, sttSends, llmEvents, ttsSpeaks, ttsCloses, ttsCancels, finishTts };
+  return { deps, openStt, openTts, media, marks, clears, sttSends, llmEvents, chatMessages, ttsSpeaks, ttsCloses, ttsCancels, finishTts };
 }
 
 async function startBridge(ctx: ReturnType<typeof baseDeps>) {
@@ -296,6 +299,116 @@ describe("createByoBridge", () => {
       }),
       "byo reply",
     ));
+  });
+
+  it("switches reply language when confidence is high", async () => {
+    const ctx = baseDeps();
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "привет", end_of_turn: true,
+      language_code: "ru", language_confidence: 0.87, turn_order: 1,
+    })));
+    await vi.waitFor(() => expect(ctx.chatMessages.at(-1)?.[0]?.content).toContain("Reply in Russian."));
+  });
+
+  it("keeps previous language when confidence is low", async () => {
+    const ctx = baseDeps();
+    ctx.llmEvents.push({ type: "text", text: "Privet." }, { type: "done" });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "привет", end_of_turn: true,
+      language_code: "ru", language_confidence: 0.87, turn_order: 1,
+    })));
+    await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(1));
+    expect(ctx.chatMessages[0][0].content).toContain("Reply in Russian.");
+    await finishPlayback(ctx, bridge, "reply-1");
+
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "ciao", end_of_turn: true,
+      language_code: "it", language_confidence: 0.2, turn_order: 2,
+    })));
+    await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(2));
+    expect(ctx.chatMessages[1][0].content).toContain("Reply in Russian.");
+    expect(ctx.chatMessages[1][0].content).not.toContain("Reply in Italian.");
+  });
+
+  it("logs the rejected language decision", async () => {
+    const ctx = baseDeps();
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "ciao", end_of_turn: true,
+      language_code: "it", language_confidence: 0.2, turn_order: 7,
+    })));
+    await vi.waitFor(() => expect(ctx.deps.log.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        callId: "call-1",
+        turnOrder: 7,
+        detectedLanguage: "it",
+        languageConfidence: 0.2,
+        accepted: false,
+        language: "en",
+      }),
+      "byo language decision",
+    ));
+  });
+
+  it("adds an assistant marker after an interrupted reply", async () => {
+    const ctx = baseDeps();
+    ctx.llmEvents.push({ type: "text", text: "A long answer that gets cut off." }, { type: "done" });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "tell me", end_of_turn: true, turn_order: 1,
+    })));
+    await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(1));
+
+    bridge.speechStarted();
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "more please", end_of_turn: true, turn_order: 2,
+    })));
+    await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(2));
+
+    const roles = ctx.chatMessages[1].map((m) => m.role);
+    for (let i = 1; i < roles.length; i += 1) {
+      expect(roles[i - 1] === "user" && roles[i] === "user").toBe(false);
+    }
+    expect(ctx.chatMessages[1].some((m) => m.role === "assistant" && m.content === "(answer interrupted)")).toBe(true);
+  });
+
+  it("passes a bounded STT scenario prompt and the agent's language codes", async () => {
+    const longPrompt = "You are a helpful support agent. ".repeat(100);
+    const ctx = baseDeps({
+      agent: {
+        name: "support", systemPrompt: longPrompt, greeting: "Hello!",
+        voice: null, languageCodes: ["en", "it"], keyterms: [], maxDurationSeconds: 180,
+      },
+    });
+    await startBridge(ctx);
+    const opts = ctx.openStt.mock.calls[0][0];
+    expect(opts.prompt).toBeTypeOf("string");
+    expect(opts.prompt!.length).toBeLessThanOrEqual(1750);
+    expect(opts.prompt).toContain("en, it");
+    expect(opts.languageCodes).toEqual(["en", "it"]);
+  });
+
+  it("omits expected languages from the STT prompt when the agent has none", async () => {
+    const ctx = baseDeps({
+      agent: {
+        name: "support", systemPrompt: "You are helpful.", greeting: "Hello!",
+        voice: null, languageCodes: [], keyterms: [], maxDurationSeconds: 180,
+      },
+    });
+    await startBridge(ctx);
+    const opts = ctx.openStt.mock.calls[0][0];
+    expect(opts.prompt).toBe("You are helpful.");
+    expect(opts.languageCodes).toEqual([]);
   });
 
   it("sanitizes markdown and URLs before sending LLM text to TTS", async () => {

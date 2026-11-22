@@ -4,12 +4,13 @@ export type SttTurn = {
   transcript: string;
   endOfTurn: boolean;
   languageCode: string | null;
+  languageConfidence: number | null;
   turnOrder: number;
 };
 
 export type SttSession = {
   sendAudio(buf: Buffer): void;
-  update(opts: { agentContext?: string; keyterms?: string[]; languageCodes?: string[] }): void;
+  update(opts: { agentContext?: string; keyterms?: string[]; languageCodes?: string[]; prompt?: string }): void;
   terminate(): void;
 };
 
@@ -22,6 +23,7 @@ type SttOpts = {
   voiceFocus: boolean;
   /** The agent's opening greeting, so the model knows what the caller answers. */
   agentContext: string;
+  prompt?: string;
   onBegin?: (id: string, config: Record<string, unknown>) => void;
   onSpeechStarted?: () => void;
   onTurn?: (turn: SttTurn) => void;
@@ -44,6 +46,7 @@ export function connectStt(opts: SttOpts): SttSession {
   if (opts.languageCodes.length) params.set("language_codes", JSON.stringify(opts.languageCodes));
   if (opts.keyterms.length) params.set("keyterms_prompt", JSON.stringify(opts.keyterms));
   if (opts.agentContext) params.set("agent_context", opts.agentContext);
+  if (opts.prompt) params.set("prompt", opts.prompt);
   if (opts.voiceFocus) params.set("voice_focus", "near-field");
 
   const ws = new Impl(`wss://${opts.host}/v3/ws?${params.toString()}`, {
@@ -82,6 +85,7 @@ export function connectStt(opts: SttOpts): SttSession {
         transcript: String(msg.transcript ?? ""),
         endOfTurn: msg.end_of_turn === true,
         languageCode: msg.language_code ? String(msg.language_code) : null,
+        languageConfidence: typeof msg.language_confidence === "number" ? msg.language_confidence : null,
         turnOrder: Number(msg.turn_order ?? 0),
       });
     } else if (type === "Error") {
@@ -112,6 +116,7 @@ export function connectStt(opts: SttOpts): SttSession {
       if (update.agentContext !== undefined) frame.agent_context = update.agentContext;
       if (update.keyterms !== undefined) frame.keyterms_prompt = update.keyterms;
       if (update.languageCodes !== undefined) frame.language_codes = update.languageCodes;
+      if (update.prompt !== undefined) frame.prompt = update.prompt;
       ws.send(JSON.stringify(frame));
     },
     terminate() {

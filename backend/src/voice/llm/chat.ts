@@ -25,6 +25,8 @@ type StreamOpts = {
   signal: AbortSignal;
   maxTokens?: number;
   publicUrlCheck?: (url: string) => Promise<void>;
+  fallbacks?: string[]; // Gateway fallback model ids, in priority order
+  circuitBreaker?: boolean; // only meaningful together with fallbacks
 };
 
 // Streams an OpenAI-compatible chat completion from the AssemblyAI Gateway
@@ -41,6 +43,16 @@ export async function* streamChat(opts: StreamOpts): AsyncGenerator<LlmEvent> {
   };
   // Gemini-class Gateway models burn max_tokens on reasoning unless pinned.
   if (gateway) body.reasoning_effort = "minimal";
+  // Fallbacks are a Gateway-only feature; never leak them to a custom provider.
+  if (gateway && opts.fallbacks?.length) {
+    body.fallbacks = opts.fallbacks.map((model) => ({ model }));
+    // Gateway defaults depth to 1; without the count the second fallback is never tried.
+    const fallbackConfig: Record<string, unknown> = { depth: opts.fallbacks.length };
+    if (opts.circuitBreaker) {
+      fallbackConfig.circuit_breaker_config = { percent_threshold: 200, failure_threshold: 20 };
+    }
+    body.fallback_config = fallbackConfig;
+  }
   if (tools?.length) {
     body.tools = tools;
     body.tool_choice = "auto";

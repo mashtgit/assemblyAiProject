@@ -1,16 +1,20 @@
 # Voice runtime — implemented behavior
 
-> **Status:** phases 0–3 implemented on 2026-11-21 (`ab1ddf0`, `81b2b81`).
+> **Status:** phases 0–3 implemented on 2026-11-21 (`ab1ddf0`, `81b2b81`); language reliability and TTS resilience shipped on 2026-11-22 (`5543ee7`…`3077697`).
 > **Scope:** current production code. Phase 4 cutover/pilot and Phase 5 legacy removal are not started.
-> **Plan/history:** `docs/superpowers/plans/2026-11-18-voice-cascade-and-tts-config.md`.
+> **Plan/history:** `docs/superpowers/plans/2026-11-18-voice-cascade-and-tts-config.md` and `docs/superpowers/plans/2026-11-22-voice-language-and-tts-reliability.md` (design: `docs/superpowers/specs/2026-11-22-voice-language-and-tts-reliability-design.md`).
 
 ## Engine selection and Activate
 
 - `VOICE_ENGINE=legacy` is the global rollback switch: every call uses the old AssemblyAI Voice Agent bridge.
 - `VOICE_ENGINE=byo` respects `Agent.voiceEngine`. New agents are created as `byo`; existing legacy agents remain on legacy until explicitly migrated.
 - Editing an active agent changes it to `draft`. `PUT status=active` is rejected.
-- `POST /api/agents/:id/publish` (the **Activate** button) revalidates languages, keyterms, TTS provider/model/voice, required runtime keys, and probes the configured LLM. It then saves a key-free local snapshot and sets `status=active`.
+- `POST /api/agents/:id/publish` (the **Activate** button) revalidates languages, keyterms, TTS provider/model/voice, and required runtime keys, then probes **both** the LLM and TTS before activation:
+  - LLM: probes the primary model **and every configured fallback model** on the Gateway, so a fallback the account cannot use fails at publish instead of going mute mid-call.
+  - TTS: probes the configured provider with the actual voice/language the runtime would open (provider, model, voice and language matched to the runtime), so a rejected provider fails loudly at publish instead of hanging up on the first call.
+  - It then saves a key-free local snapshot and sets `status=active`.
 - Activate never calls AssemblyAI Voice Agent create/update APIs. A legacy draft cannot be activated because its remote configuration is frozen and Activate would otherwise report a false success.
+- Migration `20261122_add_agent_fallback_models` adds the `fallbackModelIds` / `circuitBreaker` columns and **must be applied on Railway** before the fallback-model feature is active.
 
 ## BYO call path
 
@@ -18,9 +22,22 @@
 2. TwiML includes `callId`, `agentId`, and an expiring HMAC token as nested `<Parameter>` values. `/media-stream` accepts `start` only when the token matches call+agent.
 3. Twilio's 20 ms μ-law/8 kHz frames are grouped into 100 ms (800-byte) binary chunks for AssemblyAI streaming STT.
 4. STT uses `assemblyai-stt-3-7-realtime-agent`, `mode=balanced` by default, language detection, optional language steering/keyterms/Voice Focus, and `agent_context`.
+   - `Turn.language_confidence` is propagated onto `SttTurn`. Steering is sent **only when configured**: `language_codes` when `languageCodes` is non-empty, `keyterms_prompt` when `keyterms` is non-empty (≤100 terms, ≤50 chars each), and a contextual `prompt` built from the system prompt capped at **1750 chars**. Updates flow through `UpdateConfiguration`.
 5. Each final STT turn calls an OpenAI-compatible streaming chat endpoint. AssemblyAI Gateway uses a raw API key; custom providers use `Bearer`. SSE text/tool-call fragments are accumulated safely.
 6. Complete sentence chunks go to TTS and return raw base64 μ-law/8 kHz audio directly to Twilio—no transcoding.
 7. A Twilio `mark` confirms real playback. Only then is assistant text committed to history and sent back to STT as `agent_context`.
+
+### Language selection (per turn)
+
+- `chooseLanguage(previous, detected, confidence, default)` accepts the detected language **only when `language_confidence >= 0.6`**; otherwise the previous language stands (or the default on the first turn). Short, low-confidence detections therefore never flip the reply language.
+- Before the caller speaks, the language is `greetingLanguage(languageCodes)`: the single configured language if exactly one is set, otherwise `en`. This greeting default is also the fallback passed to `chooseLanguage` on the first turn.
+- Every final turn logs a `byo language decision` event with `turnOrder`, `detectedLanguage`, `languageConfidence`, `accepted`, and the resulting `language`.
+
+### LLM reply language and history
+
+- There is **one authoritative language instruction**, emitted once by `buildMessages` in the system prompt: `The caller is speaking <Language>. Reply in <Language>.` The language is not duplicated into individual history messages.
+- Conversation history is capped at **30 messages / 8000 characters** (most recent kept, char-safe slicing).
+- When a reply is interrupted, only a short `(answer interrupted)` assistant marker is kept in history (so the LLM never sees two consecutive user turns); the marker is never sent to TTS or spoken.
 
 ## TTS routing
 
@@ -29,7 +46,22 @@
 - AAI configured + supported language → AAI first; Gemini is an open-time fallback when its platform key exists.
 - AAI configured + unsupported language → Gemini when available; otherwise English AAI with a warning.
 - Gemini configured + supported AAI language → Gemini first, AAI open-time fallback.
-- A runtime provider failure tears down the call once rather than replaying potentially duplicated speech.
+- A **runtime** TTS error is **non-fatal**: the failing provider is added to `failedProviders` (its sessions closed and excluded from subsequent routing), routing retries the remaining cross-provider candidates, and the last resort is English AAI with a warning — the call is not torn down. The error cause is recorded in the `TTS runtime error: ...` log message (open-time failures are logged as `TTS open failed; trying fallback`). Failures at open time fall through the candidate list the same way.
+
+## Gateway fallback models
+
+- Agent config carries `fallbackModelIds` (**max 2**, each on the curated Gateway whitelist and **different from the primary model**) and a `circuitBreaker` flag. Both are Gateway-only: a custom LLM provider never receives them.
+- `fallbackModelIds` are applied to the request as `fallbacks: [{ model }, ...]` **only when the list is non-empty**; an empty list is omitted. When `circuitBreaker` is on, `fallback_config.circuit_breaker_config` uses thresholds `percent_threshold: 200`, `failure_threshold: 20`.
+- This keeps a call from going mute when the primary model is unavailable: the streamed chat request transparently uses the Gateway's fallback chain.
+
+## Real-time translation is a non-goal
+
+- AssemblyAI **Real-time translation** is **not** used to drive replies. It rewrites transcript text and adds latency, so reply language is chosen per turn from the caller's STT detection (see above) instead. It remains an option only for side-channel transcript translation, not for the voice cascade.
+
+## Latency and keep-alive
+
+- End-of-turn-to-audio latency is read from the existing `byo first media` log (`eotToFirstMediaMs`, plus `ttsFirstAudioMs` and `eotToLlmMs`); no new latency instrumentation was added.
+- No dedicated keep-alive code was added — Node's `fetch` (undici) already pools connections.
 
 ## Interruption and termination
 
@@ -54,6 +86,7 @@
 
 ## Verification boundary
 
-- Automated gate at `81b2b81`: backend 347 tests, frontend 19 tests, both production builds green.
+- Automated gate at `81b2b81`: backend 347 tests, frontend 19 tests, both production builds green. The 2026-11-22 changes are covered by the same automated suite; real-call behaviour is verified manually (below).
 - The user owns real-call E2E checks: EN/IT/ES through AAI TTS; RU/AR through Gemini; greeting, normal reply, barge-in, `end_call`, recording/transcript, busy/forward, and latency/error logs.
+- Real-call gate for the 2026-11-22 changes (still the user's): an EN → RU → EN → IT sequence on one number — reply language must follow the caller's phrase, prior context must survive, a disabled Gemini must not yield `duration 0`, and the cause must be visible in logs. No real PSTN calls were placed from this worktree.
 - Phase 4 starts only after explicit user approval and successful real-call checks.

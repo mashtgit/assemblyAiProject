@@ -142,6 +142,8 @@ model Agent {
   greeting           String            @db.Text
   llmMode            String            @default("gateway") // gateway | custom
   llmGatewayModelId  String?
+  fallbackModelIds   String[]          @default([]) // <=2 Gateway fallbacks (primary excluded)
+  circuitBreaker     Boolean           @default(false) // Gateway fallback circuit breaker
   externalLlmModelId String?
   ttsConfigId        String? // null = default AssemblyAI TTS-1
   languageCodes      String[]          @default([]) // ISO 639-1

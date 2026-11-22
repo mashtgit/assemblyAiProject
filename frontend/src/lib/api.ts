@@ -168,6 +168,8 @@ export type Agent = {
   systemPrompt: string;
   llmMode: string;
   llmGatewayModelId: string | null;
+  fallbackModelIds: string[];
+  circuitBreaker: boolean;
   externalLlmModelId: string | null;
   defaultNumberId: string | null;
   reserveNumberId: string | null;

@@ -22,24 +22,57 @@ describe("buildMessages", () => {
     expect(result.slice(1).some((message) => message.role === "system")).toBe(false);
   });
 
-  it("keeps only the latest 20 conversation messages", () => {
+  it("injects exactly one Reply-in instruction and drops a duplicate caller-language directive", () => {
+    const result = buildMessages(
+      "You are helpful.\nAlways respond in the client's language.\nAnswer questions about our language courses.\nKeep answers short.",
+      [],
+      "ru",
+    );
+    expect(result[0].content).toBe(
+      "You are helpful.\nAnswer questions about our language courses.\nKeep answers short.\n\nThe caller is speaking Russian. Reply in Russian.",
+    );
+    expect(result[0].content.match(/Reply in Russian\./g)).toHaveLength(1);
+    expect(result[0].content).not.toContain("client's language");
+  });
+
+  it("leaves a clean system prompt untouched apart from the single language instruction", () => {
+    const result = buildMessages("You are helpful. Keep replies short.", [], "it");
+    expect(result[0].content).toBe(
+      "You are helpful. Keep replies short.\n\nThe caller is speaking Italian. Reply in Italian.",
+    );
+    expect(result[0].content.match(/Reply in Italian\./g)).toHaveLength(1);
+  });
+
+  it("keeps all 25 turns within the new cap", () => {
     const history = Array.from({ length: 25 }, (_, index) => ({
       role: index % 2 ? "assistant" as const : "user" as const,
       content: `message-${index}`,
     }));
     const result = buildMessages("prompt", history, "en");
-    expect(result).toHaveLength(21);
-    expect(result[1].content).toBe("message-5");
+    expect(result).toHaveLength(26);
+    expect(result[1].content).toBe("message-0");
     expect(result.at(-1)?.content).toBe("message-24");
   });
 
-  it("caps history near 6000 characters while retaining the newest content", () => {
+  it("keeps at most 30 conversation messages, dropping the oldest", () => {
+    const history = Array.from({ length: 35 }, (_, index) => ({
+      role: index % 2 ? "assistant" as const : "user" as const,
+      content: `message-${index}`,
+    }));
+    const result = buildMessages("prompt", history, "en");
+    expect(result).toHaveLength(31);
+    expect(result[1].content).toBe("message-5");
+    expect(result.at(-1)?.content).toBe("message-34");
+  });
+
+  it("drops oldest content first when over 8000 chars", () => {
     const result = buildMessages("prompt", [
       { role: "user", content: "old".repeat(2000) },
-      { role: "assistant", content: "new".repeat(2000) },
+      { role: "assistant", content: "new".repeat(1000) },
     ], "en");
     const historyChars = result.slice(1).reduce((total, message) => total + message.content.length, 0);
-    expect(historyChars).toBeLessThanOrEqual(6000);
-    expect(result.at(-1)?.content.endsWith("new")).toBe(true);
+    expect(historyChars).toBeLessThanOrEqual(8000);
+    expect(result[1].content).toHaveLength(5000);
+    expect(result[2].content).toBe("new".repeat(1000));
   });
 });

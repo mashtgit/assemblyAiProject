@@ -281,6 +281,8 @@ export default function Agents() {
         llm: {
           mode: full.llmMode,
           model: full.llmMode === "gateway" ? full.llmGatewayModelId : full.externalLlmModelId,
+          fallbackModelIds: full.fallbackModelIds ?? [],
+          circuitBreaker: full.circuitBreaker ?? false,
         },
         voiceEngine: full.voiceEngine,
         defaultNumber: full.defaultNumber?.phoneNumber ?? null,
@@ -421,7 +423,15 @@ export default function Agents() {
           </div>
           <div className="min-w-[220px] flex-1">
             <label className="block text-sm font-medium mb-1">LLM</label>
-            <select value={llmValue} onChange={(e) => setLlmValue(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm">
+            <select
+              value={llmValue}
+              onChange={(e) => {
+                const next = e.target.value;
+                setLlmValue(next);
+                setFallbackModelIds((ids) => ids.filter((id) => id !== next));
+              }}
+              className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm"
+            >
               <option value="">Gateway default (gemini-3.6-flash)</option>
               {gatewayModels.length > 0 && <optgroup label="LLM Gateway (AssemblyAI)">
                 {gatewayModels.map((m) => <option key={m.modelId} value={m.modelId}>{m.name} ({m.modelId})</option>)}
@@ -439,7 +449,7 @@ export default function Agents() {
                 multiple
                 size={3}
                 value={fallbackModelIds}
-                onChange={(e) => setFallbackModelIds(Array.from(e.target.selectedOptions, (o) => o.value))}
+                onChange={(e) => setFallbackModelIds(Array.from(e.target.selectedOptions, (o) => o.value).slice(0, 2))}
                 className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm"
               >
                 {gatewayFallbackOptions.map((m) => <option key={m.modelId} value={m.modelId}>{m.name} ({m.modelId})</option>)}

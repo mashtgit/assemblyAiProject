@@ -22,9 +22,25 @@ describe("buildMessages", () => {
     expect(result.slice(1).some((message) => message.role === "system")).toBe(false);
   });
 
-  it("injects exactly one Reply-in instruction", () => {
-    const result = buildMessages("Always respond in the caller's language.", [], "ru");
+  it("injects exactly one Reply-in instruction and drops a duplicate caller-language directive", () => {
+    const result = buildMessages(
+      "You are helpful.\nAlways respond in the client's language.\nAnswer questions about our language courses.\nKeep answers short.",
+      [],
+      "ru",
+    );
+    expect(result[0].content).toBe(
+      "You are helpful.\nAnswer questions about our language courses.\nKeep answers short.\n\nThe caller is speaking Russian. Reply in Russian.",
+    );
     expect(result[0].content.match(/Reply in Russian\./g)).toHaveLength(1);
+    expect(result[0].content).not.toContain("client's language");
+  });
+
+  it("leaves a clean system prompt untouched apart from the single language instruction", () => {
+    const result = buildMessages("You are helpful. Keep replies short.", [], "it");
+    expect(result[0].content).toBe(
+      "You are helpful. Keep replies short.\n\nThe caller is speaking Italian. Reply in Italian.",
+    );
+    expect(result[0].content.match(/Reply in Italian\./g)).toHaveLength(1);
   });
 
   it("keeps all 25 turns within the new cap", () => {

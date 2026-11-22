@@ -112,6 +112,35 @@ describe("openGeminiTts", () => {
     expect(err.message).toMatch(/401.*unauthorized/);
   });
 
+  it("forwards an HTTP 200 error event to onError and emits no audio", async () => {
+    const onAudio = vi.fn();
+    const onError = vi.fn();
+    globalThis.fetch = vi.fn(async () => new Response(sseBody([
+      JSON.stringify({ event_type: "error", error: { code: 403, message: "model not enabled" } }),
+    ]))) as unknown as typeof fetch;
+    const tts = openGeminiTts({ apiKey: "k", model: "m", voice: "Kore", onAudio, onError });
+    tts.speak("hello");
+    await new Promise((r) => setTimeout(r, 100));
+
+    expect(onAudio).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledOnce();
+    expect((onError.mock.calls[0][0] as Error).message).toContain("model not enabled");
+  });
+
+  it("reports a streamed response with no audio deltas as an error", async () => {
+    const onAudio = vi.fn();
+    const onError = vi.fn();
+    globalThis.fetch = vi.fn(async () => new Response(sseBody([
+      JSON.stringify({ event_type: "step.delta", delta: { type: "text", data: "thinking" } }),
+    ]))) as unknown as typeof fetch;
+    const tts = openGeminiTts({ apiKey: "k", model: "m", voice: "Kore", onAudio, onError });
+    tts.speak("hello");
+    await new Promise((r) => setTimeout(r, 100));
+
+    expect(onAudio).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledOnce();
+  });
+
   it("cancel aborts in-flight requests", async () => {
     const onAudio = vi.fn();
     let abort: (() => void) | null = null;

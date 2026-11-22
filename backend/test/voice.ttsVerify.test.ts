@@ -41,6 +41,17 @@ class FakeWs {
   }
 }
 
+function sseStream(lines: string[]): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  return new ReadableStream({
+    start(controller) {
+      for (const line of lines) controller.enqueue(encoder.encode(`data: ${line}\n`));
+      controller.enqueue(encoder.encode("data: [DONE]\n"));
+      controller.close();
+    },
+  });
+}
+
 const GEMINI = {
   provider: "gemini" as const,
   modelId: "gemini-3.8-flash-tts",
@@ -91,11 +102,42 @@ describe("verifyTtsAccess", () => {
     });
   });
 
-  it("resolves on a successful Gemini interaction and releases the stream", async () => {
-    const cancel = vi.fn(async () => {});
-    const fetchImpl = vi.fn(async () => ({ ok: true, status: 200, body: { cancel } })) as unknown as typeof fetch;
+  it("resolves on a Gemini interaction that actually streams audio, and releases the stream", async () => {
+    const stream = sseStream([
+      JSON.stringify({ event_type: "step.delta", delta: { type: "audio", data: "AA==" } }),
+    ]);
+    const cancel = vi.spyOn(stream, "cancel");
+    const fetchImpl = vi.fn(async () => ({ ok: true, status: 200, body: stream })) as unknown as typeof fetch;
     await expect(verifyTtsAccess({ ...GEMINI, fetchImpl })).resolves.toBeUndefined();
     expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it("rejects a Gemini 200 stream that carries an error event", async () => {
+    const fetchImpl = vi.fn(async () => new Response(sseStream([
+      JSON.stringify({ event_type: "error", error: { code: 403, message: "model not enabled" } }),
+    ]))) as unknown as typeof fetch;
+    let msg = "";
+    try {
+      await verifyTtsAccess({ ...GEMINI, fetchImpl });
+    } catch (err) {
+      msg = (err as Error).message;
+    }
+    expect(msg).toContain(GEMINI.modelId);
+    expect(msg).toContain("model not enabled");
+  });
+
+  it("rejects a Gemini 200 stream with no audio deltas", async () => {
+    const fetchImpl = vi.fn(async () => new Response(sseStream([
+      JSON.stringify({ event_type: "step.delta", delta: { type: "text", data: "thinking" } }),
+    ]))) as unknown as typeof fetch;
+    let msg = "";
+    try {
+      await verifyTtsAccess({ ...GEMINI, fetchImpl });
+    } catch (err) {
+      msg = (err as Error).message;
+    }
+    expect(msg).toContain(GEMINI.modelId);
+    expect(msg).toMatch(/no audio|mute/i);
   });
 
   it("throws when AAI TTS rejects before Begin", async () => {

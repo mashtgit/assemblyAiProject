@@ -10,8 +10,9 @@ import { resolveCredsForNumber } from "../twilio/resolveCreds.js";
 import { resolveClientTwilioNumber, syncAgentNumberSources } from "../agents/numberSources.js";
 import { normalizeE164, type ValidationError } from "../validators/twilio.js";
 import { TTS_MODELS, defaultVoice, isAaiTtsLanguage, isTtsProvider, normalizeVoice, type TtsProvider } from "../voice/catalog.js";
-import { greetingLanguage, ttsLanguageFor } from "../voice/language.js";
+import { greetingLanguage, ttsLanguageFor, ttsVoiceFor } from "../voice/language.js";
 import { buildLlm, DEFAULT_GATEWAY_MODEL, providerFor } from "../voice/llm/resolve.js";
+import { ttsCandidates } from "../voice/tts/router.js";
 import { verifyTtsAccess } from "../voice/tts/verify.js";
 import { agentVoiceEngine } from "../voice/engine.js";
 
@@ -117,7 +118,9 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     const callTranscript = Boolean(b.callTranscript);
     const maxDurationSeconds = Number(b.maxDurationSeconds ?? 180);
     const fallbacksParse = parseFallbackModelIds(b.fallbackModelIds, llmGatewayModelId ?? DEFAULT_GATEWAY_MODEL, llmMode);
-    const circuitBreaker = llmMode === "gateway" ? Boolean(b.circuitBreaker) : false;
+    const circuitBreaker = llmMode === "gateway" && !("error" in fallbacksParse) && fallbacksParse.ids.length > 0
+      ? Boolean(b.circuitBreaker)
+      : false;
 
     if (!name) return reply.code(400).send({ error: "name required" });
     if (!systemPrompt) return reply.code(400).send({ error: "systemPrompt required" });
@@ -341,14 +344,19 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     // Fallbacks follow the effective mode/primary after this update — a changed
     // primary can invalidate a previously valid fallback.
     const effectiveLlmMode = (updates.llmMode as string | undefined) ?? existing.llmMode;
+    // An explicitly empty model id is stored as null, which buildLlm resolves to
+    // the default — validate fallbacks against the same effective primary.
+    const updatedPrimary = updates.llmGatewayModelId as string | null | undefined;
     const effectivePrimary = effectiveLlmMode === "gateway"
-      ? ((updates.llmGatewayModelId as string | null | undefined) ?? existing.llmGatewayModelId ?? DEFAULT_GATEWAY_MODEL)
+      ? (updatedPrimary !== undefined
+          ? (updatedPrimary ?? DEFAULT_GATEWAY_MODEL)
+          : (existing.llmGatewayModelId ?? DEFAULT_GATEWAY_MODEL))
       : "";
     const rawFallbacks = b.fallbackModelIds !== undefined ? b.fallbackModelIds : (existing.fallbackModelIds ?? []);
     const fallbacksParse = parseFallbackModelIds(rawFallbacks, effectivePrimary, effectiveLlmMode);
     if ("error" in fallbacksParse) return reply.code(400).send({ error: fallbacksParse.error });
     updates.fallbackModelIds = fallbacksParse.ids;
-    updates.circuitBreaker = effectiveLlmMode === "gateway"
+    updates.circuitBreaker = effectiveLlmMode === "gateway" && fallbacksParse.ids.length > 0
       ? Boolean(b.circuitBreaker ?? existing.circuitBreaker)
       : false;
 
@@ -555,15 +563,41 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     // Probe the TTS the runtime would actually open: same provider, voice and
     // language. Without this, a rejected provider only hangs up on a real call.
     const probeCode = greetingLanguage(agent.languageCodes);
-    try {
-      await verifyTtsAccess({
-        provider,
-        modelId: agent.ttsConfig?.modelId ?? TTS_MODELS[provider][0],
-        voice: voice ?? defaultVoice(provider, probeCode),
-        language: ttsLanguageFor(provider, probeCode).language,
-        apiKey: provider === "gemini" ? config.geminiPlatformApiKey : config.assemblyAiApiKey,
-        aaiHost: config.aaiTtsHost,
+    const modelId = agent.ttsConfig?.modelId ?? TTS_MODELS[provider][0];
+    const probes = [{
+      provider,
+      modelId,
+      voice: voice ?? defaultVoice(provider, probeCode),
+      language: ttsLanguageFor(provider, probeCode).language,
+    }];
+    // The runtime opens ttsCandidates()[0], which can be a different provider
+    // (AAI config + Russian + Gemini key opens Gemini). Probe that route too —
+    // but not the optional fallbacks behind it.
+    const initial = ttsCandidates({
+      provider,
+      modelId,
+      language: probeCode,
+      geminiAvailable: Boolean(config.geminiPlatformApiKey),
+    })[0];
+    if (initial && initial.provider !== provider) {
+      probes.push({
+        provider: initial.provider,
+        modelId: initial.modelId,
+        voice: ttsVoiceFor(initial.provider, agent.voice, initial.language),
+        language: ttsLanguageFor(initial.provider, initial.language).language,
       });
+    }
+    try {
+      for (const target of probes) {
+        await verifyTtsAccess({
+          provider: target.provider,
+          modelId: target.modelId,
+          voice: target.voice,
+          language: target.language,
+          apiKey: target.provider === "gemini" ? config.geminiPlatformApiKey : config.assemblyAiApiKey,
+          aaiHost: config.aaiTtsHost,
+        });
+      }
     } catch (err) {
       req.log.warn(err, "publish TTS probe failed");
       return reply.code(400).send({ error: String((err as Error).message) });
@@ -577,7 +611,13 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       voice,
       voiceEngine: agent.voiceEngine,
       tts: { provider, modelId: agent.ttsConfig?.modelId ?? "assemblyai-tts-1" },
-      llm: { base_url: llm.base_url, model: llm.model, mode: agent.llmMode },
+      llm: {
+        base_url: llm.base_url,
+        model: llm.model,
+        mode: agent.llmMode,
+        fallbackModelIds: llm.fallbackModelIds,
+        circuitBreaker: llm.circuitBreaker,
+      },
       languageCodes: agent.languageCodes,
       keyterms: agent.keyterms,
       defaultNumber: agent.defaultNumber?.phoneNumber ?? null,

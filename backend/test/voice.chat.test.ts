@@ -143,7 +143,7 @@ describe("streamChat", () => {
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
   });
 
-  it("sends fallbacks as [{model}] but no circuit config when disabled", async () => {
+  it("sends fallbacks with a depth equal to their count, without circuit config when disabled", async () => {
     let body: Record<string, unknown> | null = null;
     globalThis.fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
       body = JSON.parse(String(init?.body)) as Record<string, unknown>;
@@ -158,10 +158,11 @@ describe("streamChat", () => {
     }));
 
     expect(body?.fallbacks).toEqual([{ model: "gpt-5-mini" }, { model: "claude-sonnet-4-6" }]);
-    expect(body?.fallback_config).toBeUndefined();
+    // Gateway defaults depth to 1 — without the count the second fallback is unreachable.
+    expect(body?.fallback_config).toEqual({ depth: 2 });
   });
 
-  it("sends circuit_breaker_config only when fallbacks are enabled", async () => {
+  it("sends depth plus circuit_breaker_config only when fallbacks are enabled", async () => {
     let body: Record<string, unknown> | null = null;
     globalThis.fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
       body = JSON.parse(String(init?.body)) as Record<string, unknown>;
@@ -176,6 +177,7 @@ describe("streamChat", () => {
       circuitBreaker: true,
     }));
     expect(body?.fallback_config).toEqual({
+      depth: 1,
       circuit_breaker_config: { percent_threshold: 200, failure_threshold: 20 },
     });
 

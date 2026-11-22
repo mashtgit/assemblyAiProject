@@ -1,5 +1,6 @@
 import type WebSocket from "ws";
 import { openAaiTts } from "./aaiTts.js";
+import { geminiStreamError } from "./geminiTts.js";
 
 // Publish-time TTS probe: a provider that rejects at call time hangs up the
 // caller before any greeting, so activation must surface that failure loudly.
@@ -45,7 +46,60 @@ export async function verifyTtsAccess(opts: VerifyTtsOpts): Promise<void> {
           `Check GEMINI_PLATFORM_API and access to this TTS model; the agent would otherwise be mute on calls.`,
       );
     }
-    if (res.body) await res.body.cancel().catch(() => {}); // don't leave a streaming socket open
+    if (!res.body) {
+      throw new Error(
+        `Gemini TTS probe for model "${opts.modelId}" returned no usable body. ` +
+          `Check GEMINI_PLATFORM_API and access to this TTS model; the agent would otherwise be mute on calls.`,
+      );
+    }
+    // HTTP 200 is not enough: an error/no-audio stream mutes the agent at call
+    // time just as surely as a rejected request. Inspect the events themselves.
+    let sawAudio = false;
+    let streamError: string | null = null;
+    const decoder = new TextDecoder();
+    let buf = "";
+    try {
+      for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+        buf += decoder.decode(chunk, { stream: true });
+        let sep: number;
+        while ((sep = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, sep).trim();
+          buf = buf.slice(sep + 1);
+          if (!line.startsWith("data:")) continue;
+          const data = line.slice(5).trim();
+          if (!data || data === "[DONE]") continue;
+          let evt: { event_type?: string; delta?: { type?: string; data?: string } };
+          try {
+            evt = JSON.parse(data);
+          } catch {
+            continue;
+          }
+          streamError = geminiStreamError(evt as Record<string, unknown>);
+          if (streamError) break;
+          if (evt.event_type === "step.delta" && evt.delta?.type === "audio" && evt.delta.data) sawAudio = true;
+        }
+        if (streamError) break;
+      }
+    } catch (err) {
+      throw new Error(
+        `Gemini TTS probe for model "${opts.modelId}" failed while reading the TTS stream: ` +
+          `${String((err as Error)?.message ?? err)}`,
+      );
+    } finally {
+      await res.body.cancel().catch(() => {}); // never leave a streaming socket open
+    }
+    if (streamError) {
+      throw new Error(
+        `Gemini TTS probe for model "${opts.modelId}" returned an error event: ${streamError}. ` +
+          `Check GEMINI_PLATFORM_API and access to this TTS model; the agent would otherwise be mute on calls.`,
+      );
+    }
+    if (!sawAudio) {
+      throw new Error(
+        `Gemini TTS probe for model "${opts.modelId}" returned no audio. ` +
+          `Check GEMINI_PLATFORM_API and access to this TTS model; the agent would otherwise be mute on calls.`,
+      );
+    }
     return;
   }
 

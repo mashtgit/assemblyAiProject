@@ -46,11 +46,12 @@ export async function* streamChat(opts: StreamOpts): AsyncGenerator<LlmEvent> {
   // Fallbacks are a Gateway-only feature; never leak them to a custom provider.
   if (gateway && opts.fallbacks?.length) {
     body.fallbacks = opts.fallbacks.map((model) => ({ model }));
+    // Gateway defaults depth to 1; without the count the second fallback is never tried.
+    const fallbackConfig: Record<string, unknown> = { depth: opts.fallbacks.length };
     if (opts.circuitBreaker) {
-      body.fallback_config = {
-        circuit_breaker_config: { percent_threshold: 200, failure_threshold: 20 },
-      };
+      fallbackConfig.circuit_breaker_config = { percent_threshold: 200, failure_threshold: 20 };
     }
+    body.fallback_config = fallbackConfig;
   }
   if (tools?.length) {
     body.tools = tools;

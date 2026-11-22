@@ -37,10 +37,10 @@ const { mockPrisma, mockVerifyTts } = vi.hoisted(() => {
 vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
 vi.mock("../src/voice/tts/verify.js", () => ({ verifyTtsAccess: mockVerifyTts }));
 
-async function buildApp(): Promise<FastifyInstance> {
+async function buildApp(configOverride?: Partial<Config>): Promise<FastifyInstance> {
   const app = Fastify();
   await app.register(cookie);
-  await app.register(agentsRoutes, { config: cfg });
+  await app.register(agentsRoutes, { config: { ...cfg, ...configOverride } });
   return app;
 }
 
@@ -142,6 +142,55 @@ describe("POST /api/agents/:id/publish is local", () => {
       apiKey: "test-key",
       aaiHost: "tts.us.assemblyai.com",
     }));
+  });
+
+  it("publishes fallback config in the snapshot without any API key", async () => {
+    const row = { ...agentRowForPublish(), fallbackModelIds: ["gpt-5-mini"], circuitBreaker: true };
+    mockPrisma.agent.findUnique.mockResolvedValue(row);
+    mockPrisma.agent.update.mockImplementation(async ({ data }: never) => ({ ...row, ...(data as object) }));
+    stubProbeOk();
+
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/agents/a1/publish",
+      headers: { cookie: `session=${token}` },
+    });
+    expect(res.statusCode).toBe(200);
+    const snapshot = (mockPrisma.agent.update.mock.calls[0][0] as {
+      data: { publishedConfig: Record<string, unknown> };
+    }).data.publishedConfig;
+    expect(snapshot.llm).toMatchObject({
+      model: "gemini-3.6-flash",
+      fallbackModelIds: ["gpt-5-mini"],
+      circuitBreaker: true,
+    });
+    expect(JSON.stringify(snapshot)).not.toContain("api_key");
+    expect(JSON.stringify(snapshot)).not.toContain("test-key");
+  });
+
+  it("also probes the runtime's initial Gemini route for an unsupported AAI language", async () => {
+    const row = {
+      ...agentRowForPublish(),
+      ttsConfig: { provider: "assemblyai", modelId: "assemblyai-tts-1" },
+      voice: null,
+      languageCodes: ["ru"],
+    };
+    mockPrisma.agent.findUnique.mockResolvedValue(row);
+    mockPrisma.agent.update.mockImplementation(async ({ data }: never) => ({ ...row, ...(data as object) }));
+    stubProbeOk();
+
+    const app = await buildApp({ geminiPlatformApiKey: "gemini-key" } as Partial<Config>);
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/agents/a1/publish",
+      headers: { cookie: `session=${token}` },
+    });
+    expect(res.statusCode).toBe(200);
+    const probes = mockVerifyTts.mock.calls.map((c) => c[0] as Record<string, unknown>);
+    expect(probes).toEqual(expect.arrayContaining([
+      expect.objectContaining({ provider: "gemini", language: "Russian", voice: "Kore" }),
+    ]));
   });
 
   it("400s with the probe error when TTS is broken, without activating", async () => {
@@ -678,6 +727,51 @@ describe("Gateway fallback models", () => {
     expect(mockPrisma.agent.update).toHaveBeenLastCalledWith(expect.objectContaining({
       data: expect.objectContaining({ fallbackModelIds: [], circuitBreaker: false }),
     }));
+  });
+
+  it("POST forces circuitBreaker false when no fallback survives validation", async () => {
+    mockPrisma.agent.create.mockResolvedValue({ id: "a2" });
+    const res = await post({ ...base, circuitBreaker: true });
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.agent.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ fallbackModelIds: [], circuitBreaker: false }),
+    }));
+  });
+
+  it("PUT forces circuitBreaker false when no fallbacks are configured", async () => {
+    mockPrisma.agent.findFirst.mockResolvedValue({
+      id: "a1", status: "draft", llmMode: "gateway", llmGatewayModelId: "gemini-3.6-flash",
+      fallbackModelIds: [], circuitBreaker: true, voice: null, ttsConfig: null,
+      callRecord: false, callTranscript: false,
+    });
+    mockPrisma.agent.update.mockResolvedValue({ id: "a1" });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/agents/a1", headers: { cookie: `session=${token}` }, payload: {},
+    });
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.agent.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ circuitBreaker: false }),
+    }));
+  });
+
+  it("PUT with an empty primary validates fallbacks against the default model", async () => {
+    mockPrisma.agent.findFirst.mockResolvedValue({
+      id: "a1", status: "draft", llmMode: "gateway", llmGatewayModelId: "gpt-5.2",
+      fallbackModelIds: [], circuitBreaker: false, voice: null, ttsConfig: null,
+      callRecord: false, callTranscript: false,
+    });
+    mockPrisma.agent.update.mockResolvedValue({ id: "a1" });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/agents/a1", headers: { cookie: `session=${token}` },
+      payload: { llmGatewayModelId: "", fallbackModelIds: ["gemini-3.6-flash"] },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().error).toContain("primary");
+    expect(mockPrisma.agent.update).not.toHaveBeenCalled();
   });
 
   it("publish probes the primary model plus every fallback", async () => {

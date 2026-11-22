@@ -18,6 +18,14 @@ export class GeminiTtsError extends Error {
   }
 }
 
+// Gemini error events have no single fixed schema — recognize any error-tagged
+// event and surface the most useful message/code from the common shapes.
+export function geminiStreamError(evt: Record<string, unknown>): string | null {
+  if (!String(evt.event_type ?? "").toLowerCase().includes("error")) return null;
+  const error = evt.error as { code?: unknown; message?: unknown } | undefined;
+  return String(error?.message ?? evt.message ?? error?.code ?? evt.code ?? evt.event_type ?? "Gemini TTS error");
+}
+
 type GeminiTtsOpts = {
   apiKey: string;
   model: string;
@@ -65,6 +73,7 @@ export function openGeminiTts(opts: GeminiTtsOpts): GeminiTts {
         if (!res.ok || !res.body) throw new GeminiTtsError(res.status, await res.text().catch(() => ""));
         const decoder = new TextDecoder();
         let buf = "";
+        let gotAudio = false;
         for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
           buf += decoder.decode(chunk, { stream: true });
           let sep: number;
@@ -80,11 +89,19 @@ export function openGeminiTts(opts: GeminiTtsOpts): GeminiTts {
             } catch {
               continue;
             }
+            const error = geminiStreamError(evt as Record<string, unknown>);
+            if (error) throw new GeminiTtsError(res.status, error);
             const audio = evt.event_type === "step.delta" && evt.delta?.type === "audio"
               ? evt.delta.data
               : undefined;
-            if (audio && !controller.signal.aborted) opts.onAudio(audio);
+            if (audio && !controller.signal.aborted) {
+              gotAudio = true;
+              opts.onAudio(audio);
+            }
           }
+        }
+        if (!gotAudio && !controller.signal.aborted && !closed) {
+          throw new GeminiTtsError(res.status, "stream returned no audio");
         }
       } catch (err) {
         if (!controller.signal.aborted) opts.onError?.(err as Error);

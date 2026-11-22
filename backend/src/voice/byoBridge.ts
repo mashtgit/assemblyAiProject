@@ -1,7 +1,7 @@
 import type { FastifyBaseLogger } from "fastify";
 import { MulawChunker } from "./audio.js";
 import { SentenceSplitter, sanitizeForSpeech } from "./sentence.js";
-import { chooseLanguage, greetingLanguage, ttsLanguageFor, ttsVoiceFor } from "./language.js";
+import { chooseLanguage, greetingLanguage, LANGUAGE_NAMES, ttsLanguageFor, ttsVoiceFor } from "./language.js";
 import { connectStt, type SttSession, type SttTurn } from "./stt/aaiStt.js";
 import { openAaiTts, type AaiTts } from "./tts/aaiTts.js";
 import { openGeminiTts, type GeminiTts } from "./tts/geminiTts.js";
@@ -150,6 +150,10 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
   function handleTtsError(provider: TtsProvider, err: Error): void {
     failedProviders.add(provider);
     log.error({ callId: deps.callId, err }, `TTS runtime error: ${String(err)}`);
+    // A failed session's whenIdle() settles with an empty queue. Invalidate the
+    // in-flight playback so its answer is never marked or committed as heard.
+    speechGeneration += 1;
+    markWaiter?.resolve(false);
     for (const [key, session] of ttsSessions) {
       if (key.startsWith(`${provider}:`)) {
         session.close();
@@ -159,7 +163,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
   }
 
   async function ttsFor(language: string): Promise<TtsLike> {
-    const candidates = ttsCandidates({
+    const route = () => ttsCandidates({
       provider: deps.ttsProvider,
       modelId: deps.ttsModelId,
       language,
@@ -167,7 +171,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
       excludedProviders: [...failedProviders],
     });
     let lastError: unknown;
-    for (const candidate of candidates) {
+    const tryOpen = async (candidate: TtsCandidate): Promise<TtsLike | null> => {
       if (candidate.warning) log.warn({ callId: deps.callId, language }, candidate.warning);
       const key = `${candidate.provider}:${candidate.provider === "gemini" ? "shared" : candidate.language}`;
       const existing = ttsSessions.get(key);
@@ -198,11 +202,29 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
         activeTtsLanguage = candidate.language;
         return session;
       } catch (err) {
+        // An open failure is a provider failure too: mark it so later turns skip
+        // the dead provider and reach the warned English last resort.
         lastError = err;
+        failedProviders.add(candidate.provider);
         log.warn(
           { callId: deps.callId, provider: candidate.provider, language: candidate.language, err: String(err) },
           "TTS open failed; trying fallback",
         );
+        return null;
+      }
+    };
+
+    for (const candidate of route()) {
+      const opened = await tryOpen(candidate);
+      if (opened) return opened;
+    }
+    // Every configured provider failed to open — ttsCandidates now yields the
+    // warned AAI-English last resort. Try it once before giving up.
+    if (failedProviders.size) {
+      const [lastResort] = route();
+      if (lastResort?.warning) {
+        const opened = await tryOpen(lastResort);
+        if (opened) return opened;
       }
     }
     throw lastError instanceof Error ? lastError : new Error("No usable TTS provider");
@@ -418,6 +440,12 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
       greetingLanguage(agent.languageCodes),
     );
     currentLanguage = decision.code;
+    if (turn.languageCode && !(turn.languageCode in LANGUAGE_NAMES)) {
+      log.warn(
+        { callId: deps.callId, turnOrder: turn.turnOrder, detectedLanguage: turn.languageCode },
+        "Unknown STT language code; using English name",
+      );
+    }
     log.info({
       callId: deps.callId,
       turnOrder: turn.turnOrder,
@@ -467,19 +495,29 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
             teardown("stt-close");
           },
         });
-        const greetingTts = await ttsFor(currentLanguage);
-        const greetingSplitter = new SentenceSplitter();
-        const greetingChunks = [
-          ...greetingSplitter.push(`${agent.greeting} `),
-          ...greetingSplitter.flush(),
-        ];
-        let greetingGeneration = speechGeneration;
-        for (const sentence of greetingChunks) {
-          greetingGeneration = speakWith(greetingTts, sentence);
-        }
-        void waitForPlayback(greetingTts, "greeting", greetingGeneration).catch((err) => {
-          log.error({ callId: deps.callId, err: String(err) }, "Greeting playback tracking failed");
+        // TTS is optional for call setup: a broken TTS provider must not hang up
+        // a caller before STT is live. STT/key/LLM failures above stay fatal.
+        const greetingTts = await ttsFor(currentLanguage).catch((err) => {
+          log.warn(
+            { callId: deps.callId, err: String(err) },
+            "Greeting TTS unavailable; continuing call without greeting audio",
+          );
+          return null;
         });
+        if (greetingTts) {
+          const greetingSplitter = new SentenceSplitter();
+          const greetingChunks = [
+            ...greetingSplitter.push(`${agent.greeting} `),
+            ...greetingSplitter.flush(),
+          ];
+          let greetingGeneration = speechGeneration;
+          for (const sentence of greetingChunks) {
+            greetingGeneration = speakWith(greetingTts, sentence);
+          }
+          void waitForPlayback(greetingTts, "greeting", greetingGeneration).catch((err) => {
+            log.error({ callId: deps.callId, err: String(err) }, "Greeting playback tracking failed");
+          });
+        }
         const maxDur = Number(agent.maxDurationSeconds ?? 180);
         if (maxDur >= 60 && maxDur <= 10800) {
           maxTimer = setTimeout(() => teardown("max-duration"), maxDur * 1000);

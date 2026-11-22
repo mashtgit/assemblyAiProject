@@ -475,6 +475,65 @@ describe("createByoBridge", () => {
     }));
   });
 
+  it("does not commit a reply as heard when TTS fails mid-playback", async () => {
+    let reportError: ((err: Error) => void) | undefined;
+    const spoken: string[] = [];
+    let pending = 0;
+    const idleWaiters: Array<() => void> = [];
+    const ctx = baseDeps({
+      openTts: vi.fn(async (opts: TtsOptions & { onError?: (err: Error) => void }) => {
+        reportError = opts.onError;
+        return {
+          speak: (text: string) => { spoken.push(text); pending += 1; },
+          whenIdle: () => pending === 0
+            ? Promise.resolve()
+            : new Promise<void>((resolve) => idleWaiters.push(resolve)),
+          cancel: () => {},
+          close: () => {
+            pending = 0;
+            for (const resolve of idleWaiters.splice(0)) resolve();
+          },
+        };
+      }),
+    });
+    ctx.llmEvents.push({ type: "text", text: "Your answer here." }, { type: "done" });
+    await startBridge(ctx);
+    const sttSession = ctx.openStt.mock.results[0].value;
+    sttSession._ws.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "question", end_of_turn: true, turn_order: 1,
+    })));
+    await vi.waitFor(() => expect(spoken).toContain("Your answer here."));
+    expect(reportError).toBeTypeOf("function");
+
+    // The failed session's close() settles whenIdle() with an empty queue.
+    reportError?.(new Error("TTS died"));
+    await new Promise((r) => setTimeout(r, 50));
+
+    expect(ctx.marks).not.toContain("reply-1");
+    expect(sttSession.update).not.toHaveBeenCalledWith({ agentContext: "Your answer here." });
+
+    // The unanswered user turn is marked interrupted on the next turn.
+    sttSession._ws.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "again", end_of_turn: true, turn_order: 2,
+    })));
+    await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(2));
+    expect(ctx.chatMessages[1].some((m) => m.role === "assistant" && m.content === "(answer interrupted)")).toBe(true);
+  });
+
+  it("warns when STT reports an unknown language code", async () => {
+    const ctx = baseDeps();
+    await startBridge(ctx);
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "ciao", end_of_turn: true,
+      language_code: "xx", language_confidence: 0.9, turn_order: 4,
+    })));
+    await vi.waitFor(() => expect(ctx.deps.log.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ callId: "call-1", detectedLanguage: "xx" }),
+      "Unknown STT language code; using English name",
+    ));
+  });
+
   it("does not add an interrupted reply to STT agent context", async () => {
     const ctx = baseDeps();
     ctx.llmEvents.push({ type: "text", text: "This reply is interrupted." }, { type: "done" });
@@ -579,7 +638,7 @@ describe("createByoBridge", () => {
     await vi.waitFor(() => expect(ctx.deps.onEnd).toHaveBeenCalledWith("end_call"));
   });
 
-  it("cleans up STT when opening greeting TTS fails", async () => {
+  it("keeps the call alive when every greeting TTS open fails", async () => {
     const terminate = vi.fn();
     const ctx = baseDeps({
       openStt: vi.fn(() => ({ sendAudio: vi.fn(), update: vi.fn(), terminate })),
@@ -587,10 +646,14 @@ describe("createByoBridge", () => {
     });
     const bridge = createByoBridge(ctx.deps);
 
-    await expect(bridge.start()).rejects.toThrow("TTS unavailable");
+    await expect(bridge.start()).resolves.toBeUndefined();
 
-    expect(terminate).toHaveBeenCalledOnce();
-    expect(ctx.deps.onEnd).toHaveBeenCalledWith("start-error");
+    expect(terminate).not.toHaveBeenCalled();
+    expect(ctx.deps.onEnd).not.toHaveBeenCalled();
+    expect(ctx.deps.log.warn).toHaveBeenCalledWith(
+      expect.objectContaining({ callId: "call-1" }),
+      "Greeting TTS unavailable; continuing call without greeting audio",
+    );
   });
 
   it("refuses a configured Gemini pipeline when the platform key is missing", async () => {

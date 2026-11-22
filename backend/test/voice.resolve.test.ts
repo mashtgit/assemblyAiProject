@@ -36,6 +36,8 @@ describe("buildLlm custom URL safety", () => {
       model: "model",
       api_key: "custom-key",
       is_gateway: false,
+      fallbackModelIds: [],
+      circuitBreaker: false,
     });
   });
 });

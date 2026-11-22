@@ -61,6 +61,8 @@ export default function Agents() {
   const [languageCodes, setLanguageCodes] = useState<string[]>([]);
   const [keyterms, setKeyterms] = useState("");
   const [llmValue, setLlmValue] = useState(""); // gatewayId | customId (id); "" = gateway default
+  const [fallbackModelIds, setFallbackModelIds] = useState<string[]>([]);
+  const [circuitBreaker, setCircuitBreaker] = useState(false);
   const [defaultNumberId, setDefaultNumberId] = useState("");
   const [twilioNumber, setTwilioNumber] = useState("");
   const [reserveNumberId, setReserveNumberId] = useState("");
@@ -108,6 +110,11 @@ export default function Agents() {
 
   useEffect(() => { load(); }, []);
 
+  // Fallbacks are a Gateway-only feature — never show or send them for a custom LLM.
+  const gatewaySelected = llmValue === "" || gatewayModels.some((m) => m.modelId === llmValue);
+  const primaryGatewayModel = llmValue || "gemini-3.6-flash";
+  const gatewayFallbackOptions = gatewayModels.filter((m) => m.modelId !== primaryGatewayModel);
+
   function resolveLlm() {
     if (gatewayModels.some((m) => m.modelId === llmValue)) return { llmMode: "gateway" as const, llmGatewayModelId: llmValue };
     const found = models.find((x) => x.id === llmValue);
@@ -132,6 +139,8 @@ export default function Agents() {
     setLanguageCodes(a.languageCodes ?? []);
     setKeyterms((a.keyterms ?? []).join(", "));
     setLlmValue(llmValueFromAgent(a));
+    setFallbackModelIds(a.fallbackModelIds ?? []);
+    setCircuitBreaker(a.circuitBreaker ?? false);
     setDefaultNumberId(a.defaultNumberId ?? "");
     setTwilioNumber(a.direction === "inbound" && !a.clientNumber ? (a.defaultNumber?.phoneNumber ?? "") : "");
     setReserveNumberId(a.reserveNumberId ?? "");
@@ -152,6 +161,7 @@ export default function Agents() {
     setName(""); setGreeting(""); setPrompt("");
     setDefaultNumberId(""); setTwilioNumber(""); setReserveNumberId("");
     setVoice(""); setTtsConfigId(""); setLanguageCodes([]); setKeyterms(""); setLlmValue("");
+    setFallbackModelIds([]); setCircuitBreaker(false);
     setMaxConcurrent(1); setMaxDuration(180); setFallback("forward"); setCallRecord(false); setCallTranscript(false);
     setDirection("inbound"); setClientNumber(""); setScenario("your_twilio");
     setForwardPoolId(""); setCarrierPick(""); setOutboundSource("own");
@@ -182,6 +192,8 @@ export default function Agents() {
         languageCodes,
         keyterms: keyterms.split(/[,\n]/).map((s) => s.trim()).filter(Boolean),
         ...llm,
+        fallbackModelIds: gatewaySelected ? fallbackModelIds : [],
+        circuitBreaker: gatewaySelected ? circuitBreaker : false,
         direction,
         clientNumber: direction === "inbound" && scenario === "main" ? (clientNumber.trim() || null) : null,
         defaultNumber: isYourTwilio ? (twilioNumber.trim() || null) : null,
@@ -420,6 +432,30 @@ export default function Agents() {
             </select>
             {models.length === 0 && <p className="text-xs text-slate-400 mt-1">Add your model in <a href="/dashboard/models" className="underline">Models</a></p>}
           </div>
+          {gatewaySelected && (
+            <div className="w-full">
+              <label className="block text-sm font-medium mb-1">Fallback models (max 2)</label>
+              <select
+                multiple
+                size={3}
+                value={fallbackModelIds}
+                onChange={(e) => setFallbackModelIds(Array.from(e.target.selectedOptions, (o) => o.value))}
+                className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm"
+              >
+                {gatewayFallbackOptions.map((m) => <option key={m.modelId} value={m.modelId}>{m.name} ({m.modelId})</option>)}
+              </select>
+              <label className="flex items-center gap-2 mt-2 text-sm text-slate-600">
+                <input
+                  type="checkbox"
+                  checked={circuitBreaker}
+                  disabled={fallbackModelIds.length === 0}
+                  onChange={(e) => setCircuitBreaker(e.target.checked)}
+                />
+                Circuit breaker (pause a failing fallback)
+              </label>
+              <p className="text-xs text-slate-400 mt-1">Ctrl/Cmd-click to select up to two models, used when the primary Gateway model fails.</p>
+            </div>
+          )}
           <div className="w-full">
             <label className="block text-sm font-medium mb-1">Languages</label>
             <div className="flex flex-wrap gap-2">

@@ -5,12 +5,25 @@ import type { TtsProvider } from "../catalog.js";
 
 export const DEFAULT_GATEWAY_MODEL = "gemini-3.6-flash";
 
-export type ResolvedLlm = { base_url: string; model: string; api_key: string; is_gateway: boolean };
+export type ResolvedLlm = {
+  base_url: string;
+  model: string;
+  api_key: string;
+  is_gateway: boolean;
+  fallbackModelIds: string[];
+  circuitBreaker: boolean;
+};
 
 // Resolves the LLM an agent talks to: Gateway (platform key) or the tenant's
 // OpenAI-compatible model (decrypted per call).
 export function buildLlm(
-  agent: { llmMode: string; llmGatewayModelId: string | null; externalLlmModelId: string | null },
+  agent: {
+    llmMode: string;
+    llmGatewayModelId: string | null;
+    externalLlmModelId: string | null;
+    fallbackModelIds?: string[];
+    circuitBreaker?: boolean;
+  },
   external: { baseUrl: string; modelId: string; apiKeyEnc: string } | null,
   config: Config,
 ): ResolvedLlm | null {
@@ -20,6 +33,8 @@ export function buildLlm(
       model: agent.llmGatewayModelId ?? DEFAULT_GATEWAY_MODEL,
       api_key: config.assemblyAiApiKey,
       is_gateway: true,
+      fallbackModelIds: agent.fallbackModelIds ?? [],
+      circuitBreaker: agent.circuitBreaker ?? false,
     };
   }
   if (agent.llmMode === "custom" && external && isPublicHttpsUrl(external.baseUrl)) {
@@ -28,6 +43,8 @@ export function buildLlm(
       model: external.modelId,
       api_key: decrypt(external.apiKeyEnc, config.sessionSecret),
       is_gateway: false,
+      fallbackModelIds: [],
+      circuitBreaker: false,
     };
   }
   return null;

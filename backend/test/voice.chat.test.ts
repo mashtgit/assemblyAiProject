@@ -142,4 +142,70 @@ describe("streamChat", () => {
 
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
   });
+
+  it("sends fallbacks as [{model}] but no circuit config when disabled", async () => {
+    let body: Record<string, unknown> | null = null;
+    globalThis.fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(streamBody(["data: [DONE]\n\n"]));
+    }) as unknown as typeof fetch;
+
+    await collect(streamChat({
+      llm: gateway,
+      messages: [{ role: "user", content: "hello" }],
+      signal: new AbortController().signal,
+      fallbacks: ["gpt-5-mini", "claude-sonnet-4-6"],
+    }));
+
+    expect(body?.fallbacks).toEqual([{ model: "gpt-5-mini" }, { model: "claude-sonnet-4-6" }]);
+    expect(body?.fallback_config).toBeUndefined();
+  });
+
+  it("sends circuit_breaker_config only when fallbacks are enabled", async () => {
+    let body: Record<string, unknown> | null = null;
+    globalThis.fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(streamBody(["data: [DONE]\n\n"]));
+    }) as unknown as typeof fetch;
+
+    await collect(streamChat({
+      llm: gateway,
+      messages: [{ role: "user", content: "hello" }],
+      signal: new AbortController().signal,
+      fallbacks: ["gpt-5-mini"],
+      circuitBreaker: true,
+    }));
+    expect(body?.fallback_config).toEqual({
+      circuit_breaker_config: { percent_threshold: 200, failure_threshold: 20 },
+    });
+
+    await collect(streamChat({
+      llm: gateway,
+      messages: [{ role: "user", content: "hello" }],
+      signal: new AbortController().signal,
+      circuitBreaker: true,
+    }));
+    expect(body?.fallback_config).toBeUndefined();
+    expect(body?.fallbacks).toBeUndefined();
+  });
+
+  it("never sends fallbacks to a custom provider", async () => {
+    let body: Record<string, unknown> | null = null;
+    globalThis.fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {
+      body = JSON.parse(String(init?.body)) as Record<string, unknown>;
+      return new Response(streamBody(["data: [DONE]\n\n"]));
+    }) as unknown as typeof fetch;
+
+    await collect(streamChat({
+      llm: { base_url: "https://openrouter.ai/api/v1", model: "m", api_key: "custom-key" },
+      messages: [{ role: "user", content: "hello" }],
+      signal: new AbortController().signal,
+      publicUrlCheck: async () => {},
+      fallbacks: ["gpt-5-mini"],
+      circuitBreaker: true,
+    }));
+
+    expect(body?.fallbacks).toBeUndefined();
+    expect(body?.fallback_config).toBeUndefined();
+  });
 });

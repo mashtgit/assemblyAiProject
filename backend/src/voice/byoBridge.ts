@@ -9,7 +9,8 @@ import { ttsCandidates, type TtsCandidate } from "./tts/router.js";
 import { END_CALL_TOOL } from "./llm/tools.js";
 import { streamChat, type ChatMessage } from "./llm/chat.js";
 import { buildMessages } from "./llm/messages.js";
-import { isAaiGateway, type LlmEntry } from "./llm/verify.js";
+import { isAaiGateway } from "./llm/verify.js";
+import type { ResolvedLlm } from "./llm/resolve.js";
 import type { TtsProvider } from "./catalog.js";
 import { assertPublicHttpsUrl } from "../utils/publicUrl.js";
 
@@ -44,7 +45,7 @@ export type BridgeDeps = {
     assemblyAiApiKey: string;
     geminiPlatformApiKey: string;
   };
-  llm: LlmEntry;
+  llm: ResolvedLlm;
   ttsProvider: TtsProvider;
   ttsModelId: string;
   onEnd: (reason: string) => void;
@@ -330,6 +331,8 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
         messages: buildMessages(systemPrompt, history, language),
         tools: [END_CALL_TOOL],
         signal: controller.signal,
+        fallbacks: deps.llm.fallbackModelIds,
+        circuitBreaker: deps.llm.circuitBreaker,
       })) {
         if (firstTokenAt === 0) firstTokenAt = (deps.now ?? Date.now)();
         if (event.type === "text") {

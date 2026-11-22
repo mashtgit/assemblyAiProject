@@ -94,4 +94,31 @@ describe("verifyGatewayLlmAccess", () => {
     expect(out.id).toBe("a1");
     expect(globalThis.fetch).toHaveBeenCalledTimes(2);
   });
+
+  it("probes every supplied model, not just the first", async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response("{}", { status: 200 })) as unknown as typeof fetch;
+    const entries = [
+      { base_url: "https://llm-gateway.assemblyai.com/v1", model: "primary", api_key: "k" },
+      { base_url: "https://llm-gateway.assemblyai.com/v1", model: "fallback-a", api_key: "k" },
+      { base_url: "https://llm-gateway.assemblyai.com/v1", model: "fallback-b", api_key: "k" },
+    ] as never;
+
+    await expect(verifyGatewayLlmAccess(entries)).resolves.toBeUndefined();
+    expect(globalThis.fetch).toHaveBeenCalledTimes(3);
+    const models = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls
+      .map((c) => JSON.parse(String((c[1] as RequestInit).body)).model);
+    expect(models).toEqual(["primary", "fallback-a", "fallback-b"]);
+  });
+
+  it("reports the specific fallback that is denied", async () => {
+    globalThis.fetch = vi.fn()
+      .mockResolvedValueOnce(new Response("{}", { status: 200 }))
+      .mockResolvedValueOnce(new Response("denied", { status: 400 })) as unknown as typeof fetch;
+    const entries = [
+      { base_url: "https://llm-gateway.assemblyai.com/v1", model: "primary", api_key: "k" },
+      { base_url: "https://llm-gateway.assemblyai.com/v1", model: "fallback-a", api_key: "k" },
+    ] as never;
+
+    await expect(verifyGatewayLlmAccess(entries)).rejects.toThrow(/no usable access.*fallback-a/);
+  });
 });

@@ -35,6 +35,22 @@ function parseKeyterms(raw: unknown): { keyterms: string[] } | { error: string }
   return { keyterms };
 }
 
+function parseFallbackModelIds(
+  raw: unknown,
+  primaryModelId: string,
+  llmMode: string,
+): { ids: string[] } | { error: string } {
+  // Gateway-only feature: a custom provider must never receive fallbacks.
+  if (llmMode !== "gateway" || raw === undefined || raw === null) return { ids: [] };
+  if (!Array.isArray(raw)) return { error: "fallbackModelIds must be an array" };
+  const ids = [...new Set(raw.map((v) => String(v).trim()).filter(Boolean))];
+  if (ids.length > 2) return { error: "fallbackModelIds max 2" };
+  const unknown = ids.find((id) => !isAllowedGatewayModelId(id));
+  if (unknown) return { error: `unknown gateway fallback model ${unknown}` };
+  if (ids.includes(primaryModelId)) return { error: "fallback model must differ from the primary model" };
+  return { ids };
+}
+
 function aaiLanguageWarnings(provider: TtsProvider, codes: string[]): string[] {
   if (provider !== "assemblyai") return [];
   const unsupported = codes.filter((c) => !isAaiTtsLanguage(c));
@@ -100,6 +116,8 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     const callRecord = Boolean(b.callRecord);
     const callTranscript = Boolean(b.callTranscript);
     const maxDurationSeconds = Number(b.maxDurationSeconds ?? 180);
+    const fallbacksParse = parseFallbackModelIds(b.fallbackModelIds, llmGatewayModelId ?? DEFAULT_GATEWAY_MODEL, llmMode);
+    const circuitBreaker = llmMode === "gateway" ? Boolean(b.circuitBreaker) : false;
 
     if (!name) return reply.code(400).send({ error: "name required" });
     if (!systemPrompt) return reply.code(400).send({ error: "systemPrompt required" });
@@ -115,6 +133,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     }
     if ("error" in langParse) return reply.code(400).send({ error: langParse.error });
     if ("error" in keytermsParse) return reply.code(400).send({ error: keytermsParse.error });
+    if ("error" in fallbacksParse) return reply.code(400).send({ error: fallbacksParse.error });
     const ttsConfig = ttsConfigId ? await prisma.ttsConfig.findUnique({ where: { id: ttsConfigId } }) : null;
     if (ttsConfigId && !ttsConfig) return reply.code(400).send({ error: "ttsConfig not found" });
     const provider = providerFor(ttsConfig);
@@ -189,6 +208,8 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
         voice,
         llmMode,
         llmGatewayModelId: llmMode === "gateway" ? llmGatewayModelId : null,
+        fallbackModelIds: fallbacksParse.ids,
+        circuitBreaker,
         externalLlmModelId: llmMode === "custom" ? externalLlmModelId : null,
         ttsConfigId,
         languageCodes: langParse.codes,
@@ -316,6 +337,21 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
         updates.externalLlmModelId = eid;
       }
     }
+
+    // Fallbacks follow the effective mode/primary after this update — a changed
+    // primary can invalidate a previously valid fallback.
+    const effectiveLlmMode = (updates.llmMode as string | undefined) ?? existing.llmMode;
+    const effectivePrimary = effectiveLlmMode === "gateway"
+      ? ((updates.llmGatewayModelId as string | null | undefined) ?? existing.llmGatewayModelId ?? DEFAULT_GATEWAY_MODEL)
+      : "";
+    const rawFallbacks = b.fallbackModelIds !== undefined ? b.fallbackModelIds : (existing.fallbackModelIds ?? []);
+    const fallbacksParse = parseFallbackModelIds(rawFallbacks, effectivePrimary, effectiveLlmMode);
+    if ("error" in fallbacksParse) return reply.code(400).send({ error: fallbacksParse.error });
+    updates.fallbackModelIds = fallbacksParse.ids;
+    updates.circuitBreaker = effectiveLlmMode === "gateway"
+      ? Boolean(b.circuitBreaker ?? existing.circuitBreaker)
+      : false;
+
     if (b.defaultNumberId !== undefined) {
       const v = b.defaultNumberId ? String(b.defaultNumberId).trim() : null;
       if (v) {
@@ -503,8 +539,14 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       return reply.code(409).send({ error: "GEMINI_PLATFORM_API is not configured on the server", code: "voice_runtime_unavailable" });
     }
 
+    // Probe the primary and every fallback: a fallback the account cannot use
+    // would only fail mid-call, after the primary had already gone mute.
+    const probeEntries = [
+      { base_url: llm.base_url, model: llm.model, api_key: llm.api_key },
+      ...llm.fallbackModelIds.map((model) => ({ base_url: llm.base_url, model, api_key: llm.api_key })),
+    ];
     try {
-      await verifyGatewayLlmAccess([{ base_url: llm.base_url, model: llm.model, api_key: llm.api_key }]);
+      await verifyGatewayLlmAccess(probeEntries);
     } catch (err) {
       req.log.warn(err, "publish probe failed");
       return reply.code(502).send({ error: String((err as Error).message) });

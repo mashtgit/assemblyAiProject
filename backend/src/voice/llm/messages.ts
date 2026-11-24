@@ -14,6 +14,7 @@ export function buildMessages(
   systemPrompt: string,
   history: ChatMessage[],
   languageCode: string,
+  now: Date = new Date(),
 ): ChatMessage[] {
   const selected: ChatMessage[] = [];
   let remaining = MAX_HISTORY_CHARS;
@@ -27,12 +28,11 @@ export function buildMessages(
   }
   const cleanPrompt = systemPrompt.split("\n").filter((line) => !LANGUAGE_DIRECTIVE.test(line)).join("\n").trim();
   const language = languageName(languageCode);
-  const instruction = `The caller is speaking ${language}. Reply in ${language}.`;
+  const instruction = `The caller is speaking ${language}. Reply in ${language}. Never claim you only speak one language; you can reply in any language.`;
+  const clock = `Current UTC date/time: ${now.toISOString()}.`;
+  const content = [cleanPrompt, instruction, clock].filter(Boolean).join("\n\n");
   return [
-    {
-      role: "system",
-      content: cleanPrompt ? `${cleanPrompt}\n\n${instruction}` : instruction,
-    },
+    { role: "system", content },
     ...selected,
   ];
 }

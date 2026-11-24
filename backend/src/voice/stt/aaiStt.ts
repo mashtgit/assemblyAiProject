@@ -42,6 +42,8 @@ export function connectStt(opts: SttOpts): SttSession {
     sample_rate: "8000",
     mode: opts.mode,
     language_detection: "true",
+    // Carrying five prior turns biases STT toward an already-heard language.
+    previous_context_n_turns: "1",
   });
   if (opts.languageCodes.length) params.set("language_codes", JSON.stringify(opts.languageCodes));
   if (opts.keyterms.length) params.set("keyterms_prompt", JSON.stringify(opts.keyterms));

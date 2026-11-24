@@ -68,6 +68,11 @@ describe("connectStt", () => {
     expect((last().opts as { headers: Record<string, string> }).headers.authorization).toBe("key");
   });
 
+  it("limits STT turn carryover so multilingual calls do not drift toward a past language", () => {
+    session();
+    expect(new URL(last().url).searchParams.get("previous_context_n_turns")).toBe("1");
+  });
+
   it("adds prompt to the connection query when provided", () => {
     session({ prompt: "Il cliente chiama per un ordine" });
     expect(new URL(last().url).searchParams.get("prompt")).toBe("Il cliente chiama per un ordine");

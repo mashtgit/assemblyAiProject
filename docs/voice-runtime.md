@@ -1,8 +1,8 @@
 # Voice runtime — implemented behavior
 
-> **Status:** phases 0–5 implemented; the 2026-11-18 plan is closed on 2026-11-25. One owner real-call gate remains after deploy.
-> **Scope:** BYO cascade only — the AssemblyAI Voice Agent API and the legacy engine are removed. Code rollback = `git revert` + redeploy; DB rollback = restore a pre-migration backup (columns + data) before redeploying reverted code. Take a DB backup before applying migration `20261125_drop_legacy_voice`.
-> **Plan/history:** `docs/superpowers/plans/2026-11-18-voice-cascade-and-tts-config.md` and `docs/superpowers/plans/2026-11-22-voice-language-and-tts-reliability.md` (design: `docs/superpowers/specs/2026-11-22-voice-language-and-tts-reliability-design.md`).
+> **Single source of truth for voice.** Closed plans in `docs/superpowers/plans/` are short archive stubs; full historical text is in git (`git show d6f3e59:<path>`). Read this file first — you do not need the plans for current behavior.
+> **Status:** BYO-only cutover deployed and verified 2026-11-25 (`d6f3e59`); real call passed. Voice plans 18/22/25.11 are closed. Owner-gated remain: live Gemini TTS and EN → RU → EN → IT.
+> **Scope:** BYO cascade only — the AssemblyAI Voice Agent API and the legacy engine are removed. Code rollback = `git revert` + redeploy; DB rollback = restore a pre-migration backup (columns + data) before redeploying reverted code. Migration `20261125_drop_legacy_voice` is already applied in production (08:24 UTC 25.11).
 
 ## Engine selection and Activate
 

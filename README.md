@@ -48,7 +48,7 @@ assemblyai/
 2. **Dashboard**: protected routes (`RequireAuth`), сайдбар навигации, `/auth/me` для проверки сессии
 3. **Voice cascade:** Twilio webhook → Media Streams → STT 3.7 → LLM Gateway/custom → TTS → Twilio media. BYO — единственный голосовой путь; откат — `git revert` + redeploy.
 
-### Голосовая архитектура (2026-11-18)
+### Голосовая архитектура (текущее состояние)
 
 - **STT:** `assemblyai-stt-3-7-realtime-agent`, `pcm_mulaw`/8000, `mode=balanced`, `language_detection=true`.
 - **LLM:** LLM Gateway (`gemini-3.6-flash` по умолчанию) или custom OpenAI-compatible. `managed` удалён.
@@ -57,8 +57,7 @@ assemblyai/
 - **Activate:** только локально валидирует runtime/LLM/TTS и переводит агента в `active`; ничего не создаёт и не обновляет во внешнем API. Любое редактирование active-агента возвращает его в `draft` и требует повторного Activate.
 - **Media Stream auth:** TwiML передаёт подписанный ограниченный по времени call-token в `start.customParameters`; WebSocket не принимает аудио без валидного token + `callId` + `agentId`.
 - **Откат:** `git revert` + redeploy; отдельного legacy-движка и kill switch больше нет.
-- **Текущая реализация:** `docs/voice-runtime.md` — фактические runtime-механизмы, security boundaries и verification gate.
-- **План:** `docs/superpowers/plans/2026-11-18-voice-cascade-and-tts-config.md`.
+- **Единственная актуальная справка:** `docs/voice-runtime.md` — runtime-механизмы, security boundaries и verification gate. Планы в `docs/superpowers/plans/` — короткие архивные справки; полные тексты в git.
 
 ---
 
@@ -145,7 +144,7 @@ cd frontend; npm run dev               # :5173 (proxy /auth/* -> localhost:3000)
 ## Текущий статус (ноя 2026)
 - ✅ Google OAuth, Dashboard, Railway backend, Cloudflare Pages.
 - ✅ Twilio webhooks + номера + recording/transcript.
-- ✅ **BYO voice cascade** — единственный голосовой путь; план `docs/superpowers/plans/2026-11-18-voice-cascade-and-tts-config.md` закрыт 25.11; откат — `git revert` + redeploy.
+- ✅ **BYO voice cascade** — единственный голосовой путь; voice-планы 18/22/25.11 закрыты, детали — `docs/voice-runtime.md`; откат — `git revert` + redeploy и восстановление БД из бэкапа.
 
 ---
 
@@ -186,4 +185,4 @@ cd frontend; npm run dev               # :5173 (proxy /auth/* -> localhost:3000)
 - **Cloudflare Pages**: проект `callmax` (аккаунт Mashtmsc@gmail.com)
 - **AssemblyAI voice (BYO)**: STT `wss://streaming.us.assemblyai.com/v3/ws`, TTS `wss://tts.us.assemblyai.com/v1/ws`, Gateway `https://llm-gateway.assemblyai.com/v1`
 - **Session memory**: `.opencode/session-memory.md` (краткая память решений)
-- **Voice plan**: `docs/superpowers/plans/2026-11-18-voice-cascade-and-tts-config.md`
+- **Voice runtime (актуально)**: `docs/voice-runtime.md`; архив планов — `docs/superpowers/plans/`

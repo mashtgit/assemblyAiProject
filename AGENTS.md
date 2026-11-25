@@ -1,4 +1,5 @@
 > **PROJECT STATE (CallMax, 25.11.2026):** голосовой путь — только BYO-каскад (Twilio Media Streams → STT 3.7 → LLM Gateway/custom → AAI/Gemini TTS → Twilio). Legacy Voice Agent API, `VOICE_ENGINE`, `Agent.voiceEngine`, `assemblyAgentId` удалены. Единственная актуальная справка — `docs/voice-runtime.md`; планы в `docs/superpowers/plans/` — закрытые архивные справки, читать только при нужде в истории (полные тексты в git). Откат: code = `git revert` + redeploy, DB = восстановление из бэкапа. Открытые задачи: живой Gemini TTS и EN→RU→EN→IT (числятся за владельцем); новые дефекты звонка 25.11 — отдельный follow-up.
+> **Graphify (бесплатно, без LLM):** граф локальный, code-only (AST). Обновлять только `graphify update .` (инкрементально) или `graphify extract . --code-only --force` + `graphify cluster-only . --no-label` (полная пересборка). НЕ вызывать `graphify extract --backend gemini` — без биллинга Google отдаёт 402. Доков в графе нет; читать доки напрямую.
 
 > ## Documentation Index
 > Fetch the complete documentation index at: https://assemblyai.com/docs/llms.txt

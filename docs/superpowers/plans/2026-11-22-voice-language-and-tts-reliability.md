@@ -1,7 +1,7 @@
 # Voice language & TTS reliability Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
-> **Статус (25.11.2026):** все задачи плана реализованы; фазы 4–5 плана 18.11 закрыты, прежний статус «не начаты» более не действует. Откат — `git revert` + redeploy; один реальный звонок после деплоя остаётся за владельцем.
+> **Статус (25.11.2026):** все задачи плана реализованы; фазы 4–5 плана 18.11 закрыты и задеплоены (`d6f3e59`). Реальный звонок после деплоя выполнен (`cmwvw6kep0001n62bimnebirx`, 25.11): language-gating подтверждён (`it 0.415`/`de 0.320` отклонены, `es 0.838`/`de 0.951` приняты), `end_call`, запись и задержки в норме. **Остаются открытыми только два owner-gate:** Task 5 Step 5 — живой Gemini TTS ключ/тир (все прогоны шли через AAI TTS-1), и Task 8 Step 2 — точная последовательность EN → RU → EN → IT. Новый дефект звонка 25.11 (RU «до свидания» определено как `de 0.963` + мусор после прощания) вынесен в отдельный follow-up и не дублирует задачи этого плана. Откат: code = revert+redeploy, DB = восстановление из бэкапа.
 
 **Goal:** Исправить реальные причины сбоев звонков: ложное определение языка, галиматицу TTS и мгновенное завершение звонка при ошибке Gemini TTS; добавить надёжную историю звонка и fallback-модели LLM в конфигуратор.
 

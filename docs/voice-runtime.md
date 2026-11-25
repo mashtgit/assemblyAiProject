@@ -86,7 +86,7 @@
 
 ## Verification boundary
 
-- Automated gate at `81b2b81`: backend 347 tests, frontend 19 tests, both production builds green. The 2026-11-22 changes are covered by the same automated suite; real-call behaviour is verified manually (below).
-- The user owns real-call E2E checks: EN/IT/ES through AAI TTS; RU/AR through Gemini; greeting, normal reply, barge-in, `end_call`, recording/transcript, busy/forward, and latency/error logs.
-- Real-call gate for the 2026-11-22 changes (still the user's): an EN → RU → EN → IT sequence on one number — reply language must follow the caller's phrase, prior context must survive, a disabled Gemini must not yield `duration 0`, and the cause must be visible in logs. No real PSTN calls were placed from this worktree.
-- The 2026-11-18 plan is closed 25.11.2026; the owner still owns one post-deploy real call (greeting, caller-language reply, `end_call`, recording, batch transcript) before declaring the cutover verified in production.
+- Automated gate at `d6f3e59`: backend 41 files / 376 tests, frontend 4 files / 20 tests, `tsc` and both production builds green. Railway deploy `cd09a429` SUCCESS; migration `20261125_drop_legacy_voice` applied at 2026-11-25T08:24:44Z, legacy columns absent from the production schema.
+- Post-deploy real call completed by the owner on 2026-11-25 (`callId=cmwvw6kep0001n62bimnebirx`): greeting, caller-language replies on confident turns, `end_call` (`toolCalls=1`, `reason=end_call`), recording request, `bargeIns=0`, no TTS errors, `eotToFirstMediaMs` 1.27–1.75 s. The 2026-11-18 plan and the cutover are closed.
+- Language decisions observed: `it 0.415` and `de 0.320` rejected → English replies; `es 0.838`, `de 0.951`, `de 0.963` accepted → Spanish/German replies. The confidence gate behaves as designed, but a short Russian goodbye was misdetected as `de 0.963` — a high-confidence false positive the gate cannot catch. Another new defect: when the LLM emits text together with `end_call`, that text is spoken and then the localized goodbye is spoken too, producing garbled trailing audio. Both are tracked in a separate follow-up, not in the closed plans.
+- Still owner-gated: live Gemini TTS key/tier (all real calls so far used AAI TTS-1), the exact EN → RU → EN → IT sequence, RU/AR calls via Gemini, and busy/forward.

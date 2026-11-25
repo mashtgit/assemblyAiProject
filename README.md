@@ -46,7 +46,7 @@ assemblyai/
 **Ключевые потоки:**
 1. **Auth**: `/login` → Google OAuth → Railway `/auth/google/callback` → upsert User → cookie → redirect `/dashboard`
 2. **Dashboard**: protected routes (`RequireAuth`), сайдбар навигации, `/auth/me` для проверки сессии
-3. **Voice cascade:** Twilio webhook → Media Streams → STT 3.7 → LLM Gateway/custom → TTS → Twilio media. Legacy Voice Agent API — только за `VOICE_ENGINE=legacy`.
+3. **Voice cascade:** Twilio webhook → Media Streams → STT 3.7 → LLM Gateway/custom → TTS → Twilio media. BYO — единственный голосовой путь; откат — `git revert` + redeploy.
 
 ### Голосовая архитектура (2026-11-18)
 
@@ -54,10 +54,9 @@ assemblyai/
 - **LLM:** LLM Gateway (`gemini-3.6-flash` по умолчанию) или custom OpenAI-compatible. `managed` удалён.
 - **TTS:** default `assemblyai-tts-1` (EN/ES/DE/FR/IT/PT); custom Gemini `gemini-3.8-flash-tts` (130 языков, `audio/mulaw` 8k) — платформенная модель CallMax; ключ хранится в Railway `GEMINI_PLATFORM_API`, в БД и в API его нет.
 - **Язык:** определяется по последней финальной реплике; для AAI TTS — отдельная сессия на язык.
-- **Activate:** только локально валидирует runtime/LLM/TTS и переводит BYO-агента в `active`; ничего не создаёт и не обновляет в AssemblyAI Voice Agent API. Любое редактирование active-агента возвращает его в `draft` и требует повторного Activate.
+- **Activate:** только локально валидирует runtime/LLM/TTS и переводит агента в `active`; ничего не создаёт и не обновляет во внешнем API. Любое редактирование active-агента возвращает его в `draft` и требует повторного Activate.
 - **Media Stream auth:** TwiML передаёт подписанный ограниченный по времени call-token в `start.customParameters`; WebSocket не принимает аудио без валидного token + `callId` + `agentId`.
-- **Legacy:** legacy-агенты заморожены и служат только для отката; Activate не синхронизирует remote-конфигурацию и для них заблокирован до миграции на BYO.
-- **Voice Agent API retired:** не добавлять новый код на `agents.assemblyai.com`; только legacy-путь для отката.
+- **Откат:** `git revert` + redeploy; отдельного legacy-движка и kill switch больше нет.
 - **Текущая реализация:** `docs/voice-runtime.md` — фактические runtime-механизмы, security boundaries и verification gate.
 - **План:** `docs/superpowers/plans/2026-11-18-voice-cascade-and-tts-config.md`.
 
@@ -74,9 +73,8 @@ assemblyai/
   - `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`
   - `SESSION_SECRET`, `SESSION_TTL_SECONDS=604800`
   - `PUBLIC_BASE_URL=https://backend-callmax-env.up.railway.app`
-  - `ASSEMBLYAI_API_KEY`, `VOICE_ENGINE=byo` (разрешает per-agent BYO; старые `Agent.voiceEngine=legacy` остаются legacy; `VOICE_ENGINE=legacy` — глобальный аварийный откат)
+  - `ASSEMBLYAI_API_KEY`
   - `AAI_STREAMING_HOST=streaming.us.assemblyai.com`, `AAI_TTS_HOST=tts.us.assemblyai.com`, `AAI_LLM_GATEWAY_URL=https://llm-gateway.assemblyai.com/v1`, `AAI_STT_MODE=balanced`
-  - `AAI_ENDPOINT_HOST=agents.us.assemblyai.com` — только legacy Voice Agent
 - **Ручной деплой**: `railway up --service backend --detach` (GitHub авто-деплой настроен, но был нестабилен)
 
 ### Frontend (Cloudflare Pages)
@@ -147,7 +145,7 @@ cd frontend; npm run dev               # :5173 (proxy /auth/* -> localhost:3000)
 ## Текущий статус (ноя 2026)
 - ✅ Google OAuth, Dashboard, Railway backend, Cloudflare Pages.
 - ✅ Twilio webhooks + номера + recording/transcript.
-- 🔄 **Voice cascade migration** — план `docs/superpowers/plans/2026-11-18-voice-cascade-and-tts-config.md`; legacy Voice Agent API пока работает за `VOICE_ENGINE=legacy`.
+- ✅ **BYO voice cascade** — единственный голосовой путь; план `docs/superpowers/plans/2026-11-18-voice-cascade-and-tts-config.md` закрыт 25.11; откат — `git revert` + redeploy.
 
 ---
 
@@ -186,7 +184,6 @@ cd frontend; npm run dev               # :5173 (proxy /auth/* -> localhost:3000)
 ## Полезные ссылки
 - **Railway проект**: `0fe2509b-120a-4bae-8077-62c9633772e4` (env `callmax env`)
 - **Cloudflare Pages**: проект `callmax` (аккаунт Mashtmsc@gmail.com)
-- **AssemblyAI voice (current)**: STT `wss://streaming.us.assemblyai.com/v3/ws`, TTS `wss://tts.us.assemblyai.com/v1/ws`, Gateway `https://llm-gateway.assemblyai.com/v1`
-- **Legacy Voice Agent (rollback only)**: `wss://agents.us.assemblyai.com/v1/ws`
+- **AssemblyAI voice (BYO)**: STT `wss://streaming.us.assemblyai.com/v3/ws`, TTS `wss://tts.us.assemblyai.com/v1/ws`, Gateway `https://llm-gateway.assemblyai.com/v1`
 - **Session memory**: `.opencode/session-memory.md` (краткая память решений)
 - **Voice plan**: `docs/superpowers/plans/2026-11-18-voice-cascade-and-tts-config.md`

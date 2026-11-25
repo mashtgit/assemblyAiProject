@@ -54,3 +54,21 @@ describe("bulkDeleteCalls", () => {
     expect(String(init.body)).toContain("c1");
   });
 });
+
+describe("deleteAgent", () => {
+  const originalFetch = globalThis.fetch;
+  afterEach(() => { globalThis.fetch = originalFetch; vi.restoreAllMocks(); });
+
+  it("deletes an agent locally without a query flag", async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      new Response(JSON.stringify({ ok: true }), { status: 200 }),
+    ) as unknown as typeof fetch;
+    // Call through the old two-arg shape so this fails if the query flag is ever restored.
+    const legacyCall = api.deleteAgent as unknown as
+      (id: string, flag?: boolean) => Promise<{ ok: true }>;
+    await expect(legacyCall("a1", true)).resolves.toEqual({ ok: true });
+    const [url, init] = (globalThis.fetch as ReturnType<typeof vi.fn>).mock.calls[0] as [string, RequestInit];
+    expect(url).toBe("/api/agents/a1");
+    expect(init.method).toBe("DELETE");
+  });
+});

@@ -19,9 +19,7 @@ async function main() {
   const app = Fastify({ logger: true });
   app.log.info(
     {
-      aaiHost: config.aaiEndpointHost,
       aaiApiKeyConfigured: Boolean(config.assemblyAiApiKey),
-      voiceEngine: config.voiceEngine,
       aaiStreamingHost: config.aaiStreamingHost,
       aaiTtsHost: config.aaiTtsHost,
       aaiLlmGatewayBaseUrl: config.aaiLlmGatewayBaseUrl,
@@ -67,8 +65,7 @@ async function main() {
 
   await app.listen({ port: config.port, host: "0.0.0.0" });
 
-  // ponytail: dynamic import like the boot snapshot below — avoids
-  // constructing PrismaClient at import time (before loadConfig validates env).
+  // Dynamic import avoids constructing PrismaClient before loadConfig validates env.
   for (const sig of ["SIGTERM", "SIGINT"] as const) {
     process.on(sig, async () => {
       app.log.info({ sig }, "shutdown");
@@ -84,17 +81,6 @@ async function main() {
         process.exit(0);
       }
     });
-  }
-
-  // Remote Voice Agent inventory only belongs to the rollback runtime.
-  if (config.voiceEngine === "legacy") {
-    try {
-      const { fetchLiveAgentIds } = await import("./assemblyai/client.js");
-      const live = await fetchLiveAgentIds(config);
-      app.log.info({ liveAgentIds: live.map((a) => `${a.name}:${a.id.slice(0, 14)}`) }, "assemblyai boot snapshot");
-    } catch (err) {
-      app.log.warn({ err: String((err as Error).message) }, "assemblyai boot snapshot failed");
-    }
   }
 }
 

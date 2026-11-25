@@ -10,7 +10,6 @@ const cfg = {
   publicBaseUrl: "https://example.com",
   sessionSecret: SECRET,
   assemblyAiApiKey: "test-key",
-  aaiEndpointHost: "agents.assemblyai.com",
   aaiTtsHost: "tts.us.assemblyai.com",
 } as unknown as Config;
 
@@ -65,22 +64,8 @@ function stubProbeOk() {
 }
 
 describe("DELETE /api/agents/:id", () => {
-  it("deletes locally even when a legacy remote id is stored", async () => {
-    mockPrisma.agent.findFirst.mockResolvedValue({ id: "a1", assemblyAgentId: "aa1" });
-    mockPrisma.agent.delete.mockResolvedValue({ id: "a1" });
-
-    const app = await buildApp();
-    apps.push(app);
-    const res = await app.inject({
-      method: "DELETE", url: "/api/agents/a1",
-      headers: { cookie: `session=${token}` },
-    });
-    expect(res.statusCode).toBe(200);
-    expect(mockPrisma.agent.delete).toHaveBeenCalledWith({ where: { id: "a1" } });
-  });
-
-  it("deletes locally when there is no remote agent", async () => {
-    mockPrisma.agent.findFirst.mockResolvedValue({ id: "a1", assemblyAgentId: null });
+  it("deletes locally", async () => {
+    mockPrisma.agent.findFirst.mockResolvedValue({ id: "a1" });
     mockPrisma.agent.delete.mockResolvedValue({ id: "a1" });
 
     const app = await buildApp();
@@ -98,8 +83,7 @@ describe("POST /api/agents/:id/publish is local", () => {
   const agentRow = {
     id: "a1", userId: "u1", name: "op1", systemPrompt: "p",
     greeting: "g", voice: "alba", llmMode: "gateway", llmGatewayModelId: "gemini-3.6-flash",
-    voiceEngine: "byo", ttsConfig: null, languageCodes: [], keyterms: [],
-    assemblyAgentId: null,
+    ttsConfig: null, languageCodes: [], keyterms: [],
     externalLlmModel: null, defaultNumberId: null, reserveNumberId: null,
     maxConcurrentCalls: 1, fallbackStrategy: "forward", callRecord: false,
     callTranscript: false, maxDurationSeconds: 180,
@@ -122,7 +106,6 @@ describe("POST /api/agents/:id/publish is local", () => {
         status: "active",
         publishedConfig: expect.objectContaining({
           voice: "aai-alba",
-          voiceEngine: "byo",
           tts: { provider: "assemblyai", modelId: "assemblyai-tts-1" },
           llm: expect.objectContaining({ model: "gemini-3.6-flash", mode: "gateway" }),
           languageCodes: [],
@@ -273,7 +256,7 @@ describe("direction + clientNumber validation (Stage D)", () => {
     const res = await post({ ...base });
     expect(res.statusCode).toBe(200);
     expect(mockPrisma.agent.create).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ direction: "inbound", clientNumber: null, voiceEngine: "byo" }),
+      data: expect.objectContaining({ direction: "inbound", clientNumber: null }),
     }));
   });
 
@@ -312,7 +295,7 @@ describe("direction + clientNumber validation (Stage D)", () => {
   });
 
   it("PUT: direction + clientNumber flow through optional updates", async () => {
-    mockPrisma.agent.findFirst.mockResolvedValue({ id: "a1", status: "active", assemblyAgentId: null, llmMode: "gateway", callRecord: false, callTranscript: false });
+    mockPrisma.agent.findFirst.mockResolvedValue({ id: "a1", status: "active", llmMode: "gateway", callRecord: false, callTranscript: false });
     mockPrisma.agent.update.mockResolvedValue({ id: "a1", name: "n1" });
     const app = await buildApp();
     apps.push(app);
@@ -329,7 +312,7 @@ describe("direction + clientNumber validation (Stage D)", () => {
 
   it("PUT cannot bypass Activate by setting status active", async () => {
     mockPrisma.agent.findFirst.mockResolvedValue({
-      id: "a1", status: "draft", assemblyAgentId: null, llmMode: "gateway",
+      id: "a1", status: "draft", llmMode: "gateway",
       callRecord: false, callTranscript: false,
     });
     const app = await buildApp();
@@ -344,7 +327,7 @@ describe("direction + clientNumber validation (Stage D)", () => {
   });
 
   it("PUT: invalid direction → 400, not saved", async () => {
-    mockPrisma.agent.findFirst.mockResolvedValue({ id: "a1", assemblyAgentId: null, llmMode: "gateway", callRecord: false, callTranscript: false });
+    mockPrisma.agent.findFirst.mockResolvedValue({ id: "a1", llmMode: "gateway", callRecord: false, callTranscript: false });
     const app = await buildApp();
     apps.push(app);
     const res = await app.inject({
@@ -430,7 +413,7 @@ describe("number sources (ClientTwilioNumber / ClientRealNumber)", () => {
 
   it("PUT: defaultNumber marks the linked row ClientTwilioNumber", async () => {
     mockPrisma.agent.findFirst.mockResolvedValue({
-      id: "a1", assemblyAgentId: null, llmMode: "gateway",
+      id: "a1", llmMode: "gateway",
       callRecord: false, callTranscript: false, defaultNumberId: null, clientNumber: null,
     });
     mockPrisma.phoneNumber.findFirst.mockResolvedValue({
@@ -455,7 +438,7 @@ describe("number sources (ClientTwilioNumber / ClientRealNumber)", () => {
 
   it("PUT: Main creates a ClientRealNumber row for the real number", async () => {
     mockPrisma.agent.findFirst.mockResolvedValue({
-      id: "a1", assemblyAgentId: null, llmMode: "gateway",
+      id: "a1", llmMode: "gateway",
       callRecord: false, callTranscript: false, defaultNumberId: "pn_pool", clientNumber: null,
     });
     mockPrisma.phoneNumber.findFirst.mockResolvedValue(null);
@@ -477,7 +460,7 @@ describe("number sources (ClientTwilioNumber / ClientRealNumber)", () => {
 
   it("PUT: Main keeps the pool number when defaultNumber is null", async () => {
     mockPrisma.agent.findFirst.mockResolvedValue({
-      id: "a1", assemblyAgentId: null, llmMode: "gateway",
+      id: "a1", llmMode: "gateway",
       callRecord: false, callTranscript: false, defaultNumberId: "pn_pool", clientNumber: null,
     });
     mockPrisma.phoneNumber.findFirst
@@ -577,30 +560,10 @@ describe("TTS pipeline, voice and language validation", () => {
 });
 
 describe("publish requires a runtime that can actually answer", () => {
-  it("409s for a legacy agent without an AssemblyAI deployment", async () => {
-    mockPrisma.agent.findUnique.mockResolvedValue({
-      id: "a1", userId: "u1", name: "n", systemPrompt: "p", greeting: "g",
-      voice: null, voiceEngine: "legacy", assemblyAgentId: null, llmMode: "gateway",
-      llmGatewayModelId: "gemini-3.6-flash", externalLlmModelId: null, ttsConfig: null,
-      languageCodes: [], keyterms: [], defaultNumber: null, reserveNumber: null,
-      maxConcurrentCalls: 1, fallbackStrategy: "forward", callRecord: false,
-      callTranscript: false, maxDurationSeconds: 180,
-    });
-    const app = await buildApp();
-    apps.push(app);
-    const res = await app.inject({
-      method: "POST", url: "/api/agents/a1/publish",
-      headers: { cookie: `session=${token}` },
-    });
-    expect(res.statusCode).toBe(409);
-    expect(res.json().code).toBe("voice_runtime_unavailable");
-    expect(mockPrisma.agent.update).not.toHaveBeenCalled();
-  });
-
   it("activates a byo agent without any remote id", async () => {
     mockPrisma.agent.findUnique.mockResolvedValue({
       id: "a1", userId: "u1", name: "n", systemPrompt: "p", greeting: "g",
-      voice: "aai-alba", voiceEngine: "byo", assemblyAgentId: null, llmMode: "gateway",
+      voice: "aai-alba", llmMode: "gateway",
       llmGatewayModelId: "gemini-3.6-flash", externalLlmModelId: null, ttsConfig: null,
       languageCodes: [], keyterms: [], defaultNumber: null, reserveNumber: null,
       maxConcurrentCalls: 1, fallbackStrategy: "forward", callRecord: false,
@@ -620,25 +583,6 @@ describe("publish requires a runtime that can actually answer", () => {
     }));
   });
 
-  it("does not pretend to publish a legacy agent because Activate never syncs remote config", async () => {
-    mockPrisma.agent.findUnique.mockResolvedValue({
-      id: "a1", userId: "u1", name: "n", systemPrompt: "p", greeting: "g",
-      voice: "aai-alba", voiceEngine: "legacy", assemblyAgentId: "remote-1", llmMode: "gateway",
-      llmGatewayModelId: "gemini-3.6-flash", externalLlmModelId: null, ttsConfig: null,
-      languageCodes: [], keyterms: [], defaultNumber: null, reserveNumber: null,
-      maxConcurrentCalls: 1, fallbackStrategy: "forward", callRecord: false,
-      callTranscript: false, maxDurationSeconds: 180,
-    });
-    const app = await buildApp();
-    apps.push(app);
-    const res = await app.inject({
-      method: "POST", url: "/api/agents/a1/publish",
-      headers: { cookie: `session=${token}` },
-    });
-    expect(res.statusCode).toBe(409);
-    expect(res.json().code).toBe("legacy_publish_disabled");
-    expect(mockPrisma.agent.update).not.toHaveBeenCalled();
-  });
 });
 
 describe("Gateway fallback models", () => {
@@ -798,8 +742,8 @@ describe("Gateway fallback models", () => {
 function agentRowForPublish() {
   return {
     id: "a1", userId: "u1", name: "op1", systemPrompt: "p", greeting: "g", voice: "aai-alba",
-    llmMode: "gateway", llmGatewayModelId: "gemini-3.6-flash", voiceEngine: "byo",
-    ttsConfig: null, languageCodes: [], keyterms: [], assemblyAgentId: null,
+    llmMode: "gateway", llmGatewayModelId: "gemini-3.6-flash",
+    ttsConfig: null, languageCodes: [], keyterms: [],
     externalLlmModel: null, defaultNumber: null, reserveNumber: null,
     maxConcurrentCalls: 1, fallbackStrategy: "forward", callRecord: false,
     callTranscript: false, maxDurationSeconds: 180,

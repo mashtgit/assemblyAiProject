@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { createAssemblyAgent, verifyGatewayLlmAccess } from "../src/assemblyai/client.js";
+import { verifyGatewayLlmAccess } from "../src/voice/llm/verify.js";
 
 const gwLlm = [{ base_url: "https://llm-gateway.assemblyai.com/v1", model: "gpt-5-mini", api_key: "test-key" }] as never;
 
@@ -69,30 +69,6 @@ describe("verifyGatewayLlmAccess", () => {
         { status: 400 },
       )) as unknown as typeof fetch;
     await expect(verifyGatewayLlmAccess(gwLlm)).rejects.toThrow(/no usable access.*gpt-5-mini/);
-  });
-
-  it("createAssemblyAgent fails fast before POST /v1/agents on gateway denial", async () => {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(new Response("denied", { status: 403 }));
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
-    const cfg = { assemblyAiApiKey: "test-key", aaiEndpointHost: "agents.us.assemblyai.com" } as never;
-    await expect(createAssemblyAgent(cfg, {
-      name: "probe", systemPrompt: "p", greeting: "hi", voice: "anna", llm: gwLlm,
-    } as never)).rejects.toThrow(/no usable access/);
-    // probe only — the agent create must never fire
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
-
-  it("createAssemblyAgent skips the probe when llm is empty (managed)", async () => {
-    globalThis.fetch = vi.fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify({ id: "a1" }), { status: 201 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ id: "a1" }), { status: 200 })) as unknown as typeof fetch;
-    const cfg = { assemblyAiApiKey: "test-key", aaiEndpointHost: "agents.us.assemblyai.com" } as never;
-    const out = await createAssemblyAgent(cfg, {
-      name: "probe", systemPrompt: "p", greeting: "hi", voice: "anna", llm: [],
-    } as never);
-    expect(out.id).toBe("a1");
-    expect(globalThis.fetch).toHaveBeenCalledTimes(2);
   });
 
   it("probes every supplied model, not just the first", async () => {

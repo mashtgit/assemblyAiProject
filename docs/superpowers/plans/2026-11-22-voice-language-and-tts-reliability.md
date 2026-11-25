@@ -1,6 +1,7 @@
 # Voice language & TTS reliability Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **Статус (25.11.2026):** все задачи плана реализованы; фазы 4–5 плана 18.11 закрыты, прежний статус «не начаты» более не действует. Откат — `git revert` + redeploy; один реальный звонок после деплоя остаётся за владельцем.
 
 **Goal:** Исправить реальные причины сбоев звонков: ложное определение языка, галиматицу TTS и мгновенное завершение звонка при ошибке Gemini TTS; добавить надёжную историю звонка и fallback-модели LLM в конфигуратор.
 

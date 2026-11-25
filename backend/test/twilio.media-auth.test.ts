@@ -17,7 +17,7 @@ vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
 
 const apps: ReturnType<typeof Fastify>[] = [];
 
-async function openSocket(): Promise<WebSocket> {
+async function openSocket(path = "/media-stream"): Promise<WebSocket> {
   const app = Fastify();
   await app.register(websocket);
   await app.register(twilioMediaRoutes, {
@@ -25,13 +25,12 @@ async function openSocket(): Promise<WebSocket> {
       publicBaseUrl: "https://voice.example.com",
       nodeEnv: "test",
       sessionSecret: "test-session-secret",
-      voiceEngine: "byo",
     } as Config,
   });
   await app.listen({ host: "127.0.0.1", port: 0 });
   apps.push(app);
   const { port } = app.server.address() as AddressInfo;
-  const socket = new WebSocket(`ws://127.0.0.1:${port}/media-stream`);
+  const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
   await new Promise<void>((resolve, reject) => {
     socket.once("open", resolve);
     socket.once("error", reject);
@@ -47,6 +46,7 @@ function closed(socket: WebSocket): Promise<{ code: number; reason: string }> {
 
 afterEach(async () => {
   while (apps.length) await apps.pop()?.close();
+  vi.clearAllMocks();
 });
 
 describe("Twilio media-stream authentication", () => {
@@ -90,5 +90,14 @@ describe("Twilio media-stream authentication", () => {
     expect(mockPrisma.agent.findUnique).toHaveBeenCalledWith(expect.objectContaining({
       where: { id: "agent-1" },
     }));
+  });
+
+  it("never sets up a bridge or writes call status without an authenticated start", async () => {
+    const socket = await openSocket("/media-stream?callId=call-1&agentId=agent-1&token=invalid");
+    const close = closed(socket);
+    socket.close();
+    await close;
+    expect(mockPrisma.agent.findUnique).not.toHaveBeenCalled();
+    expect(mockPrisma.call.updateMany).not.toHaveBeenCalled();
   });
 });

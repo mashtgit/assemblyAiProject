@@ -10,9 +10,7 @@ import { extractTranscriptSegments, isCompletedStatus, isFailedStatus, isTermina
 import { lookupAuthTokenByAccountSid, resolveCredsForCall, resolveCredsForNumber } from "../twilio/resolveCreds.js";
 import { buildLlm, providerFor } from "../voice/llm/resolve.js";
 import { createByoBridge } from "../voice/byoBridge.js";
-import { agentVoiceEngine } from "../voice/engine.js";
 import { createMediaStreamToken, verifyMediaStreamToken } from "../voice/mediaToken.js";
-import WebSocket from "ws";
 
 // Twilio Media Streams ↔ AssemblyAI Voice Agent bridge (Media Streams, not SIP)
 // ponytail: zero transcoding — Twilio pcmu 8k <-> AssemblyAI audio/pcmu 8k base64 relay
@@ -158,11 +156,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     // Find phoneNumber by To (inbound) or From (outbound test)
     let pn = to ? await prisma.phoneNumber.findFirst({ where: { phoneNumber: to } }) : null;
     let agent = null as Awaited<ReturnType<typeof prisma.agent.findFirst>> | null;
-    // Legacy agents route through their AssemblyAI deployment; byo agents are
-    // served by our cascade, so they do not need assemblyAgentId.
-    const routable = config.voiceEngine === "legacy"
-      ? { assemblyAgentId: { not: null } }
-      : { OR: [{ voiceEngine: "byo" }, { assemblyAgentId: { not: null } }] };
+    const routable = {};
     if (pn) {
       agent = await prisma.agent.findFirst({ where: { defaultNumberId: pn.id, status: "active", ...routable } });
       if (!agent) {
@@ -180,23 +174,18 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
         }
       }
     }
-    const engine = agentVoiceEngine(config, agent);
-
     (hit as Record<string,unknown>).pn = pn?.phoneNumber ?? null;
     (hit as Record<string,unknown>).agentId = agent?.id ?? null;
-    (hit as Record<string,unknown>).assemblyId = agent?.assemblyAgentId ?? null;
-    (hit as Record<string,unknown>).engine = engine;
-    app.log.info({ to, from, pn: pn?.phoneNumber ?? null, agentId: agent?.id ?? null, assemblyId: agent?.assemblyAgentId ?? null, engine }, "twilio voice lookup");
-    // Legacy requires its remote deployment; byo needs only the local active row.
-    if (!agent || (engine === "legacy" && !agent.assemblyAgentId)) {
+    app.log.info({ to, from, pn: pn?.phoneNumber ?? null, agentId: agent?.id ?? null }, "twilio voice lookup");
+    if (!agent) {
       app.log.warn({ to, from, pnId: pn?.id ?? null, agentFound: !!agent }, "twilio voice no agent");
-      const debugUserId = pn?.userId ?? agent?.userId;
+      const debugUserId = pn?.userId;
       if (debugUserId) {
         try {
           await prisma.call.create({
             data: {
               userId: debugUserId,
-              agentId: agent?.id ?? null,
+              agentId: null,
               phoneNumberId: pn?.id ?? null,
               twilioCallSid: callSid || `debug-${Date.now()}`,
               direction: "inbound",
@@ -619,7 +608,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       clearTimeout(startAuthTimer);
       app.log.info({ callId }, "Twilio ws closed");
       if (hookApi) hookApi.onClose();
-      else if (callId) {
+      else if (callId && authenticatedStart) {
         prisma.call.updateMany({ where: { id: callId, status: "in-progress" }, data: { status: "completed" } }).catch(() => {});
       }
     });
@@ -631,7 +620,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     });
 
     async function ensureSetup() {
-      if (setupStarted || !callId || !agentId) return;
+      if (setupStarted || !authenticatedStart || !callId || !agentId) return;
       setupStarted = true;
       try {
         await runBridge();
@@ -761,262 +750,17 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       }
     }
 
-    // Load agent, then run our cascade (byo) or the legacy AssemblyAI Voice Agent.
+    // Load agent, then run our BYO cascade.
     async function runBridge() {
       const agent = await prisma.agent.findUnique({
         where: { id: agentId },
         include: { ttsConfig: true, externalLlmModel: true },
       });
-      const engine = agentVoiceEngine(config, agent);
-      if (!agent || (engine === "legacy" && !agent.assemblyAgentId)) {
+      if (!agent) {
         socket.close(1008, "agent not found");
         return;
       }
-      if (engine === "byo") {
-        await runByoCascade(agent as AgentWithVoice);
-        return;
-      }
-      if (!config.assemblyAiApiKey) {
-        socket.close(1011, "ASSEMBLYAI_API_KEY missing");
-        return;
-      }
-
-      const aaiUrl = `wss://${config.aaiEndpointHost}/v1/ws`;
-      const aaiWs = new WebSocket(aaiUrl, {
-        headers: { Authorization: `Bearer ${config.assemblyAiApiKey}` },
-      });
-
-      let aaiReady = false;
-      let twilioStreamSid: string | null = null;
-      const pendingQueue: string[] = [];
-      let maxDurationTimer: NodeJS.Timeout | null = null;
-      // ponytail: single-flight teardown — every end path (end_call, max-duration,
-      // Twilio stop/close, AAI close) funnels here so PSTN hangup + session.end run once.
-      let ending = false;
-      let twilioCallSid: string | null = null;
-      let pendingEndCall: string | null = null;
-      let goodbyeTimer: NodeJS.Timeout | null = null;
-      // ponytail: per-call audio/turn counters — the bridge was blind here:
-      // the 2026-09-29 silent call showed audio_duration null with zero logged
-      // evidence whether Twilio media arrived or AAI transcribed/replied.
-      let inboundFrames = 0;
-      let outboundChunks = 0;
-
-      // Helper to send to AAI when ready
-      function sendToAai(obj: unknown) {
-        const s = JSON.stringify(obj);
-        if (aaiReady) aaiWs.send(s);
-        else pendingQueue.push(s);
-      }
-
-      function clearMaxDurationTimer() {
-        if (maxDurationTimer) { clearTimeout(maxDurationTimer); maxDurationTimer = null; }
-      }
-
-      function clearGoodbyeTimer() {
-        if (goodbyeTimer) { clearTimeout(goodbyeTimer); goodbyeTimer = null; }
-      }
-
-      function markCompleted() {
-        prisma.call.updateMany({ where: { id: callId, status: "in-progress" }, data: { status: "completed" } }).catch(() => {});
-      }
-
-      // Fire-and-forget PSTN hangup — never blocks teardown, 404 = already ended.
-      function hangupPstn(reason: string) {
-        void (async () => {
-          try {
-            let sid = twilioCallSid;
-            if (!sid) {
-              const row = await prisma.call.findUnique({ where: { id: callId } });
-              if (!row?.twilioCallSid) return;
-              sid = row.twilioCallSid;
-            }
-            const creds = await resolveCredsForCall(callId, config);
-            if (!creds) return;
-            await hangupTwilioCall(config, creds.accountSid, creds.authToken, sid);
-          } catch (e) {
-            app.log.warn({ callId, reason, err: String(e) }, "PSTN hangup failed");
-          }
-        })();
-      }
-
-      function teardown(reason: string) {
-        if (ending) return;
-        ending = true;
-        clearMaxDurationTimer();
-        clearGoodbyeTimer();
-        app.log.info({ callId, reason, inboundFrames, outboundChunks }, "teardown -> session.end + PSTN hangup");
-        if (inboundFrames === 0) {
-          app.log.warn({ callId, reason }, "no inbound Twilio media frames received during call");
-        }
-        try {
-          if (aaiWs.readyState === WebSocket.OPEN) sendToAai({ type: "session.end" });
-        } catch {}
-        try { socket.send(JSON.stringify({ event: "clear", streamSid: twilioStreamSid })); } catch {}
-        hangupPstn(reason);
-        markCompleted();
-        // session.ended closes sockets; fallback forces them shut if it never arrives.
-        setTimeout(() => {
-          try { socket.close(); } catch {}
-          try { aaiWs.close(); } catch {}
-        }, 1500).unref?.();
-      }
-
-      aaiWs.on("open", () => {
-        // ponytail: stored agent already has pcmu formats (see createAssemblyAgent)
-        const sessionUpdate = {
-          type: "session.update",
-          session: {
-            agent_id: agent.assemblyAgentId!,
-          },
-        };
-        aaiWs.send(JSON.stringify(sessionUpdate));
-      });
-
-      aaiWs.on("message", (data) => {
-        let msg: Record<string, unknown>;
-        try {
-          msg = JSON.parse(data.toString()) as Record<string, unknown>;
-        } catch {
-          return;
-        }
-        const t = String(msg.type ?? "");
-        if (t === "session.ready") {
-          aaiReady = true;
-          for (const s of pendingQueue) aaiWs.send(s);
-          pendingQueue.length = 0;
-          app.log.info({ callId, sessionId: msg.session_id, maxDurationSeconds: (agent as { maxDurationSeconds?: number }).maxDurationSeconds }, "AAI session.ready");
-          // auto end after maxDurationSeconds (60-10800, default 180)
-          const maxDur = Number((agent as { maxDurationSeconds?: number }).maxDurationSeconds ?? 180);
-          if (maxDur >= 60 && maxDur <= 10800) {
-            clearMaxDurationTimer();
-            maxDurationTimer = setTimeout(() => {
-              app.log.info({ callId, maxDur }, "maxDuration reached -> teardown");
-              teardown("max-duration");
-            }, maxDur * 1000);
-          }
-        } else if (t === "tool.call") {
-          const name = String((msg as { name?: string }).name ?? "");
-          const callIdTool = String((msg as { call_id?: string }).call_id ?? (msg as { callId?: string }).callId ?? "");
-          const args = (msg as { arguments?: unknown }).arguments ?? {};
-          app.log.info({ callId, name, args }, "AAI tool.call");
-          if (name === "end_call") {
-            // send result now (latest docs: no reply.done wait), hang up after the
-            // goodbye reply finishes — reply.done handler calls teardown.
-            if (callIdTool) {
-              sendToAai({ type: "tool.result", call_id: callIdTool, result: JSON.stringify({ status: "ok" }) });
-            }
-            pendingEndCall = callIdTool || "end_call";
-            clearGoodbyeTimer();
-            goodbyeTimer = setTimeout(() => {
-              app.log.warn({ callId }, "goodbye reply.done never arrived -> forced teardown");
-              teardown("end_call-timeout");
-            }, 12000);
-            markCompleted();
-          } else {
-            // unknown tool — reply with error to avoid hanging
-            if (callIdTool) sendToAai({ type: "tool.result", call_id: callIdTool, result: JSON.stringify({ error: "unknown tool" }), is_error: true } as unknown);
-          }
-        } else if (t === "transcript.user") {
-          app.log.info({ callId, text: String((msg as { text?: string }).text ?? "").slice(0, 160) }, "AAI transcript.user");
-        } else if (t === "reply.started") {
-          app.log.info({ callId }, "AAI reply.started");
-        } else if (t === "reply.done") {
-          // end_call grace: let the agent speak its goodbye, then hang up.
-          app.log.info({ callId, status: String((msg as { status?: string }).status ?? "completed") }, "AAI reply.done");
-          if (pendingEndCall) {
-            pendingEndCall = null;
-            teardown("end_call");
-          }
-        } else if (t === "reply.audio") {
-          // forward to Twilio: { event: "media", media: { payload: base64 } }
-          const b64 = String((msg as { data?: string }).data ?? (msg as { audio?: string }).audio ?? "");
-          if (b64 && twilioStreamSid) {
-            outboundChunks++;
-            socket.send(
-              JSON.stringify({
-                event: "media",
-                streamSid: twilioStreamSid,
-                media: { payload: b64 },
-              })
-            );
-          }
-        } else if (t === "input.speech.started") {
-          // barge-in: clear Twilio playback
-          if (twilioStreamSid) {
-            socket.send(JSON.stringify({ event: "clear", streamSid: twilioStreamSid }));
-          }
-        } else if (t === "session.ended") {
-          clearMaxDurationTimer();
-          clearGoodbyeTimer();
-          ending = true;
-          app.log.info({ callId, msg }, "AAI session.ended");
-          hangupPstn("session.ended");
-          prisma.call
-            .update({ where: { id: callId }, data: { status: "completed", assemblySessionId: String((msg as { session_id?: string }).session_id ?? "") } })
-            .catch(() => {});
-          try {
-            socket.close();
-          } catch {}
-          try {
-            aaiWs.close();
-          } catch {}
-        } else if (t === "session.error") {
-          app.log.error({ callId, msg }, "AAI session.error");
-        }
-        // other events: transcript.user, transcript.agent, reply.done etc — not needed for audio relay, but could log
-      });
-
-      aaiWs.on("close", () => {
-        app.log.info({ callId }, "AAI ws closed");
-        teardown("aai-close");
-      });
-
-      aaiWs.on("error", (err) => {
-        app.log.error(err, "AAI ws error");
-        teardown("aai-error");
-      });
-
-      // Apply start info (query case: start arrived after setup; lazy case: before).
-      // Twilio socket events are demuxed at the top; the bridge exposes hooks.
-      hookApi = {
-        onStart() {
-          if (pendingStartInfo?.streamSid) twilioStreamSid = pendingStartInfo.streamSid;
-          if (pendingStartInfo?.callSid) {
-            twilioCallSid = pendingStartInfo.callSid;
-            if (callId) {
-              prisma.call.update({ where: { id: callId }, data: { twilioCallSid: pendingStartInfo.callSid } }).catch(() => {});
-            }
-          }
-          pendingStartInfo = null;
-        },
-        onMedia(payload: string) {
-          // relay to AAI as input.audio {audio: payload}
-          inboundFrames++;
-          if (inboundFrames === 1 || inboundFrames % 500 === 0) {
-            app.log.info({ callId, inboundFrames }, "inbound Twilio media flowing");
-          }
-          sendToAai({ type: "input.audio", audio: payload });
-        },
-        onStop() {
-          // Twilio hung up first — graceful end, wait for session.ended via teardown.
-          teardown("twilio-stop");
-        },
-        onClose() {
-          teardown("twilio-close");
-        },
-      };
-      hookApi.onStart();
-
-      // replay media buffered before setup + stop that arrived early
-      for (const payload of earlyMedia.splice(0)) {
-        inboundFrames++;
-        sendToAai({ type: "input.audio", audio: payload });
-      }
-      if (pendingStop) {
-        pendingStop = false;
-        hookApi.onStop();
-      }
+      await runByoCascade(agent as AgentWithVoice);
     }
 
     void ensureSetup();

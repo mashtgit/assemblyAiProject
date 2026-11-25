@@ -25,7 +25,6 @@ const apps: FastifyInstance[] = [];
 const baseConfig = {
   publicBaseUrl: "https://voice.example.com",
   nodeEnv: "test",
-  voiceEngine: "byo",
   sessionSecret: "test-session-secret",
 } as Config;
 
@@ -48,8 +47,8 @@ beforeEach(() => {
     callerNameLookup: false, twilioAccountId: null,
   });
   mockPrisma.agent.findFirst.mockResolvedValue({
-    id: "agent1", userId: "u1", status: "active", voiceEngine: "byo",
-    assemblyAgentId: null, maxConcurrentCalls: 1, fallbackStrategy: "forward",
+    id: "agent1", userId: "u1", status: "active",
+    maxConcurrentCalls: 1, fallbackStrategy: "forward",
     reserveNumberId: null, callRecord: false, recordingConfigId: null,
   });
   mockPrisma.call.count.mockResolvedValue(0);
@@ -80,27 +79,11 @@ describe("Twilio voice routing for BYO agents", () => {
     expect(response.body).toMatch(/<Parameter name="token" value="\d+\.[A-Za-z0-9_-]+"\/>/);
     expect(response.body).not.toContain("Agent not configured");
     expect(mockPrisma.agent.findFirst).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({
-        status: "active",
-        OR: [{ voiceEngine: "byo" }, { assemblyAgentId: { not: null } }],
-      }),
+      where: expect.objectContaining({ status: "active" }),
     }));
-  });
-
-  it("keeps the global legacy rollback strict", async () => {
-    const app = await buildApp({ ...baseConfig, voiceEngine: "legacy" });
-    const response = await app.inject({
-      method: "POST",
-      url: "/twilio/voice",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      payload: "AccountSid=AC123&CallSid=CA124&From=%2B15557654321&To=%2B15551234567",
-    });
-
-    expect(response.statusCode).toBe(200);
-    expect(response.body).toContain("Agent not configured");
-    expect(mockPrisma.agent.findFirst).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ assemblyAgentId: { not: null } }),
-    }));
+    const where = mockPrisma.agent.findFirst.mock.calls[0]?.[0]?.where;
+    expect(where).not.toHaveProperty("OR");
+    expect(where).not.toHaveProperty("assemblyAgentId");
   });
 
   it("never honors TWILIO_SKIP_SIGNATURE in production", async () => {

@@ -1,19 +1,19 @@
 # Voice runtime — implemented behavior
 
-> **Status:** phases 0–3 implemented on 2026-11-21 (`ab1ddf0`, `81b2b81`); language reliability and TTS resilience shipped on 2026-11-22 (`5543ee7`…`3077697`).
-> **Scope:** current production code. Phase 4 cutover/pilot and Phase 5 legacy removal are not started.
+> **Status:** phases 0–5 implemented; the 2026-11-18 plan is closed on 2026-11-25. One owner real-call gate remains after deploy.
+> **Scope:** BYO cascade only — the AssemblyAI Voice Agent API and the legacy engine are removed. Code rollback = `git revert` + redeploy; DB rollback = restore a pre-migration backup (columns + data) before redeploying reverted code. Take a DB backup before applying migration `20261125_drop_legacy_voice`.
 > **Plan/history:** `docs/superpowers/plans/2026-11-18-voice-cascade-and-tts-config.md` and `docs/superpowers/plans/2026-11-22-voice-language-and-tts-reliability.md` (design: `docs/superpowers/specs/2026-11-22-voice-language-and-tts-reliability-design.md`).
 
 ## Engine selection and Activate
 
-- `VOICE_ENGINE=legacy` is the global rollback switch: every call uses the old AssemblyAI Voice Agent bridge.
-- `VOICE_ENGINE=byo` respects `Agent.voiceEngine`. New agents are created as `byo`; existing legacy agents remain on legacy until explicitly migrated.
+- BYO is the only call path: Twilio Media Streams → AssemblyAI STT 3.7 → Gateway/custom LLM → AssemblyAI TTS-1 or Gemini TTS. There is no engine flag and no remote voice-agent bridge.
+- Rollback is a code rollback — `git revert` + redeploy — not a runtime switch. Migration `20261125_drop_legacy_voice` drops `Agent.assemblyAgentId` and `Agent.voiceEngine`; reverting code alone does not restore those columns or their remote-ID data. DB rollback requires restoring a pre-migration backup (columns + data) before redeploying the reverted code, so take that backup before applying the migration.
 - Editing an active agent changes it to `draft`. `PUT status=active` is rejected.
 - `POST /api/agents/:id/publish` (the **Activate** button) revalidates languages, keyterms, TTS provider/model/voice, and required runtime keys, then probes **both** the LLM and TTS before activation:
   - LLM: probes the primary model **and every configured fallback model** on the Gateway, so a fallback the account cannot use fails at publish instead of going mute mid-call.
   - TTS: probes the configured provider with the actual voice/language the runtime would open (provider, model, voice and language matched to the runtime), so a rejected provider fails loudly at publish instead of hanging up on the first call.
   - It then saves a key-free local snapshot and sets `status=active`.
-- Activate never calls AssemblyAI Voice Agent create/update APIs. A legacy draft cannot be activated because its remote configuration is frozen and Activate would otherwise report a false success.
+- Activate never creates or updates a remote voice agent; it validates and probes locally, then saves the key-free snapshot and sets `status=active`.
 - Migration `20261122_add_agent_fallback_models` adds the `fallbackModelIds` / `circuitBreaker` columns and **must be applied on Railway** before the fallback-model feature is active.
 
 ## BYO call path
@@ -79,14 +79,14 @@
 
 ## Runtime variables
 
-- Required for BYO: `VOICE_ENGINE=byo`, `ASSEMBLYAI_API_KEY`.
+- Required: `ASSEMBLYAI_API_KEY`.
 - Required only for Gemini TTS: `GEMINI_PLATFORM_API`.
 - Optional/runtime routing: `AAI_STREAMING_HOST`, `AAI_TTS_HOST`, `AAI_LLM_GATEWAY_URL`, `AAI_STT_MODE`, `AAI_VOICE_FOCUS`.
-- `AAI_ENDPOINT_HOST` belongs only to the legacy rollback path.
+- Rollback: code = `git revert` + redeploy; DB = restore a pre-migration backup (columns + data) before redeploying the reverted code — `git revert` alone cannot restore the dropped `assemblyAgentId`/`voiceEngine` columns or remote IDs. Take the backup before applying migration `20261125_drop_legacy_voice`. No legacy host or engine flag remains.
 
 ## Verification boundary
 
 - Automated gate at `81b2b81`: backend 347 tests, frontend 19 tests, both production builds green. The 2026-11-22 changes are covered by the same automated suite; real-call behaviour is verified manually (below).
 - The user owns real-call E2E checks: EN/IT/ES through AAI TTS; RU/AR through Gemini; greeting, normal reply, barge-in, `end_call`, recording/transcript, busy/forward, and latency/error logs.
 - Real-call gate for the 2026-11-22 changes (still the user's): an EN → RU → EN → IT sequence on one number — reply language must follow the caller's phrase, prior context must survive, a disabled Gemini must not yield `duration 0`, and the cause must be visible in logs. No real PSTN calls were placed from this worktree.
-- Phase 4 starts only after explicit user approval and successful real-call checks.
+- The 2026-11-18 plan is closed 25.11.2026; the owner still owns one post-deploy real call (greeting, caller-language reply, `end_call`, recording, batch transcript) before declaring the cutover verified in production.

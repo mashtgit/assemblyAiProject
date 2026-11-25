@@ -4,7 +4,7 @@
 
 Twilio Media Streams → AssemblyAI STT `assemblyai-stt-3-7-realtime-agent` → LLM Gateway (default `gemini-3.6-flash`) или custom OpenAI-compatible LLM → TTS.
 
-Voice Agent API (speech-to-speech) **retired**. Он остаётся только как legacy-путь за `VOICE_ENGINE=legacy` для отката.
+Voice Agent API (speech-to-speech) **retired and removed**. Единственный путь — BYO-каскад выше; откат — `git revert` + redeploy.
 
 ## Какие LLM можно выбрать?
 

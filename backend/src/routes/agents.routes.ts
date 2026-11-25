@@ -2,7 +2,6 @@ import type { FastifyPluginAsync } from "fastify";
 import type { Config } from "../config.js";
 import { prisma } from "../db/client.js";
 import { authGuard } from "../auth/middleware.js";
-import { deleteAssemblyAgent } from "../assemblyai/client.js";
 import { verifyGatewayLlmAccess } from "../voice/llm/verify.js";
 import { isAllowedGatewayModelId } from "../assemblyai/gatewayModels.js";
 import { ensureRecordingConfig, ensureTranscriptionConfig, resolveMediaFlags } from "../twilio/voiceConfigs.js";
@@ -14,7 +13,6 @@ import { greetingLanguage, ttsLanguageFor, ttsVoiceFor } from "../voice/language
 import { buildLlm, DEFAULT_GATEWAY_MODEL, providerFor } from "../voice/llm/resolve.js";
 import { ttsCandidates } from "../voice/tts/router.js";
 import { verifyTtsAccess } from "../voice/tts/verify.js";
-import { agentVoiceEngine } from "../voice/engine.js";
 
 const FALLBACKS = new Set(["forward","agent_pool","queue","voicemail"]);
 const DIRECTIONS = new Set(["inbound","outbound"]);
@@ -226,8 +224,6 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
         recordingConfigId,
         transcriptionConfigId,
         maxDurationSeconds,
-        // New agents run on our cascade; legacy rows keep serving through AssemblyAI.
-        voiceEngine: "byo",
         status: "draft",
       },
     });
@@ -478,20 +474,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     const existing = await prisma.agent.findFirst({ where: { id, userId: req.userId! } });
     if (!existing) return reply.code(404).send({ error: "not found" });
 
-    // Local row is the source of truth from now on; a legacy remote agent is
-    // cleaned up best-effort only when explicitly asked.
-    let remoteWarning: string | undefined;
-    const deleteRemote = (req.query as { deleteRemote?: string }).deleteRemote === "true";
-    if (deleteRemote && existing.assemblyAgentId) {
-      try {
-        await deleteAssemblyAgent(config, existing.assemblyAgentId);
-      } catch (e) {
-        req.log.warn(`failed to delete AssemblyAI agent ${existing.assemblyAgentId}: ${(e as Error).message}`);
-        remoteWarning = (e as Error).message;
-      }
-    }
     await prisma.agent.delete({ where: { id } });
-    if (remoteWarning) return reply.code(207).send({ ok: true, warning: "local deleted; remote delete failed", remoteError: remoteWarning });
     return { ok: true };
   });
 
@@ -524,26 +507,11 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       return reply.code(400).send({ error: `voice "${agent.voice}" is not available for ${provider} TTS` });
     }
 
-    // "Active" must mean "will answer calls": refuse when the engine that would
-    // serve this agent cannot run it. Legacy needs its remote deployment; byo
-    // needs the platform keys for STT/TTS (and Gemini TTS for the custom voice).
-    const engine = agentVoiceEngine(config, agent);
-    if (engine === "legacy" && !agent.assemblyAgentId) {
-      return reply.code(409).send({
-        error: "This agent has no AssemblyAI deployment, and the server runs VOICE_ENGINE=legacy. Set VOICE_ENGINE=byo to activate agents on the local cascade.",
-        code: "voice_runtime_unavailable",
-      });
-    }
-    if (engine === "legacy") {
-      return reply.code(409).send({
-        error: "Activate does not deploy or update AssemblyAI Voice Agents. Migrate this agent to the BYO runtime before activating changes.",
-        code: "legacy_publish_disabled",
-      });
-    }
-    if (engine === "byo" && !config.assemblyAiApiKey) {
+    // "Active" must mean "will answer calls": the BYO cascade needs its platform keys.
+    if (!config.assemblyAiApiKey) {
       return reply.code(409).send({ error: "ASSEMBLYAI_API_KEY is not configured on the server", code: "voice_runtime_unavailable" });
     }
-    if (engine === "byo" && provider === "gemini" && !config.geminiPlatformApiKey) {
+    if (provider === "gemini" && !config.geminiPlatformApiKey) {
       return reply.code(409).send({ error: "GEMINI_PLATFORM_API is not configured on the server", code: "voice_runtime_unavailable" });
     }
 
@@ -609,7 +577,6 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       system_prompt: agent.systemPrompt,
       greeting: agent.greeting,
       voice,
-      voiceEngine: agent.voiceEngine,
       tts: { provider, modelId: agent.ttsConfig?.modelId ?? "assemblyai-tts-1" },
       llm: {
         base_url: llm.base_url,

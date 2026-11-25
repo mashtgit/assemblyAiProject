@@ -250,7 +250,7 @@ export default function Agents() {
   async function del(a: Agent) {
     setErr("");
     try {
-      await api.deleteAgent(a.id, true);
+      await api.deleteAgent(a.id);
       if (editingId === a.id) { resetForm(); setShowForm(false); }
       await load();
     } catch (e) { setErr(String((e as Error).message)); }
@@ -284,7 +284,6 @@ export default function Agents() {
           fallbackModelIds: full.fallbackModelIds ?? [],
           circuitBreaker: full.circuitBreaker ?? false,
         },
-        voiceEngine: full.voiceEngine,
         defaultNumber: full.defaultNumber?.phoneNumber ?? null,
         reserveNumber: full.reserveNumber?.phoneNumber ?? null,
         maxConcurrentCalls: full.maxConcurrentCalls,
@@ -359,7 +358,6 @@ export default function Agents() {
                     <td className="px-4 py-2"><span className="inline-flex px-2 py-0.5 rounded bg-slate-100 text-xs">{a.voice ?? "Auto"}</span></td>
                     <td className="px-4 py-2">
                       <span className={`inline-flex px-2 py-0.5 rounded-full text-xs ${a.status === "active" ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>{a.status}</span>
-                      <span className="block mt-1 text-[11px] text-slate-400">{a.voiceEngine === "byo" ? "CallMax runtime" : "Legacy (frozen)"}</span>
                     </td>
                     <td className="px-4 py-2 text-xs">{a.llmMode === "gateway" ? (() => { const g = gatewayModels.find((m) => m.modelId === a.llmGatewayModelId); return g ? `${g.name} (${g.modelId})` : (a.llmGatewayModelId ?? "gateway default"); })() : models.find((m) => m.id === a.externalLlmModelId)?.name ?? "custom"}</td>
                     <td className="px-4 py-2 font-mono text-xs">{a.defaultNumber?.phoneNumber ?? "—"}</td>
@@ -683,11 +681,6 @@ export default function Agents() {
             </Button>
             {editingId && <Button size="sm" variant="ghost" onClick={() => { resetForm(); setShowForm(false); }}>Cancel</Button>}
           </div>
-          {editingAgent?.voiceEngine === "legacy" && (
-            <p className="w-full p-3 rounded-lg bg-amber-50 text-amber-800 text-xs">
-              This legacy agent is frozen: Activate never deploys to AssemblyAI. Saving makes it a draft; migrate it to the CallMax runtime before activating changes.
-            </p>
-          )}
           <p className="text-xs text-slate-400">
             {editingId
               ? "Saving returns the agent to draft. Click Activate in the table to validate the updated runtime and put it back into service."

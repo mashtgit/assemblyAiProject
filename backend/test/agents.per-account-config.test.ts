@@ -20,7 +20,6 @@ const cfg = {
   twilioApiBase: "https://api.twilio.com",
   nodeEnv: "test",
   assemblyAiApiKey: "test-key",
-  aaiEndpointHost: "agents.assemblyai.com",
 } as unknown as Config;
 
 const MASTER_SID = "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -145,7 +144,7 @@ describe("POST /api/agents provisions voice configs on the number's sub account"
     const pnB = { id: "pnB", userId: "u1", phoneNumber: "+15550003333", twilioAccountId: "accB", callerNameLookup: false };
     const accB = { id: "accB", userId: "u1", accountSid: SUBB_SID, authTokenEnc: encrypt(SUBB_TOKEN, SECRET) };
     mockPrisma.agent.findFirst.mockResolvedValue({
-      id: "a1", assemblyAgentId: null, llmMode: "gateway",
+      id: "a1", llmMode: "gateway",
       callRecord: true, callTranscript: false, defaultNumberId: "pn1",
     });
     mockPrisma.phoneNumber.findFirst.mockImplementation(async ({ where }: { where: { id: string } }) =>
@@ -177,7 +176,7 @@ describe("POST /api/agents provisions voice configs on the number's sub account"
 describe("call-time config selection prefers the number's account", () => {
   it("call recording uses pn account configId (legacy agent field ignored when account has one)", async () => {
     mockPrisma.agent.findFirst.mockResolvedValue({
-      id: "a1", userId: "u1", assemblyAgentId: "aa1", status: "active",
+      id: "a1", userId: "u1", status: "active",
       callRecord: true, recordingConfigId: "RC-legacy",
       callTranscript: false, transcriptionConfigId: null,
       maxConcurrentCalls: 5, fallbackStrategy: "forward",
@@ -245,7 +244,7 @@ describe("call-time config selection prefers the number's account", () => {
   it("voice: account config null + legacy present → falls back to legacy recording config", async () => {
     mockPrisma.twilioAccount.findUnique.mockResolvedValue({ ...subAcc, recordingConfigId: null });
     mockPrisma.agent.findFirst.mockResolvedValue({
-      id: "a1", userId: "u1", assemblyAgentId: "aa1", status: "active",
+      id: "a1", userId: "u1", status: "active",
       callRecord: true, recordingConfigId: "RC-legacy",
       callTranscript: false, transcriptionConfigId: null,
       maxConcurrentCalls: 5, fallbackStrategy: "forward",

@@ -9,8 +9,6 @@ export interface Config {
     clientSecret: string;
     redirectUri: string;
   };
-  aaiEndpointHost: string; // legacy Voice Agent only (rollback path)
-  voiceEngine: "legacy" | "byo"; // global kill switch; per-agent override lives in Agent.voiceEngine
   aaiStreamingHost: string; // STT v3
   aaiTtsHost: string; // AssemblyAI TTS
   aaiLlmGatewayBaseUrl: string;
@@ -27,30 +25,28 @@ export interface Config {
   };
 }
 
-function required(name: string): string {
-  const v = process.env[name];
+function required(env: NodeJS.ProcessEnv, name: string): string {
+  const v = env[name];
   if (!v) throw new Error(`Missing required env var: ${name}`);
   return v;
 }
 
-function optional(name: string, fallback = ""): string {
-  return process.env[name] ?? fallback;
+function optional(env: NodeJS.ProcessEnv, name: string, fallback = ""): string {
+  return env[name] ?? fallback;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     port: Number(env.PORT ?? 3000),
-    databaseUrl: required("DATABASE_URL"),
-    sessionSecret: required("SESSION_SECRET"),
+    databaseUrl: required(env, "DATABASE_URL"),
+    sessionSecret: required(env, "SESSION_SECRET"),
     sessionTtlSeconds: Number(env.SESSION_TTL_SECONDS ?? 60 * 60 * 24 * 7),
-    frontendUrl: required("FRONTEND_URL"),
+    frontendUrl: required(env, "FRONTEND_URL"),
     google: {
-      clientId: required("GOOGLE_CLIENT_ID"),
-      clientSecret: required("GOOGLE_CLIENT_SECRET"),
-      redirectUri: required("GOOGLE_REDIRECT_URI"),
+      clientId: required(env, "GOOGLE_CLIENT_ID"),
+      clientSecret: required(env, "GOOGLE_CLIENT_SECRET"),
+      redirectUri: required(env, "GOOGLE_REDIRECT_URI"),
     },
-    aaiEndpointHost: env.AAI_ENDPOINT_HOST ?? "agents.us.assemblyai.com",
-    voiceEngine: env.VOICE_ENGINE === "byo" ? "byo" : "legacy",
     aaiStreamingHost: env.AAI_STREAMING_HOST ?? "streaming.us.assemblyai.com",
     aaiTtsHost: env.AAI_TTS_HOST ?? "tts.us.assemblyai.com",
     aaiLlmGatewayBaseUrl: env.AAI_LLM_GATEWAY_URL ?? "https://llm-gateway.assemblyai.com/v1",
@@ -62,8 +58,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     publicBaseUrl: env.PUBLIC_BASE_URL ?? (() => { throw new Error("Missing required env var: PUBLIC_BASE_URL"); })(),
     twilioApiBase: env.TWILIO_API_BASE ?? "https://api.twilio.com",
     callmaxTwilio: {
-      accountSid: optional("CALLMAX_TWILIO_ACCOUNT_SID"),
-      authToken: optional("CALLMAX_TWILIO_AUTH_TOKEN"),
+      accountSid: optional(env, "CALLMAX_TWILIO_ACCOUNT_SID"),
+      authToken: optional(env, "CALLMAX_TWILIO_AUTH_TOKEN"),
     },
   };
 }

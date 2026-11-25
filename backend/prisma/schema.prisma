@@ -148,7 +148,6 @@ model Agent {
   ttsConfigId        String? // null = default AssemblyAI TTS-1
   languageCodes      String[]          @default([]) // ISO 639-1
   keyterms           String[]          @default([]) // <=100 terms, <=50 chars each
-  voiceEngine        String            @default("legacy") // legacy | byo (temporary until phase 5)
   defaultNumberId    String?
   reserveNumberId    String?
   maxConcurrentCalls Int               @default(1)
@@ -159,8 +158,7 @@ model Agent {
   transcriptionConfigId String?
   maxDurationSeconds Int               @default(180) // 60-10800, auto session.end via bridge timer
   status             String            @default("draft") // draft | active | archived
-  assemblyAgentId    String?           @unique
-  publishedConfig    Json? // snapshot of last POST/PUT /v1/agents payload (without api_key)
+  publishedConfig    Json? // key-free snapshot of last publish
   publishedAt        DateTime?
   createdAt          DateTime          @default(now())
   updatedAt          DateTime          @updatedAt

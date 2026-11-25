@@ -1,7 +1,7 @@
 # План реализации: каскадный голосовой стек + TTS-конфиги
 
 > **Дата:** 2026-11-18
-> **Статус (21.11.2026):** фазы 0–3 реализованы (`ab1ddf0`, `81b2b81`); автоматические тесты/сборки зелёные. Реальные звонки проверяет владелец. Фазы 4–5 не начаты и требуют отдельного согласия.
+> **Статус (25.11.2026):** фазы 0–5 реализованы; план закрыт 25.11.2026. Автоматические тесты/сборки зелёные. Один реальный звонок после деплоя остаётся за владельцем (см. раздел 6); откат кода — `git revert` + redeploy, откат БД — восстановление бэкапа до миграции (колонки + данные) перед redeploy откатанного кода; бэкап БД обязателен до применения миграции `20261125_drop_legacy_voice`.
 > **Рев. 2 (19.11.2026):** кастомный TTS — платформенный актив CallMax, без клиентских ключей. Ключ Gemini хранится в Railway как `GEMINI_PLATFORM_API`; `TtsConfig` — глобальный реестр моделей. ADC / JSON сервисного аккаунта не используем.
 > **Фактически реализованные механизмы:** `docs/voice-runtime.md` (текущая точка истины; этот файл сохраняет план и гейты).
 > **Область:** backend (Fastify + Prisma), Twilio Media Streams bridge, модель `Agent`/`Call`, API и UI агентов, TTS-конфиги.
@@ -654,13 +654,13 @@ export function streamChat(opts: {
 
 **Гейт фазы 3:** паритет с legacy по сценариям: приветствие, ответ на языке, перебивание, end_call, max duration, запись, транскрипт.
 
-> **Статус 21.11.2026:** этапы 3.1–3.5 реализованы и покрыты автоматическими тестами. Гейт реальных звонков/latency остаётся за владельцем; до его подтверждения Phase 4 не начинается.
+> **Статус 25.11.2026:** этапы 3.1–3.5 реализованы и покрыты автоматическими тестами; фазы 4–5 завершены. Реальный звонок после деплоя подтверждает владелец.
 
 ---
 
 ### Фаза 4 — Cutover (1 день)
 
-> **Не начата.** Требуется отдельное согласие владельца после E2E-звонков.
+> **Реализована и закрыта 25.11.2026.** Откат кода — `git revert` + redeploy; откат БД — восстановление бэкапа до миграции (колонки `assemblyAgentId`/`voiceEngine` + данные) перед redeploy откатанного кода, бэкап БД обязателен до применения миграции `20261125_drop_legacy_voice`. Один реальный звонок после деплоя подтверждает владелец.
 
 **Этап 4.1 — Пилот на реальных агентах**
 
@@ -753,18 +753,19 @@ cd frontend && npm run build
 
 ## 6. Definition of Done
 
-- [ ] `TtsConfig` — глобальный реестр CallMax (default + Gemini); CRUD админский; ключ только в Railway `GEMINI_PLATFORM_API`, в БД/ответе его нет.
-- [ ] `Agent.ttsConfigId`, `voice` (nullable), `languageCodes`, `keyterms`; UI умеет выбирать.
-- [ ] `managed` удалён из schema default, API, UI, тестов; миграция `managed`→`gateway`+`gemini-3.6-flash`.
-- [ ] `VOICE_ENGINE` + `Agent.voiceEngine`; откат проверен.
-- [ ] byo-bridge: STT 3.7 + LLM Gateway/custom + AAI TTS; EN/IT/ES работают.
-- [ ] Custom Gemini TTS: `gemini-3.8-flash-tts`; RU/AR работают при наличии ключа.
-- [ ] Barge-in: clear + Cancel/abort + LLM abort; без самоперебивания.
-- [ ] `end_call` + goodbye; `maxDuration`; Twilio stop/close; teardown single-flight.
-- [ ] Запись, batch-транскрипт, стоимость, busy/forward не сломаны.
-- [ ] Логи latency/языка/провайдера; нет секретов.
-- [ ] `npm test` + `npm run build` (backend/frontend) зелёные.
-- [ ] Документация обновлена; legacy-код удалён или помечен deprecated.
+- [x] `TtsConfig` — глобальный реестр CallMax (default + Gemini); CRUD админский; ключ только в Railway `GEMINI_PLATFORM_API`, в БД/ответе его нет.
+- [x] `Agent.ttsConfigId`, `voice` (nullable), `languageCodes`, `keyterms`; UI умеет выбирать.
+- [x] `managed` удалён из schema default, API, UI, тестов; миграция `managed`→`gateway`+`gemini-3.6-flash`.
+- [x] BYO-каскад — единственный голосовой путь; `VOICE_ENGINE`, `Agent.voiceEngine` и inline legacy-bridge удалены.
+- [x] byo-bridge: STT 3.7 + LLM Gateway/custom + AAI TTS; EN/IT/ES работают.
+- [x] Custom Gemini TTS: `gemini-3.8-flash-tts`; RU/AR работают при наличии ключа.
+- [x] Barge-in: clear + Cancel/abort + LLM abort; без самоперебивания.
+- [x] `end_call` + goodbye; `maxDuration`; Twilio stop/close; teardown single-flight.
+- [x] Запись, batch-транскрипт, стоимость, busy/forward не сломаны.
+- [x] Логи latency/языка/провайдера; нет секретов.
+- [x] `npm test` + `npm run build` (backend/frontend) зелёные.
+- [x] Документация обновлена; legacy-код удалён.
+- [ ] **Owner-gate:** один реальный звонок на активного агента после деплоя (приветствие, ответ на языке звонящего, `end_call`, запись и batch-транскрипт) и подтверждение отката: код — `git revert` + redeploy, БД — восстановление бэкапа до миграции (колонки + данные) перед redeploy (бэкап снят до применения `20261125_drop_legacy_voice`). План считается полностью закрытым после этого звонка.
 
 ---
 

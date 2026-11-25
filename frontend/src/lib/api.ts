@@ -101,8 +101,8 @@ export const api = {
       headers: { "content-type": "application/json" },
       body: JSON.stringify(data),
     }),
-  deleteAgent: (id: string, deleteRemote?: boolean) =>
-    request<{ ok: true }>(`/api/agents/${id}${deleteRemote ? "?deleteRemote=true" : ""}`, { method: "DELETE" }),
+  deleteAgent: (id: string) =>
+    request<{ ok: true }>(`/api/agents/${id}`, { method: "DELETE" }),
   publishAgent: (id: string) =>
     request<{ agent: Agent; warnings?: string[] }>(`/api/agents/${id}/publish`, { method: "POST" }),
 
@@ -162,7 +162,6 @@ export type Agent = {
   ttsConfig?: TtsConfig | null;
   languageCodes: string[];
   keyterms: string[];
-  voiceEngine?: string; // legacy | byo
   status: string;
   greeting: string;
   systemPrompt: string;
@@ -178,7 +177,6 @@ export type Agent = {
   fallbackStrategy: string;
   callRecord: boolean;
   callTranscript: boolean;
-  assemblyAgentId: string | null;
   publishedConfig?: unknown;
   publishedAt?: string | null;
   defaultNumber?: { phoneNumber: string; saasNumberId?: string | null } | null;

@@ -322,7 +322,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     });
   }
 
-  async function reply(language: string, turnOrder: number, eotAt: number) {
+  async function reply(language: string, turnOrder: number, eotAt: number, repeat = false) {
     const controller = new AbortController();
     llmAbort = controller;
     const startedAt = (deps.now ?? Date.now)();
@@ -350,7 +350,13 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
       const chat = deps.chat ?? streamChat;
       for await (const event of chat({
         llm: deps.llm,
-        messages: buildMessages(systemPrompt, history, language),
+        messages: buildMessages(
+          repeat
+            ? `${systemPrompt}\n\nThe caller used a language you cannot speak. Apologize briefly and ask them to repeat.`
+            : systemPrompt,
+          history,
+          language,
+        ),
         tools: [END_CALL_TOOL],
         signal: controller.signal,
         fallbacks: deps.llm.fallbackModelIds,
@@ -452,6 +458,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
       detectedLanguage: turn.languageCode,
       languageConfidence: turn.languageConfidence,
       accepted: decision.accepted,
+      repeat: decision.repeat,
       language: decision.code,
     }, "byo language decision");
     // An interrupted reply leaves a user turn unanswered; mark it so the LLM
@@ -460,7 +467,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
       history.push({ role: "assistant", content: "(answer interrupted)" });
     }
     history.push({ role: "user", content: text });
-    void reply(currentLanguage, turn.turnOrder, (deps.now ?? Date.now)());
+    void reply(currentLanguage, turn.turnOrder, (deps.now ?? Date.now)(), decision.repeat);
   }
 
   return {

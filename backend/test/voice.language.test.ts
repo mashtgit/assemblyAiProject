@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chooseLanguage, greetingLanguage, languageName, MIN_LANGUAGE_CONFIDENCE, ttsLanguageFor, ttsVoiceFor } from "../src/voice/language.js";
+import { chooseLanguage, greetingLanguage, languageName, ttsLanguageFor, ttsVoiceFor } from "../src/voice/language.js";
 
 describe("language", () => {
   it("names known languages and falls back to English", () => {
@@ -28,23 +28,25 @@ describe("language", () => {
     expect(ttsVoiceFor("gemini", "aai-giada", "it")).toBe("Kore");
   });
 
-  it("accepts a detected language only above the confidence threshold", () => {
-    expect(chooseLanguage("en", "ru", 0.87, "en")).toEqual({ code: "ru", accepted: true });
-    expect(chooseLanguage("en", "ru", 0.3, "en")).toEqual({ code: "en", accepted: false });
-    expect(chooseLanguage("it", null, 0.9, "en")).toEqual({ code: "it", accepted: false });
-    expect(chooseLanguage("en", "sk", 0.8, "en")).toEqual({ code: "sk", accepted: true });
+  it("replies in the detected language even when confidence is low", () => {
+    expect(chooseLanguage("ru", "de", 0.464, "en")).toEqual({ code: "de", accepted: true, repeat: false });
+    expect(chooseLanguage("ru", "it", 0.2, "en")).toEqual({ code: "it", accepted: true, repeat: false });
+    expect(chooseLanguage("en", "ru", 0.87, "en")).toEqual({ code: "ru", accepted: true, repeat: false });
+    expect(chooseLanguage("en", "sk", 0.8, "en")).toEqual({ code: "sk", accepted: true, repeat: false });
   });
 
-  it("treats the threshold as inclusive and rejects missing confidence", () => {
-    expect(MIN_LANGUAGE_CONFIDENCE).toBe(0.6);
-    expect(chooseLanguage("en", "ru", 0.6, "en")).toEqual({ code: "ru", accepted: true });
-    expect(chooseLanguage("en", "ru", 0.59, "en")).toEqual({ code: "en", accepted: false });
-    expect(chooseLanguage("en", "ru", null, "en")).toEqual({ code: "en", accepted: false });
+  it("asks to repeat in the previous language when no TTS can speak the detected language", () => {
+    expect(chooseLanguage("it", "ka", 0.9, "en")).toEqual({ code: "it", accepted: false, repeat: true });
+    expect(chooseLanguage("it", "zz", 0.9, "en")).toEqual({ code: "it", accepted: false, repeat: true });
   });
 
-  it("uses the default code when there is no previous language", () => {
-    expect(chooseLanguage("", "ru", 0.3, "de")).toEqual({ code: "de", accepted: false });
-    expect(chooseLanguage("", "ru", 0.9, "de")).toEqual({ code: "ru", accepted: true });
+  it("asks to repeat in English when no previous language exists", () => {
+    expect(chooseLanguage("", "ka", 0.9, "en")).toEqual({ code: "en", accepted: false, repeat: true });
+  });
+
+  it("keeps the previous language when no language is detected", () => {
+    expect(chooseLanguage("it", null, 0.9, "en")).toEqual({ code: "it", accepted: false, repeat: false });
+    expect(chooseLanguage("", null, 0.9, "de")).toEqual({ code: "de", accepted: false, repeat: false });
   });
 
   it("names STT languages beyond the original small map", () => {

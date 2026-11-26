@@ -313,7 +313,7 @@ describe("createByoBridge", () => {
     await vi.waitFor(() => expect(ctx.chatMessages.at(-1)?.[0]?.content).toContain("Reply in Russian."));
   });
 
-  it("keeps previous language when confidence is low", async () => {
+  it("switches to the caller's language even when confidence is low", async () => {
     const ctx = baseDeps();
     ctx.llmEvents.push({ type: "text", text: "Privet." }, { type: "done" });
     const bridge = await startBridge(ctx);
@@ -328,12 +328,34 @@ describe("createByoBridge", () => {
     await finishPlayback(ctx, bridge, "reply-1");
 
     stt.emit("message", Buffer.from(JSON.stringify({
-      type: "Turn", transcript: "ciao", end_of_turn: true,
-      language_code: "it", language_confidence: 0.2, turn_order: 2,
+      type: "Turn", transcript: "Welcher Tag ist heute?", end_of_turn: true,
+      language_code: "de", language_confidence: 0.464, turn_order: 2,
+    })));
+    await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(2));
+    expect(ctx.chatMessages[1][0].content).toContain("Reply in German.");
+    expect(ctx.chatMessages[1][0].content).not.toContain("Reply in Russian.");
+  });
+
+  it("asks to repeat in the previous language for an unspeakable language", async () => {
+    const ctx = baseDeps();
+    ctx.llmEvents.push({ type: "text", text: "Привет." }, { type: "done" });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "привет", end_of_turn: true,
+      language_code: "ru", language_confidence: 0.2, turn_order: 1,
+    })));
+    await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(1));
+    await finishPlayback(ctx, bridge, "reply-1");
+
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "შენ ქართული იცი?", end_of_turn: true,
+      language_code: "ka", language_confidence: 0.9, turn_order: 2,
     })));
     await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(2));
     expect(ctx.chatMessages[1][0].content).toContain("Reply in Russian.");
-    expect(ctx.chatMessages[1][0].content).not.toContain("Reply in Italian.");
+    expect(ctx.chatMessages[1][0].content).toContain("ask them to repeat");
   });
 
   it("logs the rejected language decision", async () => {
@@ -342,16 +364,17 @@ describe("createByoBridge", () => {
     await finishPlayback(ctx, bridge, "greeting");
     const stt = ctx.openStt.mock.results[0].value._ws;
     stt.emit("message", Buffer.from(JSON.stringify({
-      type: "Turn", transcript: "ciao", end_of_turn: true,
-      language_code: "it", language_confidence: 0.2, turn_order: 7,
+      type: "Turn", transcript: "გამარჯობა", end_of_turn: true,
+      language_code: "ka", language_confidence: 0.2, turn_order: 7,
     })));
     await vi.waitFor(() => expect(ctx.deps.log.info).toHaveBeenCalledWith(
       expect.objectContaining({
         callId: "call-1",
         turnOrder: 7,
-        detectedLanguage: "it",
+        detectedLanguage: "ka",
         languageConfidence: 0.2,
         accepted: false,
+        repeat: true,
         language: "en",
       }),
       "byo language decision",

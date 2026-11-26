@@ -1,9 +1,5 @@
 import { AAI_LANGUAGE_NAMES, defaultVoice, isAaiTtsLanguage, isValidVoice, normalizeVoice, type TtsProvider } from "./catalog.js";
 
-// Confidence below this means a short-utterance detection is too unreliable to
-// switch the reply language on (see the voice-language design spec).
-export const MIN_LANGUAGE_CONFIDENCE = 0.6;
-
 // The 32 codes recognized by AssemblyAI-STT-3.7 plus common extra codes.
 // Unknown codes still fall back to English via languageName().
 export const LANGUAGE_NAMES: Record<string, string> = {
@@ -22,18 +18,35 @@ export function languageName(code: string | null | undefined): string {
   return LANGUAGE_NAMES[code] ?? languageName(null);
 }
 
-// A detected code is trusted only when the STT confidence clears the threshold;
-// otherwise the previous language stands (or the default on the first turn).
+export type LanguageDecision = {
+  code: string;
+  accepted: boolean;
+  repeat: boolean;
+};
+
+// True when either TTS provider can synthesize the language. Gemini accepts any
+// language we can name; AAI TTS-1 is limited to its six-code list.
+export function canSpeakLanguage(code: string | null): boolean {
+  if (!code) return false;
+  return isAaiTtsLanguage(code) || code in LANGUAGE_NAMES;
+}
+
+// Confidence is logged at the call site but never vetoes a speakable language:
+// the agent answers in whatever language the caller just used. An unspeakable
+// language gets a "please repeat" in the previous language (English first turn).
 export function chooseLanguage(
   previous: string,
   detected: string | null,
-  confidence: number | null,
+  _confidence: number | null,
   defaultCode: string,
-): { code: string; accepted: boolean } {
-  if (detected !== null && confidence !== null && confidence >= MIN_LANGUAGE_CONFIDENCE) {
-    return { code: detected, accepted: true };
+): LanguageDecision {
+  if (detected && canSpeakLanguage(detected)) {
+    return { code: detected, accepted: true, repeat: false };
   }
-  return { code: previous || defaultCode, accepted: false };
+  const fallback = previous || defaultCode;
+  return detected
+    ? { code: fallback, accepted: false, repeat: true }
+    : { code: fallback, accepted: false, repeat: false };
 }
 
 // The language the greeting is spoken in before the caller says anything.

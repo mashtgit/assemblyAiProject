@@ -30,7 +30,10 @@ export function buildMessages(
   const language = languageName(languageCode);
   const instruction = `The caller is speaking ${language}. Reply in ${language}. Never claim you only speak one language; you can reply in any language.`;
   const clock = `Current UTC date/time: ${now.toISOString()}.`;
-  const content = [cleanPrompt, instruction, clock].filter(Boolean).join("\n\n");
+  // Gemini 3.x: specific instructions belong at the end of the prompt, after
+  // context such as the clock. History messages follow, so this is the last
+  // system text the model reads before the caller's turn.
+  const content = [cleanPrompt, clock, instruction].filter(Boolean).join("\n\n");
   return [
     { role: "system", content },
     ...selected,

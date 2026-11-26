@@ -14,7 +14,7 @@ describe("buildMessages", () => {
     );
     expect(result[0]).toEqual({
       role: "system",
-      content: "You are helpful.\n\nThe caller is speaking Italian. Reply in Italian. Never claim you only speak one language; you can reply in any language.\n\nCurrent UTC date/time: 2026-11-24T14:32:10.000Z.",
+      content: "You are helpful.\n\nCurrent UTC date/time: 2026-11-24T14:32:10.000Z.\n\nThe caller is speaking Italian. Reply in Italian. Never claim you only speak one language; you can reply in any language.",
     });
     expect(result.slice(1)).toEqual([
       { role: "assistant", content: "Hello" },
@@ -31,7 +31,7 @@ describe("buildMessages", () => {
       new Date("2026-11-24T14:32:10.000Z"),
     );
     expect(result[0].content).toBe(
-      "You are helpful.\nAnswer questions about our language courses.\nKeep answers short.\n\nThe caller is speaking Russian. Reply in Russian. Never claim you only speak one language; you can reply in any language.\n\nCurrent UTC date/time: 2026-11-24T14:32:10.000Z.",
+      "You are helpful.\nAnswer questions about our language courses.\nKeep answers short.\n\nCurrent UTC date/time: 2026-11-24T14:32:10.000Z.\n\nThe caller is speaking Russian. Reply in Russian. Never claim you only speak one language; you can reply in any language.",
     );
     expect(result[0].content.match(/Reply in Russian\./g)).toHaveLength(1);
     expect(result[0].content).not.toContain("client's language");
@@ -40,7 +40,7 @@ describe("buildMessages", () => {
   it("leaves a clean system prompt untouched apart from the single language instruction", () => {
     const result = buildMessages("You are helpful. Keep replies short.", [], "it", new Date("2026-11-24T14:32:10.000Z"));
     expect(result[0].content).toBe(
-      "You are helpful. Keep replies short.\n\nThe caller is speaking Italian. Reply in Italian. Never claim you only speak one language; you can reply in any language.\n\nCurrent UTC date/time: 2026-11-24T14:32:10.000Z.",
+      "You are helpful. Keep replies short.\n\nCurrent UTC date/time: 2026-11-24T14:32:10.000Z.\n\nThe caller is speaking Italian. Reply in Italian. Never claim you only speak one language; you can reply in any language.",
     );
     expect(result[0].content.match(/Reply in Italian\./g)).toHaveLength(1);
   });
@@ -76,6 +76,12 @@ describe("buildMessages", () => {
     expect(historyChars).toBeLessThanOrEqual(8000);
     expect(result[1].content).toHaveLength(5000);
     expect(result[2].content).toBe("new".repeat(1000));
+  });
+
+  it("puts the language instruction after the clock, at the end of the system text", () => {
+    const content = buildMessages("prompt", [], "de", new Date("2026-11-26T12:00:00.000Z"))[0].content;
+    expect(content.indexOf("Current UTC date/time:")).toBeLessThan(content.indexOf("The caller is speaking German."));
+    expect(content.endsWith("Never claim you only speak one language; you can reply in any language.")).toBe(true);
   });
 
   it("gives the model the current UTC date and time", () => {

@@ -108,6 +108,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
   const systemPrompt = `${agent.systemPrompt}\n\nThis is a live phone call. Keep replies short — one or two sentences.`;
   const history: ChatMessage[] = [{ role: "assistant", content: agent.greeting }];
   const ttsSessions = new Map<string, TtsLike>();
+  const markWaiters = new Map<string, (received: boolean) => void>();
   const failedProviders = new Set<TtsProvider>();
   let stt: SttSession | null = null;
   let currentLanguage = greetingLanguage(agent.languageCodes);
@@ -120,7 +121,6 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
   let ending = false;
   let llmAbort: AbortController | null = null;
   let maxTimer: NodeJS.Timeout | null = null;
-  let markWaiter: { name: string; resolve: (received: boolean) => void } | null = null;
   let activeTurnMetrics: {
     turnOrder: number;
     languageCode: string;
@@ -156,7 +156,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     // backchannels while no audio is playing.
     speechGeneration += 1;
     agentSpeaking = false;
-    markWaiter?.resolve(false);
+    resolveAllMarks(false);
     for (const [key, session] of ttsSessions) {
       if (key.startsWith(`${provider}:`)) {
         session.close();
@@ -250,7 +250,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     ending = true;
     agentSpeaking = false;
     speechGeneration += 1;
-    markWaiter?.resolve(false);
+    resolveAllMarks(false);
     if (maxTimer) clearTimeout(maxTimer);
     llmAbort?.abort();
     for (const session of ttsSessions.values()) session.close();
@@ -308,6 +308,11 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     return played;
   }
 
+  function resolveAllMarks(value: boolean): void {
+    for (const resolve of markWaiters.values()) resolve(value);
+    markWaiters.clear();
+  }
+
   function waitForMark(name: string, timeoutMs: number): Promise<boolean> {
     return new Promise((resolve) => {
       let done = false;
@@ -317,10 +322,10 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
         if (done) return;
         done = true;
         clearTimeout(timer);
-        if (markWaiter?.name === name) markWaiter = null;
+        markWaiters.delete(name);
         resolve(received);
       };
-      markWaiter = { name, resolve: finish };
+      markWaiters.set(name, finish);
       sender.mark(name);
     });
   }
@@ -439,7 +444,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     if (wasSpeaking) bargeIns += 1;
     speechGeneration += 1;
     llmAbort?.abort();
-    markWaiter?.resolve(false);
+    resolveAllMarks(false);
     if (!wasSpeaking) return;
     sender.clear();
     for (const session of ttsSessions.values()) session.cancel();
@@ -553,7 +558,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
       for (const chunk of chunker.push(base64Mulaw)) stt.sendAudio(chunk);
     },
     mark(name) {
-      if (markWaiter?.name === name) markWaiter.resolve(true);
+      markWaiters.get(name)?.(true);
     },
     speechStarted() {
       interruptForSpeech();

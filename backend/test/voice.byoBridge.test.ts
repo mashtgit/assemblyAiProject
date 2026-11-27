@@ -301,6 +301,58 @@ describe("createByoBridge", () => {
     ));
   });
 
+  it("matches marks per turn", async () => {
+    const gates: Array<() => void> = [];
+    let chatCalls = 0;
+    const ctx = baseDeps({
+      chat: async function* () {
+        const index = chatCalls;
+        chatCalls += 1;
+        await new Promise<void>((resolve) => { gates.push(resolve); });
+        yield { type: "text", text: index === 0 ? "First answer." : "Second answer." };
+        yield { type: "done" };
+      },
+    });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "first question", end_of_turn: true, turn_order: 1,
+    })));
+    await vi.waitFor(() => expect(chatCalls).toBe(1));
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "second question", end_of_turn: true, turn_order: 2,
+    })));
+    await vi.waitFor(() => expect(chatCalls).toBe(2));
+
+    gates[0]();
+    await vi.waitFor(() => expect(ctx.ttsSpeaks.some((s) => s.text === "First answer.")).toBe(true));
+    await ctx.finishTts();
+    await vi.waitFor(() => expect(ctx.marks).toContain("reply-1"));
+
+    gates[1]();
+    await vi.waitFor(() => expect(ctx.ttsSpeaks.some((s) => s.text === "Second answer.")).toBe(true));
+    await ctx.finishTts();
+    await vi.waitFor(() => expect(ctx.marks).toContain("reply-2"));
+
+    const info = ctx.deps.log.info as ReturnType<typeof vi.fn>;
+    const replies = () => info.mock.calls.filter((c) => c[1] === "byo reply");
+    expect(replies()).toHaveLength(0);
+
+    bridge.mark("reply-99");
+    await Promise.resolve();
+    expect(replies()).toHaveLength(0);
+
+    bridge.mark("reply-1");
+    await vi.waitFor(() => expect(replies()).toHaveLength(1));
+    expect(replies()[0][0]).toMatchObject({ callId: "call-1", turnOrder: 1 });
+
+    bridge.mark("reply-2");
+    await vi.waitFor(() => expect(replies()).toHaveLength(2));
+    expect(replies()[1][0]).toMatchObject({ callId: "call-1", turnOrder: 2 });
+  });
+
   it("switches reply language when confidence is high", async () => {
     const ctx = baseDeps();
     const bridge = await startBridge(ctx);

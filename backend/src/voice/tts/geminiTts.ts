@@ -46,9 +46,26 @@ type GeminiTtsOpts = {
   voice: string;
   onAudio: (base64Mulaw: string) => void;
   onError?: (err: Error) => void;
+  onRetry?: (attempt: number, status: number, delayMs: number) => void;
   fetchImpl?: typeof fetch;
   baseUrl?: string;
 };
+
+// Backoff must not outlive the turn: cancel()/close() abort the signal and wake this.
+function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    if (signal.aborted) return resolve();
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal.addEventListener("abort", onAbort, { once: true });
+  });
+}
 
 export function openGeminiTts(opts: GeminiTtsOpts): GeminiTts {
   const fetchImpl = opts.fetchImpl ?? fetch;
@@ -137,7 +154,8 @@ export function openGeminiTts(opts: GeminiTtsOpts): GeminiTts {
             if (!retryable || controller.signal.aborted || closed) throw err;
             // A 24 s Retry-After still fits the reply's playback budget once capped.
             const delay = Math.min(err.retryAfterMs ?? 1000, 5000);
-            await new Promise<void>((resolve) => setTimeout(resolve, delay));
+            opts.onRetry?.(attempt + 1, err.status, delay);
+            await abortableDelay(delay, controller.signal);
             if (controller.signal.aborted || closed) break;
           }
         }

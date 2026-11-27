@@ -58,6 +58,7 @@ export type BridgeDeps = {
     voice: string;
     onAudio: (base64Mulaw: string) => void;
     onError: (err: Error) => void;
+    onRetry?: (attempt: number, status: number, delayMs: number) => void;
   }) => Promise<TtsLike>;
   chat?: typeof streamChat;
   now?: () => number;
@@ -147,6 +148,10 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     sender.media(base64Mulaw);
   }
 
+  function handleTtsRetry(attempt: number, status: number, delayMs: number): void {
+    log.info({ callId: deps.callId, attempt, status, delayMs }, "byo tts retry");
+  }
+
   function handleTtsError(provider: TtsProvider, err: Error): void {
     failedProviders.add(provider);
     log.error({ callId: deps.callId, err }, `TTS runtime error: ${String(err)}`);
@@ -198,8 +203,10 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
               voice,
               onAudio: handleTtsAudio,
               onError: (err) => handleTtsError(candidate.provider, err),
+              onRetry: handleTtsRetry,
             })
-          : await defaultOpenTts(deps, candidate, voice, handleTtsAudio, (err) => handleTtsError(candidate.provider, err));
+          : await defaultOpenTts(deps, candidate, voice, handleTtsAudio,
+            (err) => handleTtsError(candidate.provider, err), handleTtsRetry);
         ttsSessions.set(key, session);
         activeTtsProvider = candidate.provider;
         activeTtsLanguage = candidate.language;
@@ -586,6 +593,7 @@ async function defaultOpenTts(
   voice: string,
   onAudio: (base64Mulaw: string) => void,
   onError: (err: Error) => void,
+  onRetry: (attempt: number, status: number, delayMs: number) => void,
 ): Promise<TtsLike> {
   if (candidate.provider === "gemini") {
     return openGeminiTts({
@@ -594,6 +602,7 @@ async function defaultOpenTts(
       voice,
       onAudio,
       onError,
+      onRetry,
     });
   }
   const { language: aaiLanguage } = ttsLanguageFor("assemblyai", candidate.language);

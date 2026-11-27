@@ -128,6 +128,23 @@ describe("openGeminiTts", () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
+  it("emits onRetry with the reused Retry-After delay before a successful retry", async () => {
+    const onRetry = vi.fn();
+    const onAudio = vi.fn();
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(new Response("rate limited", { status: 429, headers: { "retry-after": "0.05" } }))
+      .mockResolvedValueOnce(new Response(sseBody([JSON.stringify({
+        event_type: "step.delta", delta: { type: "audio", data: "AA==" },
+      })])));
+    const tts = openGeminiTts({ apiKey: "k", model: "m", voice: "Kore", onAudio, fetchImpl, onRetry });
+    tts.speak("hello");
+    await tts.whenIdle();
+
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(onRetry).toHaveBeenCalledWith(1, 429, 50);
+    expect(onAudio).toHaveBeenCalledWith("AA==");
+  });
+
   it("does not retry a 403", async () => {
     const fetchImpl = vi.fn().mockResolvedValue(new Response("forbidden", { status: 403 }));
     const onError = vi.fn();
@@ -181,6 +198,33 @@ describe("openGeminiTts", () => {
 
     expect(onAudio).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledOnce();
+  });
+
+  it("cancel during retry backoff settles whenIdle promptly with no audio", async () => {
+    const onAudio = vi.fn();
+    const fetchImpl = vi.fn(() => Promise.resolve(
+      new Response("rate limited", { status: 429, headers: { "retry-after": "5" } }),
+    ));
+    const tts = openGeminiTts({ apiKey: "k", model: "m", voice: "Kore", onAudio, fetchImpl });
+    tts.speak("hello");
+    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(1));
+    // Let the 429 body finish parsing so the backoff timer is actually armed.
+    await new Promise((r) => setTimeout(r, 50));
+    const idle = tts.whenIdle();
+
+    let guard: NodeJS.Timeout;
+    const timeout = new Promise<void>((_, reject) => {
+      guard = setTimeout(() => reject(new Error("whenIdle did not settle within 500 ms of cancel")), 500);
+    });
+    tts.cancel();
+    try {
+      await Promise.race([idle, timeout]);
+    } finally {
+      clearTimeout(guard!);
+    }
+
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+    expect(onAudio).not.toHaveBeenCalled();
   });
 
   it("cancel aborts in-flight requests", async () => {

@@ -1,7 +1,7 @@
 # Voice runtime — implemented behavior
 
 > **Single source of truth for voice.** Closed plans in `docs/superpowers/plans/` are short archive stubs; full historical text is in git (`git show d6f3e59:<path>`). Read this file first — you do not need the plans for current behavior.
-> **Status:** BYO-only cutover deployed and verified 2026-11-25 (`d6f3e59`); real call passed. Voice plans 18/22/25.11 are closed. Owner-gated remain: live Gemini TTS and EN → RU → EN → IT.
+> **Status:** BYO-only cutover deployed and verified 2026-11-25 (`d6f3e59`); real call passed. Voice plans 18/22/25.11 are closed. Owner-gated remains: EN → RU → EN → IT.
 > **Scope:** BYO cascade only — the AssemblyAI Voice Agent API and the legacy engine are removed. Code rollback = `git revert` + redeploy; DB rollback = restore a pre-migration backup (columns + data) before redeploying reverted code. Migration `20261125_drop_legacy_voice` is already applied in production (08:24 UTC 25.11).
 
 ## Engine selection and Activate
@@ -88,7 +88,8 @@
 ## Verification boundary
 
 - Automated gate at `d6f3e59`: backend 41 files / 376 tests, frontend 4 files / 20 tests, `tsc` and both production builds green. Railway deploy `cd09a429` SUCCESS; migration `20261125_drop_legacy_voice` applied at 2026-11-25T08:24:44Z, legacy columns absent from the production schema.
+- Current gate (this fix wave, after `27ca1be`): backend 41 files / 390 tests, `npx tsc --noEmit` clean.
 - Post-deploy real call completed by the owner on 2026-11-25 (`callId=cmwvw6kep0001n62bimnebirx`): greeting, caller-language replies on confident turns, `end_call` (`toolCalls=1`, `reason=end_call`), recording request, `bargeIns=0`, no TTS errors, `eotToFirstMediaMs` 1.27–1.75 s. The 2026-11-18 plan and the cutover are closed.
-- Language decisions are logged (`byo language decision`) with confidence, but every speakable detected code is accepted regardless of that value; the high-confidence false positives and correct short-phrase detections are covered in Language selection above. A known defect: when the LLM emits text together with `end_call`, that text is spoken and then the localized goodbye is spoken too, producing garbled trailing audio. Both are tracked in a separate follow-up, not in the closed plans.
+- Language decisions are logged (`byo language decision`) with confidence, but every speakable detected code is accepted regardless of that value; the high-confidence false positives and correct short-phrase detections are covered in Language selection above. A former defect spoke both the LLM text accompanying `end_call` and the localized goodbye, producing garbled trailing audio; it is fixed in this branch (`9dd3969`, `cab6b61`) — one message is spoken.
 - Owner-gated follow-ups: the exact EN → RU → EN → IT sequence, RU/AR calls via Gemini, and busy/forward. Gemini TTS is now verified in live calls (`ttsProvider:gemini`), replacing the earlier AAI-TTS-1-only state.
-- New telemetry: `byo llm messages` records the exact system message and history-message count for each reply; Gemini 429/5xx retries honor `Retry-After` (capped at 5 s, up to two attempts) before a TTS error reaches the non-fatal fallback path.
+- New telemetry: `byo llm messages` records the exact system message and history-message count for each reply; `byo tts retry` records `{callId, attempt, status, delayMs}` for every Gemini 429/5xx retry before it succeeds or exhausts. Retries honor `Retry-After` (capped at 5 s, up to two attempts) and are abortable; only exhausted retries reach the non-fatal `TTS runtime error` fallback path.

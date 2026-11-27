@@ -58,6 +58,7 @@ export type BridgeDeps = {
     voice: string;
     onAudio: (base64Mulaw: string) => void;
     onError: (err: Error) => void;
+    onRetry?: (attempt: number, status: number, delayMs: number) => void;
   }) => Promise<TtsLike>;
   chat?: typeof streamChat;
   now?: () => number;
@@ -108,6 +109,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
   const systemPrompt = `${agent.systemPrompt}\n\nThis is a live phone call. Keep replies short — one or two sentences.`;
   const history: ChatMessage[] = [{ role: "assistant", content: agent.greeting }];
   const ttsSessions = new Map<string, TtsLike>();
+  const markWaiters = new Map<string, (received: boolean) => void>();
   const failedProviders = new Set<TtsProvider>();
   let stt: SttSession | null = null;
   let currentLanguage = greetingLanguage(agent.languageCodes);
@@ -120,7 +122,6 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
   let ending = false;
   let llmAbort: AbortController | null = null;
   let maxTimer: NodeJS.Timeout | null = null;
-  let markWaiter: { name: string; resolve: (received: boolean) => void } | null = null;
   let activeTurnMetrics: {
     turnOrder: number;
     languageCode: string;
@@ -147,13 +148,20 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     sender.media(base64Mulaw);
   }
 
+  function handleTtsRetry(attempt: number, status: number, delayMs: number): void {
+    log.info({ callId: deps.callId, attempt, status, delayMs }, "byo tts retry");
+  }
+
   function handleTtsError(provider: TtsProvider, err: Error): void {
     failedProviders.add(provider);
     log.error({ callId: deps.callId, err }, `TTS runtime error: ${String(err)}`);
     // A failed session's whenIdle() settles with an empty queue. Invalidate the
     // in-flight playback so its answer is never marked or committed as heard.
+    // The agent is idle again, so short caller turns must not be filtered as
+    // backchannels while no audio is playing.
     speechGeneration += 1;
-    markWaiter?.resolve(false);
+    agentSpeaking = false;
+    resolveAllMarks(false);
     for (const [key, session] of ttsSessions) {
       if (key.startsWith(`${provider}:`)) {
         session.close();
@@ -195,8 +203,10 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
               voice,
               onAudio: handleTtsAudio,
               onError: (err) => handleTtsError(candidate.provider, err),
+              onRetry: handleTtsRetry,
             })
-          : await defaultOpenTts(deps, candidate, voice, handleTtsAudio, (err) => handleTtsError(candidate.provider, err));
+          : await defaultOpenTts(deps, candidate, voice, handleTtsAudio,
+            (err) => handleTtsError(candidate.provider, err), handleTtsRetry);
         ttsSessions.set(key, session);
         activeTtsProvider = candidate.provider;
         activeTtsLanguage = candidate.language;
@@ -247,7 +257,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     ending = true;
     agentSpeaking = false;
     speechGeneration += 1;
-    markWaiter?.resolve(false);
+    resolveAllMarks(false);
     if (maxTimer) clearTimeout(maxTimer);
     llmAbort?.abort();
     for (const session of ttsSessions.values()) session.close();
@@ -279,7 +289,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     session: TtsLike,
     markName: string,
     generation: number,
-    timeoutMs = 15_000,
+    timeoutMs = 25_000,
   ): Promise<boolean> {
     const delivered = await new Promise<boolean>((resolve) => {
       let done = false;
@@ -305,6 +315,11 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     return played;
   }
 
+  function resolveAllMarks(value: boolean): void {
+    for (const resolve of markWaiters.values()) resolve(value);
+    markWaiters.clear();
+  }
+
   function waitForMark(name: string, timeoutMs: number): Promise<boolean> {
     return new Promise((resolve) => {
       let done = false;
@@ -314,10 +329,10 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
         if (done) return;
         done = true;
         clearTimeout(timer);
-        if (markWaiter?.name === name) markWaiter = null;
+        markWaiters.delete(name);
         resolve(received);
       };
-      markWaiter = { name, resolve: finish };
+      markWaiters.set(name, finish);
       sender.mark(name);
     });
   }
@@ -343,20 +358,30 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     let answer = "";
     let playbackGeneration = 0;
     let shouldEndCall = false;
+    let endingReply = false;
     let endCallMessage: string | null = null;
     let firstTokenAt = 0;
 
     try {
       const chat = deps.chat ?? streamChat;
+      const messages = buildMessages(
+        repeat
+          ? `${systemPrompt}\n\nThe caller used a language you cannot speak. Apologize briefly and ask them to repeat.`
+          : systemPrompt,
+        history,
+        language,
+      );
+      log.info({
+        callId: deps.callId,
+        turnOrder,
+        languageCode: language,
+        systemMessage: messages[0].content,
+        historyMessages: messages.length - 1,
+        repeat,
+      }, "byo llm messages");
       for await (const event of chat({
         llm: deps.llm,
-        messages: buildMessages(
-          repeat
-            ? `${systemPrompt}\n\nThe caller used a language you cannot speak. Apologize briefly and ask them to repeat.`
-            : systemPrompt,
-          history,
-          language,
-        ),
+        messages,
         tools: [END_CALL_TOOL],
         signal: controller.signal,
         fallbacks: deps.llm.fallbackModelIds,
@@ -371,6 +396,13 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
         } else if (event.type === "tool_call" && event.name === "end_call") {
           toolCalls += 1;
           shouldEndCall = true;
+          endingReply = true;
+          tts.cancel();
+          try {
+            sender.clear();
+          } catch {
+            /* socket already gone */
+          }
           try {
             const args = JSON.parse(event.args) as { message?: string };
             endCallMessage = args.message?.trim() || null;
@@ -380,15 +412,17 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
           break;
         }
       }
-      for (const sentence of splitter.flush()) playbackGeneration = speakWith(tts, sentence);
-      const spokenAnswer = sanitizeForSpeech(answer);
-      if (spokenAnswer) {
-        const played = await waitForPlayback(tts, `reply-${turnOrder}`, playbackGeneration);
-        if (!played || controller.signal.aborted || ending) return;
-        history.push({ role: "assistant", content: spokenAnswer });
-        // Give the model the agent half of the dialog so short answers ("yes",
-        // "7pm") transcribe correctly on the next turn.
-        stt?.update({ agentContext: spokenAnswer });
+      if (!endingReply) {
+        for (const sentence of splitter.flush()) playbackGeneration = speakWith(tts, sentence);
+        const spokenAnswer = sanitizeForSpeech(answer);
+        if (spokenAnswer) {
+          const played = await waitForPlayback(tts, `reply-${turnOrder}`, playbackGeneration);
+          if (!played || controller.signal.aborted || ending) return;
+          history.push({ role: "assistant", content: spokenAnswer });
+          // Give the model the agent half of the dialog so short answers ("yes",
+          // "7pm") transcribe correctly on the next turn.
+          stt?.update({ agentContext: spokenAnswer });
+        }
       }
       log.info(
         {
@@ -427,7 +461,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     if (wasSpeaking) bargeIns += 1;
     speechGeneration += 1;
     llmAbort?.abort();
-    markWaiter?.resolve(false);
+    resolveAllMarks(false);
     if (!wasSpeaking) return;
     sender.clear();
     for (const session of ttsSessions.values()) session.cancel();
@@ -541,7 +575,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
       for (const chunk of chunker.push(base64Mulaw)) stt.sendAudio(chunk);
     },
     mark(name) {
-      if (markWaiter?.name === name) markWaiter.resolve(true);
+      markWaiters.get(name)?.(true);
     },
     speechStarted() {
       interruptForSpeech();
@@ -559,6 +593,7 @@ async function defaultOpenTts(
   voice: string,
   onAudio: (base64Mulaw: string) => void,
   onError: (err: Error) => void,
+  onRetry: (attempt: number, status: number, delayMs: number) => void,
 ): Promise<TtsLike> {
   if (candidate.provider === "gemini") {
     return openGeminiTts({
@@ -567,6 +602,7 @@ async function defaultOpenTts(
       voice,
       onAudio,
       onError,
+      onRetry,
     });
   }
   const { language: aaiLanguage } = ttsLanguageFor("assemblyai", candidate.language);

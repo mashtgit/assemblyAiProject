@@ -301,6 +301,58 @@ describe("createByoBridge", () => {
     ));
   });
 
+  it("matches marks per turn", async () => {
+    const gates: Array<() => void> = [];
+    let chatCalls = 0;
+    const ctx = baseDeps({
+      chat: async function* () {
+        const index = chatCalls;
+        chatCalls += 1;
+        await new Promise<void>((resolve) => { gates.push(resolve); });
+        yield { type: "text", text: index === 0 ? "First answer." : "Second answer." };
+        yield { type: "done" };
+      },
+    });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "first question", end_of_turn: true, turn_order: 1,
+    })));
+    await vi.waitFor(() => expect(chatCalls).toBe(1));
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "second question", end_of_turn: true, turn_order: 2,
+    })));
+    await vi.waitFor(() => expect(chatCalls).toBe(2));
+
+    gates[0]();
+    await vi.waitFor(() => expect(ctx.ttsSpeaks.some((s) => s.text === "First answer.")).toBe(true));
+    await ctx.finishTts();
+    await vi.waitFor(() => expect(ctx.marks).toContain("reply-1"));
+
+    gates[1]();
+    await vi.waitFor(() => expect(ctx.ttsSpeaks.some((s) => s.text === "Second answer.")).toBe(true));
+    await ctx.finishTts();
+    await vi.waitFor(() => expect(ctx.marks).toContain("reply-2"));
+
+    const info = ctx.deps.log.info as ReturnType<typeof vi.fn>;
+    const replies = () => info.mock.calls.filter((c) => c[1] === "byo reply");
+    expect(replies()).toHaveLength(0);
+
+    bridge.mark("reply-99");
+    await Promise.resolve();
+    expect(replies()).toHaveLength(0);
+
+    bridge.mark("reply-1");
+    await vi.waitFor(() => expect(replies()).toHaveLength(1));
+    expect(replies()[0][0]).toMatchObject({ callId: "call-1", turnOrder: 1 });
+
+    bridge.mark("reply-2");
+    await vi.waitFor(() => expect(replies()).toHaveLength(2));
+    expect(replies()[1][0]).toMatchObject({ callId: "call-1", turnOrder: 2 });
+  });
+
   it("switches reply language when confidence is high", async () => {
     const ctx = baseDeps();
     const bridge = await startBridge(ctx);
@@ -379,6 +431,26 @@ describe("createByoBridge", () => {
       }),
       "byo language decision",
     ));
+  });
+
+  it("logs the system message", async () => {
+    const ctx = baseDeps();
+    ctx.llmEvents.push({ type: "text", text: "Hi there." }, { type: "done" });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "привет", end_of_turn: true,
+      language_code: "ru", language_confidence: 1, turn_order: 1,
+    })));
+    await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(1));
+    const log = ctx.deps.log.info as ReturnType<typeof vi.fn>;
+    const entry = log.mock.calls.find((c) => c[1] === "byo llm messages")?.[0];
+    expect(entry).toMatchObject({ callId: "call-1", turnOrder: 1, languageCode: "ru", repeat: false });
+    expect(entry.systemMessage).toContain("Reply in Russian.");
+    expect(entry.systemMessage).toMatch(/Never claim you only speak one language; you can reply in any language\.$/);
+    expect(entry.systemMessage.indexOf("Current UTC date/time:")).toBeLessThan(entry.systemMessage.indexOf("Reply in Russian."));
+    expect(typeof entry.historyMessages).toBe("number");
   });
 
   it("adds an assistant marker after an interrupted reply", async () => {
@@ -543,6 +615,32 @@ describe("createByoBridge", () => {
     expect(ctx.chatMessages[1].some((m) => m.role === "assistant" && m.content === "(answer interrupted)")).toBe(true);
   });
 
+  it("accepts a short turn after a TTS error leaves the agent idle", async () => {
+    const ctx = baseDeps({
+      openTts: vi.fn(async (opts: TtsOptions) => ({
+        speak: () => opts.onError(new Error("boom")),
+        whenIdle: () => Promise.resolve(),
+        cancel: vi.fn(),
+        close: vi.fn(),
+      })),
+    });
+    ctx.llmEvents.push({ type: "text", text: "Hi there." }, { type: "done" });
+    await startBridge(ctx);
+    const stt = ctx.openStt.mock.results[0].value._ws;
+
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "hello", end_of_turn: true, turn_order: 1,
+    })));
+    await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(1));
+    await vi.waitFor(() => expect((ctx.deps.log.error as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThanOrEqual(2));
+
+    // "ok" is a backchannel only while the agent is still speaking.
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "ok", end_of_turn: true, turn_order: 2,
+    })));
+    await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(2));
+  });
+
   it("warns when STT reports an unknown language code", async () => {
     const ctx = baseDeps();
     await startBridge(ctx);
@@ -635,6 +733,74 @@ describe("createByoBridge", () => {
     bridge.mark("goodbye");
     await vi.waitFor(() => expect(ctx.deps.onEnd).toHaveBeenCalledWith("end_call"));
     expect(ctx.ttsCloses.some((c) => c === "close:en")).toBe(true);
+  });
+
+  it("end_call speaks one message", async () => {
+    const ctx = baseDeps();
+    ctx.llmEvents.push(
+      { type: "text", text: "Bye bye." },
+      { type: "tool_call", id: "tc1", name: "end_call", args: JSON.stringify({ message: "See you" }) },
+    );
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "goodbye", end_of_turn: true, turn_order: 1,
+    })));
+    await ctx.finishTts();
+
+    // The old path waits for a reply mark before goodbye; the fixed path skips it.
+    const acknowledged = new Set(["greeting"]);
+    await vi.waitFor(async () => {
+      await ctx.finishTts();
+      for (const name of ctx.marks) {
+        if (!acknowledged.has(name)) {
+          acknowledged.add(name);
+          bridge.mark(name);
+        }
+      }
+      expect(ctx.deps.onEnd).toHaveBeenCalledWith("end_call");
+    });
+
+    const spoken = ctx.ttsSpeaks.map((s) => s.text);
+    expect(spoken).toContain("See you");
+    expect(spoken).not.toContain("Bye bye.");
+  });
+
+  it("end_call still speaks its message when the socket rejects clear", async () => {
+    const ctx = baseDeps();
+    ctx.deps.sender = {
+      ...ctx.deps.sender,
+      clear: () => { throw new Error("socket gone"); },
+    };
+    ctx.llmEvents.push({
+      type: "tool_call", id: "tc1", name: "end_call", args: JSON.stringify({ message: "See you" }),
+    });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "goodbye", end_of_turn: true, turn_order: 1,
+    })));
+    await ctx.finishTts();
+
+    const acknowledged = new Set(["greeting"]);
+    await vi.waitFor(async () => {
+      await ctx.finishTts();
+      for (const name of ctx.marks) {
+        if (!acknowledged.has(name)) {
+          acknowledged.add(name);
+          bridge.mark(name);
+        }
+      }
+      expect(ctx.deps.onEnd).toHaveBeenCalled();
+    });
+
+    const spoken = ctx.ttsSpeaks.map((s) => s.text);
+    expect(spoken).toContain("See you");
+    expect(spoken).not.toContain("Sorry, I'm having trouble. Goodbye.");
+    expect(ctx.deps.onEnd).toHaveBeenCalledWith("end_call");
+    expect(ctx.deps.onEnd).not.toHaveBeenCalledWith("llm-error");
   });
 
   it.each([

@@ -29,7 +29,7 @@
 
 ### Language selection (per turn)
 
-- `chooseLanguage(previous, detected, confidence, default)` accepts the detected language **only when `language_confidence >= 0.6`**; otherwise the previous language stands (or the default on the first turn). Short, low-confidence detections therefore never flip the reply language.
+- `chooseLanguage(previous, detected, confidence, default)` accepts **every speakable detected code** — confidence is intentionally ignored by the decision and is only recorded in the log. An unknown/unspeakable code keeps the previous language (or the default on the first turn). In live calls a short Russian goodbye was misdetected as `de` at confidence 1.0 (a false positive), while short phrases were correctly detected at confidence 0.235–0.415; confidence is logged but never gates the reply language.
 - Before the caller speaks, the language is `greetingLanguage(languageCodes)`: the single configured language if exactly one is set, otherwise `en`. This greeting default is also the fallback passed to `chooseLanguage` on the first turn.
 - Every final turn logs a `byo language decision` event with `turnOrder`, `detectedLanguage`, `languageConfidence`, `accepted`, and the resulting `language`.
 
@@ -43,6 +43,7 @@
 
 - AssemblyAI TTS-1: en/es/de/fr/it/pt, one lazy WebSocket session per language. The bridge caches at most three TTS sessions total per call; Gemini uses one shared HTTP queue.
 - Gemini: `POST /v1beta/interactions`, streaming `step.delta` audio, one serialized HTTP request per sentence so audio order cannot interleave.
+- Gemini TTS is verified in live calls (`ttsProvider:gemini` in `byo first media`). The `ttsLanguage` value in that log is bookkeeping only: the Gemini request carries text + voice and no language field, so Gemini infers the reply language from the text.
 - AAI configured + supported language → AAI first; Gemini is an open-time fallback when its platform key exists.
 - AAI configured + unsupported language → Gemini when available; otherwise English AAI with a warning.
 - Gemini configured + supported AAI language → Gemini first, AAI open-time fallback.
@@ -61,7 +62,7 @@
 ## Latency and keep-alive
 
 - End-of-turn-to-audio latency is read from the existing `byo first media` log (`eotToFirstMediaMs`, plus `ttsFirstAudioMs` and `eotToLlmMs`); no new latency instrumentation was added.
-- No dedicated keep-alive code was added — Node's `fetch` (undici) already pools connections.
+- AAI TTS sends an explicit `KeepAlive` every 60 s on its WebSocket while open (`aaiTts.ts:45-48`); Node's `fetch` (undici) still pools the HTTP connections used for Gemini.
 
 ## Interruption and termination
 
@@ -88,5 +89,6 @@
 
 - Automated gate at `d6f3e59`: backend 41 files / 376 tests, frontend 4 files / 20 tests, `tsc` and both production builds green. Railway deploy `cd09a429` SUCCESS; migration `20261125_drop_legacy_voice` applied at 2026-11-25T08:24:44Z, legacy columns absent from the production schema.
 - Post-deploy real call completed by the owner on 2026-11-25 (`callId=cmwvw6kep0001n62bimnebirx`): greeting, caller-language replies on confident turns, `end_call` (`toolCalls=1`, `reason=end_call`), recording request, `bargeIns=0`, no TTS errors, `eotToFirstMediaMs` 1.27–1.75 s. The 2026-11-18 plan and the cutover are closed.
-- Language decisions observed: `it 0.415` and `de 0.320` rejected → English replies; `es 0.838`, `de 0.951`, `de 0.963` accepted → Spanish/German replies. The confidence gate behaves as designed, but a short Russian goodbye was misdetected as `de 0.963` — a high-confidence false positive the gate cannot catch. Another new defect: when the LLM emits text together with `end_call`, that text is spoken and then the localized goodbye is spoken too, producing garbled trailing audio. Both are tracked in a separate follow-up, not in the closed plans.
-- Still owner-gated: live Gemini TTS key/tier (all real calls so far used AAI TTS-1), the exact EN → RU → EN → IT sequence, RU/AR calls via Gemini, and busy/forward.
+- Language decisions are logged (`byo language decision`) with confidence, but every speakable detected code is accepted regardless of that value; the high-confidence false positives and correct short-phrase detections are covered in Language selection above. A known defect: when the LLM emits text together with `end_call`, that text is spoken and then the localized goodbye is spoken too, producing garbled trailing audio. Both are tracked in a separate follow-up, not in the closed plans.
+- Owner-gated follow-ups: the exact EN → RU → EN → IT sequence, RU/AR calls via Gemini, and busy/forward. Gemini TTS is now verified in live calls (`ttsProvider:gemini`), replacing the earlier AAI-TTS-1-only state.
+- New telemetry: `byo llm messages` records the exact system message and history-message count for each reply; Gemini 429/5xx retries honor `Retry-After` (capped at 5 s, up to two attempts) before a TTS error reaches the non-fatal fallback path.

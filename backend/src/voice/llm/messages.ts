@@ -1,4 +1,4 @@
-import { languageName } from "../language.js";
+import { languageName, type LanguageDecision } from "../language.js";
 import type { ChatMessage } from "./chat.js";
 
 const MAX_HISTORY_MESSAGES = 30;
@@ -18,7 +18,7 @@ export function buildMessages(
   opts?: {
     detectedCode?: string | null;
     supportedCodes?: string[];
-    reason?: "detected" | "unsupported" | "unclear" | "fallback";
+    reason?: LanguageDecision["reason"];
   },
 ): ChatMessage[] {
   const selected: ChatMessage[] = [];
@@ -34,7 +34,7 @@ export function buildMessages(
   const cleanPrompt = systemPrompt.split("\n").filter((line) => !LANGUAGE_DIRECTIVE.test(line)).join("\n").trim();
   const detected = languageName(opts?.detectedCode);
   const target = languageName(languageCode);
-  const codes = opts?.supportedCodes ?? [];
+  const codes = (opts?.supportedCodes ?? []).map((code) => code.toLowerCase());
   const supportedList = codes.length === 0
     ? "all languages detected by speech-to-text"
     : [...codes.map(languageName), ...(codes.includes("en") ? [] : ["English"])].join(", ");

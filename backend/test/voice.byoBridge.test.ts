@@ -530,6 +530,34 @@ describe("createByoBridge", () => {
     expect(opts.languageCodes).toEqual([]);
   });
 
+  it("does not steer STT for a single-language agent and rejects other languages as unsupported", async () => {
+    const ctx = baseDeps({
+      agent: {
+        name: "support", systemPrompt: "You are helpful.", greeting: "Hello!",
+        voice: null, languageCodes: ["en"], keyterms: [], maxDurationSeconds: 180,
+      },
+    });
+    ctx.llmEvents.push({ type: "text", text: "English reply." }, { type: "done" });
+    const bridge = await startBridge(ctx);
+    const opts = ctx.openStt.mock.calls[0][0];
+    expect(opts.languageCodes).toEqual([]);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "привет", end_of_turn: true,
+      language_code: "ru", language_confidence: 0.9, turn_order: 1,
+    })));
+    await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(1));
+    expect(ctx.chatMessages[0][0].content).toContain("Reply in English.");
+    await vi.waitFor(() => expect(ctx.ttsSpeaks).toContainEqual({ language: "en", text: "English reply." }));
+    expect(ctx.deps.log.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        detectedLanguage: "ru", reason: "unsupported", language: "en", repeat: false,
+      }),
+      "byo language decision",
+    );
+  });
+
   it("omits expected languages from the STT prompt when the agent has none", async () => {
     const ctx = baseDeps({
       agent: {

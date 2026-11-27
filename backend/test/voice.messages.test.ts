@@ -107,6 +107,24 @@ describe("buildMessages", () => {
     expect(content).toContain("If it is clearly in a language outside the supported set, reply in English.");
     expect(content).not.toContain("The caller is speaking");
   });
+
+  it("keeps the reply target independent from a mixed-language caller hint", () => {
+    const content = buildMessages("prompt", [], "it", new Date("2026-11-27T12:00:00Z"), {
+      detectedCode: "ru", supportedCodes: ["en", "it"], reason: "detected",
+    })[0].content;
+    expect(content).toContain("The speech-to-text hint for the caller's last message is Russian.");
+    expect(content).toContain("Reply in Italian.");
+    expect(content).not.toContain("The caller is speaking");
+    expect(content.match(/Russian/g)).toHaveLength(1); // only the variable-driven hint, never hardcoded
+  });
+
+  it("normalizes uppercase supported codes before the English dedup", () => {
+    const content = buildMessages("prompt", [], "en", new Date("2026-11-27T12:00:00Z"), {
+      supportedCodes: ["EN", "RU"],
+    })[0].content;
+    expect(content).toContain("Supported reply languages: English, Russian.");
+  });
+
   it("adds a clarification sentence for an unclear turn", () => {
     const content = buildMessages("prompt", [], "ru", new Date("2026-11-27T12:00:00Z"), {
       detectedCode: "it", supportedCodes: ["en", "ru"], reason: "unclear",

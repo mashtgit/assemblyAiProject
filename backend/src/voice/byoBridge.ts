@@ -360,7 +360,10 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
       log.error({ callId: deps.callId, err: String(err) }, "TTS session failed");
       return null;
     });
-    if (!tts || ending) return;
+    if (!tts || ending) {
+      log.info({ callId: deps.callId, turnOrder, reason: ending ? "ending" : "tts-unavailable" }, "byo reply skipped");
+      return;
+    }
 
     const splitter = new SentenceSplitter();
     let answer = "";
@@ -425,11 +428,16 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
         const spokenAnswer = sanitizeForSpeech(answer);
         if (spokenAnswer) {
           const played = await waitForPlayback(tts, `reply-${turnOrder}`, playbackGeneration);
-          if (!played || controller.signal.aborted || ending) return;
+          if (!played || controller.signal.aborted || ending) {
+            log.info({ callId: deps.callId, turnOrder, reason: "interrupted" }, "byo reply skipped");
+            return;
+          }
           history.push({ role: "assistant", content: spokenAnswer });
           // Give the model the agent half of the dialog so short answers ("yes",
           // "7pm") transcribe correctly on the next turn.
           stt?.update({ agentContext: spokenAnswer });
+        } else {
+          log.info({ callId: deps.callId, turnOrder, reason: "empty-answer" }, "byo reply skipped");
         }
       }
       log.info(
@@ -500,6 +508,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     log.info({
       callId: deps.callId,
       turnOrder: turn.turnOrder,
+      transcript: text,
       detectedLanguage: turn.languageCode,
       languageConfidence: turn.languageConfidence,
       accepted: decision.accepted,

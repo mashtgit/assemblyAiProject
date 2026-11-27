@@ -465,6 +465,21 @@ describe("createByoBridge", () => {
     ));
   });
 
+  it("logs the STT transcript in the language decision", async () => {
+    const ctx = baseDeps();
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "привет", end_of_turn: true,
+      language_code: "ru", language_confidence: 0.9, turn_order: 1,
+    })));
+    expect(ctx.deps.log.info).toHaveBeenCalledWith(
+      expect.objectContaining({ callId: "call-1", turnOrder: 1, transcript: "привет" }),
+      "byo language decision",
+    );
+  });
+
   it("logs the system message", async () => {
     const ctx = baseDeps({
       agent: {
@@ -908,6 +923,22 @@ describe("createByoBridge", () => {
       expect.objectContaining({ callId: "call-1" }),
       "Greeting TTS unavailable; continuing call without greeting audio",
     );
+  });
+
+  it("logs a skipped reply when TTS cannot open", async () => {
+    const ctx = baseDeps({
+      openTts: vi.fn(async () => { throw new Error("TTS unavailable"); }),
+    });
+    const bridge = createByoBridge(ctx.deps);
+    await bridge.start();
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "hello", end_of_turn: true, turn_order: 1,
+    })));
+    await vi.waitFor(() => expect(ctx.deps.log.info).toHaveBeenCalledWith(
+      { callId: "call-1", turnOrder: 1, reason: "tts-unavailable" },
+      "byo reply skipped",
+    ));
   });
 
   it("refuses a configured Gemini pipeline when the platform key is missing", async () => {

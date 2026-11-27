@@ -8,13 +8,27 @@ export type GeminiTts = {
   close(): void;
 };
 
+function retryAfterFromHeader(value: string | null): number | null {
+  const seconds = value ? Number(value.trim()) : NaN;
+  return Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : null;
+}
+
+function retryAfterFromBody(body: string): number | null {
+  const match = /retry\s+in\s+(\d+(?:\.\d+)?)\s*s/i.exec(body);
+  return match ? Number(match[1]) * 1000 : null;
+}
+
 export class GeminiTtsError extends Error {
+  readonly retryAfterMs: number | null;
+
   constructor(
     public readonly status: number,
     public readonly body: string,
+    retryAfterMs: number | null = null,
   ) {
     super(`Gemini TTS ${status}: ${body.slice(0, 200)}`);
     this.name = "GeminiTtsError";
+    this.retryAfterMs = retryAfterMs ?? retryAfterFromBody(body);
   }
 }
 
@@ -50,6 +64,60 @@ export function openGeminiTts(opts: GeminiTtsOpts): GeminiTts {
     for (const resolve of idleWaiters.splice(0)) resolve();
   }
 
+  async function synthesize(text: string, controller: AbortController): Promise<void> {
+    const res = await fetchImpl(baseUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-goog-api-key": opts.apiKey },
+      body: JSON.stringify({
+        model: opts.model,
+        input: [{ type: "user_input", content: [{ type: "text", text }] }],
+        response_format: { type: "audio", mime_type: "audio/mulaw", sample_rate: 8000 },
+        generation_config: { speech_config: [{ voice: opts.voice }] },
+        stream: true,
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok || !res.body) {
+      throw new GeminiTtsError(
+        res.status,
+        await res.text().catch(() => ""),
+        retryAfterFromHeader(res.headers.get("retry-after")),
+      );
+    }
+    const decoder = new TextDecoder();
+    let buf = "";
+    let gotAudio = false;
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      buf += decoder.decode(chunk, { stream: true });
+      let sep: number;
+      while ((sep = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, sep).trim();
+        buf = buf.slice(sep + 1);
+        if (!line.startsWith("data:")) continue;
+        const data = line.slice(5).trim();
+        if (!data || data === "[DONE]") continue;
+        let evt: { event_type?: string; delta?: { type?: string; data?: string } };
+        try {
+          evt = JSON.parse(data);
+        } catch {
+          continue;
+        }
+        const error = geminiStreamError(evt as Record<string, unknown>);
+        if (error) throw new GeminiTtsError(res.status, error);
+        const audio = evt.event_type === "step.delta" && evt.delta?.type === "audio"
+          ? evt.delta.data
+          : undefined;
+        if (audio && !controller.signal.aborted) {
+          gotAudio = true;
+          opts.onAudio(audio);
+        }
+      }
+    }
+    if (!gotAudio && !controller.signal.aborted && !closed) {
+      throw new GeminiTtsError(res.status, "stream returned no audio");
+    }
+  }
+
   async function drain(): Promise<void> {
     if (running || closed) return;
     running = true;
@@ -58,50 +126,20 @@ export function openGeminiTts(opts: GeminiTtsOpts): GeminiTts {
       const controller = new AbortController();
       current = controller;
       try {
-        const res = await fetchImpl(baseUrl, {
-          method: "POST",
-          headers: { "content-type": "application/json", "x-goog-api-key": opts.apiKey },
-          body: JSON.stringify({
-            model: opts.model,
-            input: [{ type: "user_input", content: [{ type: "text", text }] }],
-            response_format: { type: "audio", mime_type: "audio/mulaw", sample_rate: 8000 },
-            generation_config: { speech_config: [{ voice: opts.voice }] },
-            stream: true,
-          }),
-          signal: controller.signal,
-        });
-        if (!res.ok || !res.body) throw new GeminiTtsError(res.status, await res.text().catch(() => ""));
-        const decoder = new TextDecoder();
-        let buf = "";
-        let gotAudio = false;
-        for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
-          buf += decoder.decode(chunk, { stream: true });
-          let sep: number;
-          while ((sep = buf.indexOf("\n")) >= 0) {
-            const line = buf.slice(0, sep).trim();
-            buf = buf.slice(sep + 1);
-            if (!line.startsWith("data:")) continue;
-            const data = line.slice(5).trim();
-            if (!data || data === "[DONE]") continue;
-            let evt: { event_type?: string; delta?: { type?: string; data?: string } };
-            try {
-              evt = JSON.parse(data);
-            } catch {
-              continue;
-            }
-            const error = geminiStreamError(evt as Record<string, unknown>);
-            if (error) throw new GeminiTtsError(res.status, error);
-            const audio = evt.event_type === "step.delta" && evt.delta?.type === "audio"
-              ? evt.delta.data
-              : undefined;
-            if (audio && !controller.signal.aborted) {
-              gotAudio = true;
-              opts.onAudio(audio);
-            }
+        for (let attempt = 0; ; attempt += 1) {
+          try {
+            await synthesize(text, controller);
+            break;
+          } catch (err) {
+            const retryable = err instanceof GeminiTtsError
+              && (err.status === 429 || err.status >= 500)
+              && attempt < 2;
+            if (!retryable || controller.signal.aborted || closed) throw err;
+            // A 24 s Retry-After still fits the reply's playback budget once capped.
+            const delay = Math.min(err.retryAfterMs ?? 1000, 5000);
+            await new Promise<void>((resolve) => setTimeout(resolve, delay));
+            if (controller.signal.aborted || closed) break;
           }
-        }
-        if (!gotAudio && !controller.signal.aborted && !closed) {
-          throw new GeminiTtsError(res.status, "stream returned no audio");
         }
       } catch (err) {
         if (!controller.signal.aborted) opts.onError?.(err as Error);

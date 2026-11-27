@@ -563,6 +563,32 @@ describe("createByoBridge", () => {
     expect(ctx.chatMessages[1].some((m) => m.role === "assistant" && m.content === "(answer interrupted)")).toBe(true);
   });
 
+  it("accepts a short turn after a TTS error leaves the agent idle", async () => {
+    const ctx = baseDeps({
+      openTts: vi.fn(async (opts: TtsOptions) => ({
+        speak: () => opts.onError(new Error("boom")),
+        whenIdle: () => Promise.resolve(),
+        cancel: vi.fn(),
+        close: vi.fn(),
+      })),
+    });
+    ctx.llmEvents.push({ type: "text", text: "Hi there." }, { type: "done" });
+    await startBridge(ctx);
+    const stt = ctx.openStt.mock.results[0].value._ws;
+
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "hello", end_of_turn: true, turn_order: 1,
+    })));
+    await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(1));
+    await vi.waitFor(() => expect((ctx.deps.log.error as ReturnType<typeof vi.fn>).mock.calls.length).toBeGreaterThanOrEqual(2));
+
+    // "ok" is a backchannel only while the agent is still speaking.
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "ok", end_of_turn: true, turn_order: 2,
+    })));
+    await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(2));
+  });
+
   it("warns when STT reports an unknown language code", async () => {
     const ctx = baseDeps();
     await startBridge(ctx);

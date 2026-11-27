@@ -152,7 +152,10 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     log.error({ callId: deps.callId, err }, `TTS runtime error: ${String(err)}`);
     // A failed session's whenIdle() settles with an empty queue. Invalidate the
     // in-flight playback so its answer is never marked or committed as heard.
+    // The agent is idle again, so short caller turns must not be filtered as
+    // backchannels while no audio is playing.
     speechGeneration += 1;
+    agentSpeaking = false;
     markWaiter?.resolve(false);
     for (const [key, session] of ttsSessions) {
       if (key.startsWith(`${provider}:`)) {
@@ -279,7 +282,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     session: TtsLike,
     markName: string,
     generation: number,
-    timeoutMs = 15_000,
+    timeoutMs = 25_000,
   ): Promise<boolean> {
     const delivered = await new Promise<boolean>((resolve) => {
       let done = false;

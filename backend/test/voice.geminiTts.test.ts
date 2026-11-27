@@ -112,6 +112,48 @@ describe("openGeminiTts", () => {
     expect(err.message).toMatch(/401.*unauthorized/);
   });
 
+  it("retries a 429 once using Retry-After and then streams audio", async () => {
+    const fetchImpl = vi.fn()
+      .mockResolvedValueOnce(new Response("rate limited", { status: 429, headers: { "retry-after": "0" } }))
+      .mockResolvedValueOnce(new Response(sseBody([JSON.stringify({
+        event_type: "step.delta", delta: { type: "audio", data: "AA==" },
+      })])));
+    const onAudio = vi.fn(); const onError = vi.fn();
+    const tts = openGeminiTts({ apiKey: "k", model: "m", voice: "Kore", onAudio, onError, fetchImpl });
+    tts.speak("hello");
+    await tts.whenIdle();
+
+    expect(fetchImpl).toHaveBeenCalledTimes(2);
+    expect(onAudio).toHaveBeenCalledWith("AA==");
+    expect(onError).not.toHaveBeenCalled();
+  });
+
+  it("does not retry a 403", async () => {
+    const fetchImpl = vi.fn().mockResolvedValue(new Response("forbidden", { status: 403 }));
+    const onError = vi.fn();
+    const tts = openGeminiTts({ apiKey: "k", model: "m", voice: "Kore", onAudio: vi.fn(), onError, fetchImpl });
+    tts.speak("hello");
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce());
+    expect(fetchImpl).toHaveBeenCalledTimes(1);
+  });
+
+  it("stops after two retries and reports the error once", async () => {
+    const fetchImpl = vi.fn(() => Promise.resolve(
+      new Response("rate limited", { status: 429, headers: { "retry-after": "0" } }),
+    ));
+    const onError = vi.fn();
+    const tts = openGeminiTts({ apiKey: "k", model: "m", voice: "Kore", onAudio: vi.fn(), onError, fetchImpl });
+    tts.speak("hello");
+    await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce());
+    expect(fetchImpl).toHaveBeenCalledTimes(3);
+  });
+
+  it("keeps retryAfterMs from the header or a retry-in phrase", () => {
+    expect(new GeminiTtsError(429, "rate limited", 3000).retryAfterMs).toBe(3000);
+    expect(new GeminiTtsError(429, "resource exhausted, retry in 24s").retryAfterMs).toBe(24_000);
+    expect(new GeminiTtsError(403, "forbidden").retryAfterMs).toBeNull();
+  });
+
   it("forwards an HTTP 200 error event to onError and emits no audio", async () => {
     const onAudio = vi.fn();
     const onError = vi.fn();

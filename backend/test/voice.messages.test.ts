@@ -129,7 +129,7 @@ describe("buildMessages", () => {
     const content = buildMessages("prompt", [], "ru", new Date("2026-11-27T12:00:00Z"), {
       detectedCode: "it", supportedCodes: ["en", "ru"], reason: "unclear",
     })[0].content;
-    expect(content).toContain("The speech-to-text result was short and uncertain");
+    expect(content).toContain("The speech-to-text result was uncertain");
     expect(content).toContain("ask them to repeat");
   });
 });

@@ -455,8 +455,12 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
         "byo reply",
       );
     } catch (err) {
-      if (controller.signal.aborted || ending) return;
+      if (controller.signal.aborted || ending) {
+        log.info({ callId: deps.callId, turnOrder, reason: "interrupted" }, "byo reply skipped");
+        return;
+      }
       log.error({ callId: deps.callId, err: String(err) }, "LLM reply failed");
+      log.info({ callId: deps.callId, turnOrder, reason: "llm-error" }, "byo reply skipped");
       const generation = speakWith(tts, "Sorry, I'm having trouble. Goodbye.");
       await waitForPlayback(tts, `error-${turnOrder}`, generation, 8000);
       teardown("llm-error");

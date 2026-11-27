@@ -434,7 +434,7 @@ describe("createByoBridge", () => {
       language_code: "it", language_confidence: 0.235, turn_order: 1,
     })));
     await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(1));
-    expect(ctx.chatMessages[0][0].content).toContain("short and uncertain");
+    expect(ctx.chatMessages[0][0].content).toContain("The speech-to-text result was uncertain");
     expect(ctx.deps.log.info).toHaveBeenCalledWith(
       expect.objectContaining({ detectedLanguage: "it", reason: "unclear", repeat: true, language: "en" }),
       "byo language decision",
@@ -796,6 +796,30 @@ describe("createByoBridge", () => {
     expect(ctx.clears).not.toContain("clear");
   });
 
+  it("logs a skipped reply when barge-in aborts LLM streaming", async () => {
+    let llmSignal: AbortSignal | null = null;
+    const ctx = baseDeps({
+      chat: async function* (opts: { signal: AbortSignal }) {
+        llmSignal = opts.signal;
+        yield { type: "text", text: "A long answer. " };
+        await new Promise<void>((resolve) => opts.signal.addEventListener("abort", () => resolve(), { once: true }));
+        throw new Error("fetch aborted");
+      },
+    });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "tell me", end_of_turn: true, turn_order: 1,
+    })));
+    await vi.waitFor(() => expect(llmSignal).not.toBeNull());
+    bridge.speechStarted();
+    await vi.waitFor(() => expect(ctx.deps.log.info).toHaveBeenCalledWith(
+      { callId: "call-1", turnOrder: 1, reason: "interrupted" },
+      "byo reply skipped",
+    ));
+  });
+
   it("end_call tool_call → goodbye + teardown", async () => {
     const ctx = baseDeps();
     ctx.llmEvents.push({
@@ -938,6 +962,46 @@ describe("createByoBridge", () => {
     await vi.waitFor(() => expect(ctx.deps.log.info).toHaveBeenCalledWith(
       { callId: "call-1", turnOrder: 1, reason: "tts-unavailable" },
       "byo reply skipped",
+    ));
+  });
+
+  it("logs a skipped reply when the LLM returns no spoken answer", async () => {
+    const ctx = baseDeps();
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "hello", end_of_turn: true, turn_order: 1,
+    })));
+    await vi.waitFor(() => expect(ctx.deps.log.info).toHaveBeenCalledWith(
+      { callId: "call-1", turnOrder: 1, reason: "empty-answer" },
+      "byo reply skipped",
+    ));
+    expect(ctx.deps.log.info).toHaveBeenCalledWith(
+      expect.objectContaining({ callId: "call-1", turnOrder: 1 }),
+      "byo reply",
+    );
+  });
+
+  it("logs a skipped reply when the LLM stream fails", async () => {
+    const ctx = baseDeps({
+      chat: async function* () {
+        throw new Error("LLM unavailable");
+      },
+    });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "hello", end_of_turn: true, turn_order: 1,
+    })));
+    await vi.waitFor(() => expect(ctx.deps.log.info).toHaveBeenCalledWith(
+      { callId: "call-1", turnOrder: 1, reason: "llm-error" },
+      "byo reply skipped",
+    ));
+    await vi.waitFor(() => expect(ctx.deps.log.error).toHaveBeenCalledWith(
+      { callId: "call-1", err: "Error: LLM unavailable" },
+      "LLM reply failed",
     ));
   });
 

@@ -28,7 +28,7 @@ describe("language", () => {
     expect(ttsVoiceFor("gemini", "aai-giada", "it")).toBe("Kore");
   });
 
-  it("replies in the detected language even when confidence is low", () => {
+  it("keeps a confident detected language but asks to repeat on low confidence", () => {
     expect(chooseLanguage("ru", "de", 0.464, "en", ["de", "ru"], "Welcher Tag ist heute?"))
       .toEqual({ code: "de", accepted: true, repeat: false, reason: "detected" });
     expect(chooseLanguage("ru", "it", 0.2, "en", [], "Ciao, come stai oggi?"))
@@ -61,12 +61,17 @@ describe("language", () => {
   });
 
   it("marks a long low-confidence utterance unclear", () => {
-    expect(chooseLanguage("es", "es", 0.233, "en", [], "Che giorno Ã¨ oggi?"))
+    expect(chooseLanguage("es", "es", 0.233, "en", [], "Che giorno è oggi?"))
       .toEqual({ code: "es", accepted: false, repeat: true, reason: "unclear" });
   });
   it("keeps a long utterance with confidence above 0.30 detected", () => {
     expect(chooseLanguage("de", "de", 0.334, "en", [], "Wo liegt die Stadt Minsk?"))
       .toEqual({ code: "de", accepted: true, repeat: false, reason: "detected" });
+  });
+
+  it("marks a short utterance unclear just below 0.35", () => {
+    expect(chooseLanguage("ru", "it", 0.334, "en", ["en", "ru"], "Cavie"))
+      .toEqual({ code: "ru", accepted: false, repeat: true, reason: "unclear" });
   });
 
   it("supports all speakable languages when the supported set is empty", () => {

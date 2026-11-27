@@ -47,7 +47,7 @@ export function buildMessages(
     "If you cannot understand the meaning, ask the caller to repeat or clarify instead of guessing.",
   ];
   if (opts?.reason === "unclear") {
-    sentences.push("The speech-to-text result was short and uncertain; if the caller's words do not make sense, ask them to repeat.");
+    sentences.push("The speech-to-text result was uncertain; if the caller's words do not make sense, ask them to repeat.");
   }
   sentences.push("Never claim you only speak one language; you can reply in any language.");
   const instruction = sentences.join(" ");

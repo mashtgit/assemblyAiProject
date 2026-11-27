@@ -16,6 +16,8 @@ const { mockPrisma } = vi.hoisted(() => ({
 vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
 
 const apps: ReturnType<typeof Fastify>[] = [];
+const sockets: WebSocket[] = [];
+const serverSockets: WebSocket[] = [];
 
 async function openSocket(path = "/media-stream"): Promise<WebSocket> {
   const app = Fastify();
@@ -28,6 +30,7 @@ async function openSocket(path = "/media-stream"): Promise<WebSocket> {
     } as Config,
   });
   await app.listen({ host: "127.0.0.1", port: 0 });
+  app.websocketServer.on("connection", (serverSocket) => serverSockets.push(serverSocket));
   apps.push(app);
   const { port } = app.server.address() as AddressInfo;
   const socket = new WebSocket(`ws://127.0.0.1:${port}${path}`);
@@ -35,6 +38,7 @@ async function openSocket(path = "/media-stream"): Promise<WebSocket> {
     socket.once("open", resolve);
     socket.once("error", reject);
   });
+  sockets.push(socket);
   return socket;
 }
 
@@ -44,7 +48,22 @@ function closed(socket: WebSocket): Promise<{ code: number; reason: string }> {
   });
 }
 
+function closeSettled(socket: WebSocket): Promise<void> {
+  if (socket.readyState === WebSocket.CLOSED) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, 1000);
+    socket.once("close", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+  });
+}
+
 afterEach(async () => {
+  await Promise.all([...sockets.splice(0), ...serverSockets.splice(0)].map(async (socket) => {
+    if (socket.readyState !== WebSocket.CLOSED) socket.close();
+    await closeSettled(socket);
+  }));
   while (apps.length) await apps.pop()?.close();
   vi.clearAllMocks();
 });

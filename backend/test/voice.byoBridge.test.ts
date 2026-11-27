@@ -387,7 +387,6 @@ describe("createByoBridge", () => {
     })));
     await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(1));
     expect(ctx.chatMessages[0][0].content).toContain("Reply in Russian.");
-    await finishPlayback(ctx, bridge, "reply-1");
 
     stt.emit("message", Buffer.from(JSON.stringify({
       type: "Turn", transcript: "Welcher Tag ist heute?", end_of_turn: true,

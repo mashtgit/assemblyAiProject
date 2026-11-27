@@ -1,7 +1,7 @@
 # Voice runtime — implemented behavior
 
 > **Single source of truth for voice.** Closed plans in `docs/superpowers/plans/` are short archive stubs; full historical text is in git (`git show d6f3e59:<path>`). Read this file first — you do not need the plans for current behavior.
-> **Status:** BYO-only cutover deployed and verified 2026-11-25 (`d6f3e59`); real call passed. Voice plans 18/22/25.11 are closed. Owner-gated remains: EN → RU → EN → IT.
+> **Status:** BYO-only cutover deployed and verified 2026-11-25 (`d6f3e59`). Language-policy and call-observability fixes deployed 2026-11-27 (`3d3dbb6`, `e1bdd03`; Railway + Cloudflare Pages auto-deploy). Voice plans 18/22/25.11 and the three 27.11 plans are closed. Owner-gated: EN → RU → EN → IT control sequence and a post-deploy verification call.
 > **Scope:** BYO cascade only — the AssemblyAI Voice Agent API and the legacy engine are removed. Code rollback = `git revert` + redeploy; DB rollback = restore a pre-migration backup (columns + data) before redeploying reverted code. Migration `20261125_drop_legacy_voice` is already applied in production (08:24 UTC 25.11).
 
 ## Engine selection and Activate
@@ -92,7 +92,7 @@
 ## Verification boundary
 
 - Automated gate at `d6f3e59`: backend 41 files / 376 tests, frontend 4 files / 20 tests, `tsc` and both production builds green. Railway deploy `cd09a429` SUCCESS; migration `20261125_drop_legacy_voice` applied at 2026-11-25T08:24:44Z, legacy columns absent from the production schema.
-- Current gate (this fix wave, after `27ca1be`): backend 41 files / 390 tests, `npx tsc --noEmit` clean.
+- Current gate at `e1bdd03`: backend 41 files / 407 tests, `npx tsc --noEmit` clean, frontend build green, GitHub Actions green, Railway deploy `43128538` SUCCESS, Cloudflare Pages deploy success.
 - Post-deploy real call completed by the owner on 2026-11-25 (`callId=cmwvw6kep0001n62bimnebirx`): greeting, caller-language replies on confident turns, `end_call` (`toolCalls=1`, `reason=end_call`), recording request, `bargeIns=0`, no TTS errors, `eotToFirstMediaMs` 1.27–1.75 s. The 2026-11-18 plan and the cutover are closed.
 - Language decisions are logged (`byo language decision`) with the raw transcript, confidence, decision reason and repeat flag; low confidence marks a turn `unclear` regardless of length and never vetoes a supported detected language (see Language selection above). Raw caller transcripts are logged in the clear for call diagnosis; this is owner-accepted, with PII and retention handled at the log store. A former defect spoke both the LLM text accompanying `end_call` and the localized goodbye, producing garbled trailing audio; it is fixed in this branch (`9dd3969`, `cab6b61`) — one message is spoken.
 - A reply that does not reach the caller emits `byo reply skipped` with `{ callId, turnOrder, reason }`; reasons are `tts-unavailable`, `interrupted` (barge-in/abort), `empty-answer`, `ending`, and `llm-error`. An `empty-answer` turn also emits a normal `byo reply` event, so analysts must filter on the skip reason rather than counting `byo reply` alone.

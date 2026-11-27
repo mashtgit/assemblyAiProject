@@ -53,7 +53,7 @@ assemblyai/
 - **STT:** `assemblyai-stt-3-7-realtime-agent`, `pcm_mulaw`/8000, `mode=balanced`, `language_detection=true`.
 - **LLM:** LLM Gateway (`gemini-3.6-flash` по умолчанию) или custom OpenAI-compatible. `managed` удалён.
 - **TTS:** default `assemblyai-tts-1` (EN/ES/DE/FR/IT/PT); custom Gemini `gemini-3.8-flash-tts` (130 языков, `audio/mulaw` 8k) — платформенная модель CallMax; ключ хранится в Railway `GEMINI_PLATFORM_API`, в БД и в API его нет.
-- **Язык:** определяется по последней финальной реплике; для AAI TTS — отдельная сессия на язык.
+- **Язык:** STT определяет любой язык реплики без стеринга; поддерживаемый язык = ответ на нём, неподдерживаемый → English, неясная речь → просьба повторить. `languageCodes` агента — это множество поддерживаемых языков ответа (пусто = все). Для AAI TTS — отдельная сессия на язык.
 - **Activate:** только локально валидирует runtime/LLM/TTS и переводит агента в `active`; ничего не создаёт и не обновляет во внешнем API. Любое редактирование active-агента возвращает его в `draft` и требует повторного Activate.
 - **Media Stream auth:** TwiML передаёт подписанный ограниченный по времени call-token в `start.customParameters`; WebSocket не принимает аудио без валидного token + `callId` + `agentId`.
 - **Откат:** `git revert` + redeploy; отдельного legacy-движка и kill switch больше нет.

@@ -22,6 +22,7 @@ export type LanguageDecision = {
   code: string;
   accepted: boolean;
   repeat: boolean;
+  reason: "detected" | "unsupported" | "unclear" | "fallback";
 };
 
 // True when either TTS provider can synthesize the language. Gemini accepts any
@@ -31,22 +32,31 @@ export function canSpeakLanguage(code: string | null): boolean {
   return isAaiTtsLanguage(code) || code in LANGUAGE_NAMES;
 }
 
-// Confidence is logged at the call site but never vetoes a speakable language:
-// the agent answers in whatever language the caller just used. An unspeakable
-// language gets a "please repeat" in the previous language (English first turn).
+// Detect every language; reply in it when speakable and supported, otherwise
+// reply in English. Only short, low-confidence turns ask the caller to repeat:
+// confidence never vetoes a supported language.
 export function chooseLanguage(
   previous: string,
   detected: string | null,
-  _confidence: number | null,
+  confidence: number | null,
   defaultCode: string,
+  supportedCodes: string[] = [],
+  transcript = "",
 ): LanguageDecision {
-  if (detected && canSpeakLanguage(detected)) {
-    return { code: detected, accepted: true, repeat: false };
+  const spoken = transcript.replace(/[^\p{L}\p{N}]/gu, "");
+  if (confidence !== null && confidence < 0.35 && spoken.length < 12) {
+    return { code: previous || defaultCode, accepted: false, repeat: true, reason: "unclear" };
   }
-  const fallback = previous || defaultCode;
-  return detected
-    ? { code: fallback, accepted: false, repeat: true }
-    : { code: fallback, accepted: false, repeat: false };
+  if (detected) {
+    const speakable = canSpeakLanguage(detected);
+    const supported = speakable && (
+      supportedCodes.length === 0 || detected === "en" || supportedCodes.includes(detected)
+    );
+    return supported
+      ? { code: detected, accepted: true, repeat: false, reason: "detected" }
+      : { code: "en", accepted: false, repeat: false, reason: "unsupported" };
+  }
+  return { code: previous || defaultCode, accepted: false, repeat: false, reason: "fallback" };
 }
 
 // The language the greeting is spoken in before the caller says anything.

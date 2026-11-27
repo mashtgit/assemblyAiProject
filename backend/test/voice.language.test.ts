@@ -28,11 +28,11 @@ describe("language", () => {
     expect(ttsVoiceFor("gemini", "aai-giada", "it")).toBe("Kore");
   });
 
-  it("replies in the detected language even when confidence is low", () => {
+  it("keeps a confident detected language but asks to repeat on low confidence", () => {
     expect(chooseLanguage("ru", "de", 0.464, "en", ["de", "ru"], "Welcher Tag ist heute?"))
       .toEqual({ code: "de", accepted: true, repeat: false, reason: "detected" });
     expect(chooseLanguage("ru", "it", 0.2, "en", [], "Ciao, come stai oggi?"))
-      .toEqual({ code: "it", accepted: true, repeat: false, reason: "detected" });
+      .toEqual({ code: "ru", accepted: false, repeat: true, reason: "unclear" });
     expect(chooseLanguage("en", "ru", 0.87, "en", ["en", "ru"], "привет, как дела?"))
       .toEqual({ code: "ru", accepted: true, repeat: false, reason: "detected" });
     expect(chooseLanguage("en", "sk", 0.8, "en", ["en", "sk"], "Ako sa máš?"))
@@ -58,6 +58,20 @@ describe("language", () => {
       .toEqual({ code: "ru", accepted: false, repeat: true, reason: "unclear" });
     expect(chooseLanguage("", "it", 0.235, "de", [], "Cavie"))
       .toEqual({ code: "de", accepted: false, repeat: true, reason: "unclear" });
+  });
+
+  it("marks a long low-confidence utterance unclear", () => {
+    expect(chooseLanguage("es", "es", 0.233, "en", [], "Che giorno è oggi?"))
+      .toEqual({ code: "es", accepted: false, repeat: true, reason: "unclear" });
+  });
+  it("keeps a long utterance with confidence above 0.30 detected", () => {
+    expect(chooseLanguage("de", "de", 0.334, "en", [], "Wo liegt die Stadt Minsk?"))
+      .toEqual({ code: "de", accepted: true, repeat: false, reason: "detected" });
+  });
+
+  it("marks a short utterance unclear just below 0.35", () => {
+    expect(chooseLanguage("ru", "it", 0.334, "en", ["en", "ru"], "Cavie"))
+      .toEqual({ code: "ru", accepted: false, repeat: true, reason: "unclear" });
   });
 
   it("supports all speakable languages when the supported set is empty", () => {

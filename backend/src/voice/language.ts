@@ -33,8 +33,8 @@ export function canSpeakLanguage(code: string | null): boolean {
 }
 
 // Detect every language; reply in it when speakable and supported, otherwise
-// reply in English. Only short, low-confidence turns ask the caller to repeat:
-// confidence never vetoes a supported language.
+// reply in English. Low-confidence turns ask the caller to repeat: confidence
+// otherwise never vetoes a supported language.
 export function chooseLanguage(
   previous: string,
   detected: string | null,
@@ -44,7 +44,7 @@ export function chooseLanguage(
   transcript = "",
 ): LanguageDecision {
   const spoken = transcript.replace(/[^\p{L}\p{N}]/gu, "");
-  if (confidence !== null && confidence < 0.35 && spoken.length < 12) {
+  if ((confidence !== null && confidence < 0.30) || (confidence !== null && confidence < 0.35 && spoken.length < 12)) {
     return { code: previous || defaultCode, accepted: false, repeat: true, reason: "unclear" };
   }
   if (detected) {

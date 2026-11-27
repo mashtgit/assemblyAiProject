@@ -74,7 +74,7 @@ assemblyai/
   - `PUBLIC_BASE_URL=https://backend-callmax-env.up.railway.app`
   - `ASSEMBLYAI_API_KEY`
   - `AAI_STREAMING_HOST=streaming.us.assemblyai.com`, `AAI_TTS_HOST=tts.us.assemblyai.com`, `AAI_LLM_GATEWAY_URL=https://llm-gateway.assemblyai.com/v1`, `AAI_STT_MODE=balanced`
-- **Ручной деплой**: `railway up --service backend --detach` (GitHub авто-деплой настроен, но был нестабилен)
+- **Деплой**: автоматический при push в `main` через GitHub-интеграцию Railway (`rootDirectory=backend`, pre-deploy `npx prisma migrate deploy`)
 
 ### Frontend (Cloudflare Pages)
 - **Project**: `callmax` → `https://callmax.pages.dev`

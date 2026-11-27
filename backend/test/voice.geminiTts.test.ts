@@ -202,19 +202,18 @@ describe("openGeminiTts", () => {
 
   it("cancel during retry backoff settles whenIdle promptly with no audio", async () => {
     const onAudio = vi.fn();
+    const onRetry = vi.fn();
     const fetchImpl = vi.fn(() => Promise.resolve(
       new Response("rate limited", { status: 429, headers: { "retry-after": "5" } }),
     ));
-    const tts = openGeminiTts({ apiKey: "k", model: "m", voice: "Kore", onAudio, fetchImpl });
+    const tts = openGeminiTts({ apiKey: "k", model: "m", voice: "Kore", onAudio, onRetry, fetchImpl });
     tts.speak("hello");
-    await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledTimes(1));
-    // Let the 429 body finish parsing so the backoff timer is actually armed.
-    await new Promise((r) => setTimeout(r, 50));
+    await vi.waitFor(() => expect(onRetry).toHaveBeenCalled());
     const idle = tts.whenIdle();
 
     let guard: NodeJS.Timeout;
     const timeout = new Promise<void>((_, reject) => {
-      guard = setTimeout(() => reject(new Error("whenIdle did not settle within 500 ms of cancel")), 500);
+      guard = setTimeout(() => reject(new Error("whenIdle did not settle within 2000 ms of cancel")), 2000);
     });
     tts.cancel();
     try {

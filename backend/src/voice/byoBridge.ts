@@ -351,6 +351,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     let answer = "";
     let playbackGeneration = 0;
     let shouldEndCall = false;
+    let endingReply = false;
     let endCallMessage: string | null = null;
     let firstTokenAt = 0;
 
@@ -388,6 +389,9 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
         } else if (event.type === "tool_call" && event.name === "end_call") {
           toolCalls += 1;
           shouldEndCall = true;
+          endingReply = true;
+          tts.cancel();
+          sender.clear();
           try {
             const args = JSON.parse(event.args) as { message?: string };
             endCallMessage = args.message?.trim() || null;
@@ -397,15 +401,17 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
           break;
         }
       }
-      for (const sentence of splitter.flush()) playbackGeneration = speakWith(tts, sentence);
-      const spokenAnswer = sanitizeForSpeech(answer);
-      if (spokenAnswer) {
-        const played = await waitForPlayback(tts, `reply-${turnOrder}`, playbackGeneration);
-        if (!played || controller.signal.aborted || ending) return;
-        history.push({ role: "assistant", content: spokenAnswer });
-        // Give the model the agent half of the dialog so short answers ("yes",
-        // "7pm") transcribe correctly on the next turn.
-        stt?.update({ agentContext: spokenAnswer });
+      if (!endingReply) {
+        for (const sentence of splitter.flush()) playbackGeneration = speakWith(tts, sentence);
+        const spokenAnswer = sanitizeForSpeech(answer);
+        if (spokenAnswer) {
+          const played = await waitForPlayback(tts, `reply-${turnOrder}`, playbackGeneration);
+          if (!played || controller.signal.aborted || ending) return;
+          history.push({ role: "assistant", content: spokenAnswer });
+          // Give the model the agent half of the dialog so short answers ("yes",
+          // "7pm") transcribe correctly on the next turn.
+          stt?.update({ agentContext: spokenAnswer });
+        }
       }
       log.info(
         {

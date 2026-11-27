@@ -29,24 +29,52 @@ describe("language", () => {
   });
 
   it("replies in the detected language even when confidence is low", () => {
-    expect(chooseLanguage("ru", "de", 0.464, "en")).toEqual({ code: "de", accepted: true, repeat: false });
-    expect(chooseLanguage("ru", "it", 0.2, "en")).toEqual({ code: "it", accepted: true, repeat: false });
-    expect(chooseLanguage("en", "ru", 0.87, "en")).toEqual({ code: "ru", accepted: true, repeat: false });
-    expect(chooseLanguage("en", "sk", 0.8, "en")).toEqual({ code: "sk", accepted: true, repeat: false });
+    expect(chooseLanguage("ru", "de", 0.464, "en", ["de", "ru"], "Welcher Tag ist heute?"))
+      .toEqual({ code: "de", accepted: true, repeat: false, reason: "detected" });
+    expect(chooseLanguage("ru", "it", 0.2, "en", [], "Ciao, come stai oggi?"))
+      .toEqual({ code: "it", accepted: true, repeat: false, reason: "detected" });
+    expect(chooseLanguage("en", "ru", 0.87, "en", ["en", "ru"], "привет, как дела?"))
+      .toEqual({ code: "ru", accepted: true, repeat: false, reason: "detected" });
+    expect(chooseLanguage("en", "sk", 0.8, "en", ["en", "sk"], "Ako sa máš?"))
+      .toEqual({ code: "sk", accepted: true, repeat: false, reason: "detected" });
   });
 
-  it("asks to repeat in the previous language when no TTS can speak the detected language", () => {
-    expect(chooseLanguage("it", "ka", 0.9, "en")).toEqual({ code: "it", accepted: false, repeat: true });
-    expect(chooseLanguage("it", "zz", 0.9, "en")).toEqual({ code: "it", accepted: false, repeat: true });
+  it("replies in English when the detected language is not supported", () => {
+    expect(chooseLanguage("ru", "ka", 0.9, "en", ["en", "ru"], "áƒ’áƒáƒ›áƒáƒ áƒ¯áƒáƒ‘áƒ"))
+      .toEqual({ code: "en", accepted: false, repeat: false, reason: "unsupported" });
+    expect(chooseLanguage("it", "ka", 0.9, "en", ["en", "it"], "შენ ქართული იცი?"))
+      .toEqual({ code: "en", accepted: false, repeat: false, reason: "unsupported" });
+    expect(chooseLanguage("it", "zz", 0.9, "en", ["en", "it"], "Whatever this is"))
+      .toEqual({ code: "en", accepted: false, repeat: false, reason: "unsupported" });
   });
 
-  it("asks to repeat in English when no previous language exists", () => {
-    expect(chooseLanguage("", "ka", 0.9, "en")).toEqual({ code: "en", accepted: false, repeat: true });
+  it("treats English as always supported", () => {
+    expect(chooseLanguage("ru", "en", 0.9, "en", ["ru"], "Hello, how are you?"))
+      .toEqual({ code: "en", accepted: true, repeat: false, reason: "detected" });
+  });
+
+  it("asks to repeat on a short low-confidence utterance", () => {
+    expect(chooseLanguage("ru", "it", 0.235, "en", ["en", "ru"], "Cavie"))
+      .toEqual({ code: "ru", accepted: false, repeat: true, reason: "unclear" });
+    expect(chooseLanguage("", "it", 0.235, "de", [], "Cavie"))
+      .toEqual({ code: "de", accepted: false, repeat: true, reason: "unclear" });
+  });
+
+  it("supports all speakable languages when the supported set is empty", () => {
+    expect(chooseLanguage("en", "ja", 0.4, "en", [], "ã“ã‚“ã«ã¡ã¯ä¸–ç•Œ"))
+      .toEqual({ code: "ja", accepted: true, repeat: false, reason: "detected" });
   });
 
   it("keeps the previous language when no language is detected", () => {
-    expect(chooseLanguage("it", null, 0.9, "en")).toEqual({ code: "it", accepted: false, repeat: false });
-    expect(chooseLanguage("", null, 0.9, "de")).toEqual({ code: "de", accepted: false, repeat: false });
+    expect(chooseLanguage("it", null, 0.9, "en", ["en", "it"], "Buongiorno a tutti"))
+      .toEqual({ code: "it", accepted: false, repeat: false, reason: "fallback" });
+    expect(chooseLanguage("", null, 0.9, "de", [], "Guten Tag zusammen"))
+      .toEqual({ code: "de", accepted: false, repeat: false, reason: "fallback" });
+  });
+
+  it("does not mark a short utterance unclear when confidence is null", () => {
+    expect(chooseLanguage("ru", "it", null, "en", ["it"], "Cavie"))
+      .toEqual({ code: "it", accepted: true, repeat: false, reason: "detected" });
   });
 
   it("names STT languages beyond the original small map", () => {

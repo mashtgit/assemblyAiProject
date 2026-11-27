@@ -21,21 +21,25 @@
 1. Signed Twilio `POST /twilio/voice` resolves the tenant from the called number, creates/reuses the `Call`, and returns `<Connect><Stream>`.
 2. TwiML includes `callId`, `agentId`, and an expiring HMAC token as nested `<Parameter>` values. `/media-stream` accepts `start` only when the token matches call+agent.
 3. Twilio's 20 ms μ-law/8 kHz frames are grouped into 100 ms (800-byte) binary chunks for AssemblyAI streaming STT.
-4. STT uses `assemblyai-stt-3-7-realtime-agent`, `mode=balanced` by default, language detection, optional language steering/keyterms/Voice Focus, and `agent_context`.
-   - `Turn.language_confidence` is propagated onto `SttTurn`. Steering is sent **only when configured**: `language_codes` when `languageCodes` is non-empty, `keyterms_prompt` when `keyterms` is non-empty (≤100 terms, ≤50 chars each), and a contextual `prompt` built from the system prompt capped at **1750 chars**. Updates flow through `UpdateConfiguration`.
+4. STT uses `assemblyai-stt-3-7-realtime-agent`, `mode=balanced` by default, language detection, keyterms/Voice Focus, and `agent_context`. No `language_codes` steering is sent: `Agent.languageCodes` is the supported reply set, at most a soft hint in the STT prompt, not a detection constraint.
+   - `Turn.language_confidence` is propagated onto `SttTurn`. `keyterms_prompt` is sent when `keyterms` is non-empty (≤100 terms, ≤50 chars each), and a contextual `prompt` built from the system prompt capped at **1750 chars**. Updates flow through `UpdateConfiguration`.
 5. Each final STT turn calls an OpenAI-compatible streaming chat endpoint. AssemblyAI Gateway uses a raw API key; custom providers use `Bearer`. SSE text/tool-call fragments are accumulated safely.
 6. Complete sentence chunks go to TTS and return raw base64 μ-law/8 kHz audio directly to Twilio—no transcoding.
 7. A Twilio `mark` confirms real playback. Only then is assistant text committed to history and sent back to STT as `agent_context`.
 
 ### Language selection (per turn)
 
-- `chooseLanguage(previous, detected, confidence, default)` accepts **every speakable detected code** — confidence is intentionally ignored by the decision and is only recorded in the log. An unknown/unspeakable code keeps the previous language (or the default on the first turn). In live calls a short Russian goodbye was misdetected as `de` at confidence 1.0 (a false positive), while short phrases were correctly detected at confidence 0.235–0.415; confidence is logged but never gates the reply language.
-- Before the caller speaks, the language is `greetingLanguage(languageCodes)`: the single configured language if exactly one is set, otherwise `en`. This greeting default is also the fallback passed to `chooseLanguage` on the first turn.
-- Every final turn logs a `byo language decision` event with `turnOrder`, `detectedLanguage`, `languageConfidence`, `accepted`, and the resulting `language`.
+- STT detects **any** caller language — there is no language steering, and a high confidence score never blocks a supported language.
+- The agent replies in the detected language when it is speakable and in the supported set.
+- An unsupported caller language (or one TTS cannot speak) gets an **English reply**.
+- When the meaning is unclear — a short transcript with low confidence — the agent asks the caller to repeat instead of guessing. Confidence only marks the turn `unclear`; it never vetoes a supported language.
+- `Agent.languageCodes` is the **supported reply-language set**, not STT steering: empty means all speakable languages, and `en` is always allowed. The LLM receives the detected language as a hint plus the supported set and these rules in the system prompt, so the reply follows the caller's last request within the set.
+- Before the caller speaks, the language is `greetingLanguage(languageCodes)`: the single configured language if exactly one is set, otherwise `en`. This greeting default is also the fallback passed to `chooseLanguage` when STT reports no language.
+- Every final turn logs a `byo language decision` event with `turnOrder`, `detectedLanguage`, `languageConfidence`, `accepted`, `repeat`, `reason` (`detected` / `unsupported` / `unclear` / `fallback`), and the resulting `language`.
 
 ### LLM reply language and history
 
-- There is **one authoritative language instruction**, emitted once by `buildMessages` in the system prompt: `The caller is speaking <Language>. Reply in <Language>.` The language is not duplicated into individual history messages.
+- There is **one authoritative language instruction**, emitted once by `buildMessages` in the system prompt: the detected language is a hint, the turn decision supplies the target language, the supported reply set is listed, and the four rules are spelled out (follow the caller within the set, English outside it, ask to repeat when unclear, never claim to speak only one language). The language is not duplicated into individual history messages.
 - Conversation history is capped at **30 messages / 8000 characters** (most recent kept, char-safe slicing).
 - When a reply is interrupted, only a short `(answer interrupted)` assistant marker is kept in history (so the LLM never sees two consecutive user turns); the marker is never sent to TTS or spoken.
 
@@ -57,7 +61,7 @@
 
 ## Real-time translation is a non-goal
 
-- AssemblyAI **Real-time translation** is **not** used to drive replies. It rewrites transcript text and adds latency, so reply language is chosen per turn from the caller's STT detection (see above) instead. It remains an option only for side-channel transcript translation, not for the voice cascade.
+- AssemblyAI **Real-time translation** is **not** used to drive replies. It rewrites transcript text and adds latency, so reply language is decided per turn from the detected language and the supported set (see above) instead. It remains an option only for side-channel transcript translation, not for the voice cascade.
 
 ## Latency and keep-alive
 
@@ -90,6 +94,6 @@
 - Automated gate at `d6f3e59`: backend 41 files / 376 tests, frontend 4 files / 20 tests, `tsc` and both production builds green. Railway deploy `cd09a429` SUCCESS; migration `20261125_drop_legacy_voice` applied at 2026-11-25T08:24:44Z, legacy columns absent from the production schema.
 - Current gate (this fix wave, after `27ca1be`): backend 41 files / 390 tests, `npx tsc --noEmit` clean.
 - Post-deploy real call completed by the owner on 2026-11-25 (`callId=cmwvw6kep0001n62bimnebirx`): greeting, caller-language replies on confident turns, `end_call` (`toolCalls=1`, `reason=end_call`), recording request, `bargeIns=0`, no TTS errors, `eotToFirstMediaMs` 1.27–1.75 s. The 2026-11-18 plan and the cutover are closed.
-- Language decisions are logged (`byo language decision`) with confidence, but every speakable detected code is accepted regardless of that value; the high-confidence false positives and correct short-phrase detections are covered in Language selection above. A former defect spoke both the LLM text accompanying `end_call` and the localized goodbye, producing garbled trailing audio; it is fixed in this branch (`9dd3969`, `cab6b61`) — one message is spoken.
+- Language decisions are logged (`byo language decision`) with confidence, decision reason and repeat flag; confidence only marks short/uncertain turns `unclear` and never vetoes a supported detected language (see Language selection above). A former defect spoke both the LLM text accompanying `end_call` and the localized goodbye, producing garbled trailing audio; it is fixed in this branch (`9dd3969`, `cab6b61`) — one message is spoken.
 - Owner-gated follow-ups: the exact EN → RU → EN → IT sequence, RU/AR calls via Gemini, and busy/forward. Gemini TTS is now verified in live calls (`ttsProvider:gemini`), replacing the earlier AAI-TTS-1-only state.
 - New telemetry: `byo llm messages` records the exact system message and history-message count for each reply; `byo tts retry` records `{callId, attempt, status, delayMs}` for every Gemini 429/5xx retry before it succeeds or exhausts. Retries honor `Retry-After` (capped at 5 s, up to two attempts) and are abortable; only exhausted retries reach the non-fatal `TTS runtime error` fallback path.

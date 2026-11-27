@@ -465,7 +465,7 @@ export default function Agents() {
             </div>
           )}
           <div className="w-full">
-            <label className="block text-sm font-medium mb-1">Languages</label>
+            <label className="block text-sm font-medium mb-1">Supported reply languages</label>
             <div className="flex flex-wrap gap-2">
               {LANGUAGES.map((l) => {
                 const on = languageCodes.includes(l.code);
@@ -482,7 +482,7 @@ export default function Agents() {
               })}
             </div>
             <p className="text-xs text-slate-400 mt-1">
-              Empty = detect per call. Reply language follows the caller's last turn.
+              Empty = all languages. Unsupported caller language → English reply. Unclear speech → agent asks to repeat.
               {unsupportedLanguages.length > 0 && ` ${unsupportedLanguages.join(", ")} need the Gemini pipeline — AssemblyAI TTS-1 will fall back to English.`}
             </p>
           </div>

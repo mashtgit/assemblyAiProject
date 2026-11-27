@@ -354,7 +354,12 @@ describe("createByoBridge", () => {
   });
 
   it("switches reply language when confidence is high", async () => {
-    const ctx = baseDeps();
+    const ctx = baseDeps({
+      agent: {
+        name: "support", systemPrompt: "You are helpful.", greeting: "Hello!",
+        voice: null, languageCodes: ["en", "ru"], keyterms: [], maxDurationSeconds: 180,
+      },
+    });
     const bridge = await startBridge(ctx);
     await finishPlayback(ctx, bridge, "greeting");
     const stt = ctx.openStt.mock.results[0].value._ws;
@@ -366,7 +371,12 @@ describe("createByoBridge", () => {
   });
 
   it("switches to the caller's language even when confidence is low", async () => {
-    const ctx = baseDeps();
+    const ctx = baseDeps({
+      agent: {
+        name: "support", systemPrompt: "You are helpful.", greeting: "Hello!",
+        voice: null, languageCodes: ["en", "ru", "de"], keyterms: [], maxDurationSeconds: 180,
+      },
+    });
     ctx.llmEvents.push({ type: "text", text: "Privet." }, { type: "done" });
     const bridge = await startBridge(ctx);
     await finishPlayback(ctx, bridge, "greeting");
@@ -388,26 +398,48 @@ describe("createByoBridge", () => {
     expect(ctx.chatMessages[1][0].content).not.toContain("Reply in Russian.");
   });
 
-  it("asks to repeat in the previous language for an unspeakable language", async () => {
-    const ctx = baseDeps();
-    ctx.llmEvents.push({ type: "text", text: "Привет." }, { type: "done" });
+  it("replies in English when the detected language is unsupported", async () => {
+    const ctx = baseDeps({
+      agent: {
+        name: "support", systemPrompt: "You are helpful.", greeting: "Hello!",
+        voice: null, languageCodes: ["en", "ru"], keyterms: [], maxDurationSeconds: 180,
+      },
+    });
+    ctx.llmEvents.push({ type: "text", text: "English reply." }, { type: "done" });
     const bridge = await startBridge(ctx);
     await finishPlayback(ctx, bridge, "greeting");
     const stt = ctx.openStt.mock.results[0].value._ws;
     stt.emit("message", Buffer.from(JSON.stringify({
-      type: "Turn", transcript: "привет", end_of_turn: true,
-      language_code: "ru", language_confidence: 0.2, turn_order: 1,
+      type: "Turn", transcript: "შენ ქართული იცი?", end_of_turn: true,
+      language_code: "ka", language_confidence: 0.9, turn_order: 1,
     })));
     await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(1));
-    await finishPlayback(ctx, bridge, "reply-1");
+    expect(ctx.chatMessages[0][0].content).toContain("Reply in English.");
+    expect(ctx.chatMessages[0][0].content).toContain("Supported reply languages: English, Russian.");
+    await vi.waitFor(() => expect(ctx.ttsSpeaks).toContainEqual({ language: "en", text: "English reply." }));
+    expect(ctx.deps.log.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        detectedLanguage: "ka", reason: "unsupported", language: "en", repeat: false,
+      }),
+      "byo language decision",
+    );
+  });
 
+  it("asks for clarification on a short low-confidence turn", async () => {
+    const ctx = baseDeps();
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
     stt.emit("message", Buffer.from(JSON.stringify({
-      type: "Turn", transcript: "შენ ქართული იცი?", end_of_turn: true,
-      language_code: "ka", language_confidence: 0.9, turn_order: 2,
+      type: "Turn", transcript: "Cavie", end_of_turn: true,
+      language_code: "it", language_confidence: 0.235, turn_order: 1,
     })));
-    await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(2));
-    expect(ctx.chatMessages[1][0].content).toContain("Reply in Russian.");
-    expect(ctx.chatMessages[1][0].content).toContain("ask them to repeat");
+    await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(1));
+    expect(ctx.chatMessages[0][0].content).toContain("short and uncertain");
+    expect(ctx.deps.log.info).toHaveBeenCalledWith(
+      expect.objectContaining({ detectedLanguage: "it", reason: "unclear", repeat: true, language: "en" }),
+      "byo language decision",
+    );
   });
 
   it("logs the rejected language decision", async () => {
@@ -427,6 +459,7 @@ describe("createByoBridge", () => {
         languageConfidence: 0.2,
         accepted: false,
         repeat: true,
+        reason: "unclear",
         language: "en",
       }),
       "byo language decision",
@@ -434,7 +467,12 @@ describe("createByoBridge", () => {
   });
 
   it("logs the system message", async () => {
-    const ctx = baseDeps();
+    const ctx = baseDeps({
+      agent: {
+        name: "support", systemPrompt: "You are helpful.", greeting: "Hello!",
+        voice: null, languageCodes: ["en", "ru"], keyterms: [], maxDurationSeconds: 180,
+      },
+    });
     ctx.llmEvents.push({ type: "text", text: "Hi there." }, { type: "done" });
     const bridge = await startBridge(ctx);
     await finishPlayback(ctx, bridge, "greeting");
@@ -477,20 +515,20 @@ describe("createByoBridge", () => {
     expect(ctx.chatMessages[1].some((m) => m.role === "assistant" && m.content === "(answer interrupted)")).toBe(true);
   });
 
-  it("passes a bounded STT scenario prompt and the agent's language codes", async () => {
+  it("does not steer STT and uses agent languages as the supported set", async () => {
     const longPrompt = "You are a helpful support agent. ".repeat(100);
     const ctx = baseDeps({
       agent: {
         name: "support", systemPrompt: longPrompt, greeting: "Hello!",
-        voice: null, languageCodes: ["en", "it"], keyterms: [], maxDurationSeconds: 180,
+        voice: null, languageCodes: ["en", "ru"], keyterms: [], maxDurationSeconds: 180,
       },
     });
     await startBridge(ctx);
     const opts = ctx.openStt.mock.calls[0][0];
     expect(opts.prompt).toBeTypeOf("string");
     expect(opts.prompt!.length).toBeLessThanOrEqual(1750);
-    expect(opts.prompt).toContain("en, it");
-    expect(opts.languageCodes).toEqual(["en", "it"]);
+    expect(opts.prompt).toContain("en, ru");
+    expect(opts.languageCodes).toEqual([]);
   });
 
   it("omits expected languages from the STT prompt when the agent has none", async () => {

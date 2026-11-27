@@ -1,7 +1,7 @@
 import type { FastifyBaseLogger } from "fastify";
 import { MulawChunker } from "./audio.js";
 import { SentenceSplitter, sanitizeForSpeech } from "./sentence.js";
-import { chooseLanguage, greetingLanguage, LANGUAGE_NAMES, ttsLanguageFor, ttsVoiceFor } from "./language.js";
+import { chooseLanguage, greetingLanguage, LANGUAGE_NAMES, ttsLanguageFor, ttsVoiceFor, type LanguageDecision } from "./language.js";
 import { connectStt, type SttSession, type SttTurn } from "./stt/aaiStt.js";
 import { openAaiTts, type AaiTts } from "./tts/aaiTts.js";
 import { openGeminiTts, type GeminiTts } from "./tts/geminiTts.js";
@@ -113,6 +113,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
   const failedProviders = new Set<TtsProvider>();
   let stt: SttSession | null = null;
   let currentLanguage = greetingLanguage(agent.languageCodes);
+  let detectedCode: string | null = null;
   let activeTtsProvider: TtsProvider = deps.ttsProvider;
   let activeTtsLanguage = currentLanguage;
   let agentSpeaking = false;
@@ -337,7 +338,14 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     });
   }
 
-  async function reply(language: string, turnOrder: number, eotAt: number, repeat = false) {
+  async function reply(
+    language: string,
+    turnOrder: number,
+    eotAt: number,
+    reason: LanguageDecision["reason"],
+    repeat = false,
+  ) {
+    const hint = detectedCode;
     const controller = new AbortController();
     llmAbort = controller;
     const startedAt = (deps.now ?? Date.now)();
@@ -365,11 +373,11 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     try {
       const chat = deps.chat ?? streamChat;
       const messages = buildMessages(
-        repeat
-          ? `${systemPrompt}\n\nThe caller used a language you cannot speak. Apologize briefly and ask them to repeat.`
-          : systemPrompt,
+        systemPrompt,
         history,
         language,
+        new Date(),
+        { detectedCode: hint, supportedCodes: agent.languageCodes, reason },
       );
       log.info({
         callId: deps.callId,
@@ -473,11 +481,14 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     if (!text) return;
     // Backchannels ("mm-hm") while the agent speaks must not start a reply.
     if (agentSpeaking && text.replace(/[^\p{L}\p{N}]/gu, "").length < 3) return;
+    detectedCode = turn.languageCode;
     const decision = chooseLanguage(
       currentLanguage,
       turn.languageCode,
       turn.languageConfidence,
       greetingLanguage(agent.languageCodes),
+      agent.languageCodes,
+      text,
     );
     currentLanguage = decision.code;
     if (turn.languageCode && !(turn.languageCode in LANGUAGE_NAMES)) {
@@ -493,6 +504,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
       languageConfidence: turn.languageConfidence,
       accepted: decision.accepted,
       repeat: decision.repeat,
+      reason: decision.reason,
       language: decision.code,
     }, "byo language decision");
     // An interrupted reply leaves a user turn unanswered; mark it so the LLM
@@ -501,7 +513,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
       history.push({ role: "assistant", content: "(answer interrupted)" });
     }
     history.push({ role: "user", content: text });
-    void reply(currentLanguage, turn.turnOrder, (deps.now ?? Date.now)(), decision.repeat);
+    void reply(currentLanguage, turn.turnOrder, (deps.now ?? Date.now)(), decision.reason, decision.repeat);
   }
 
   return {
@@ -516,7 +528,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
           host: config.aaiStreamingHost,
           apiKey: config.assemblyAiApiKey,
           mode: config.aaiSttMode,
-          languageCodes: agent.languageCodes,
+          languageCodes: [],
           keyterms: agent.keyterms,
           voiceFocus: config.aaiVoiceFocus,
           agentContext: agent.greeting,

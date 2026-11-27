@@ -15,6 +15,11 @@ export function buildMessages(
   history: ChatMessage[],
   languageCode: string,
   now: Date = new Date(),
+  opts?: {
+    detectedCode?: string | null;
+    supportedCodes?: string[];
+    reason?: "detected" | "unsupported" | "unclear" | "fallback";
+  },
 ): ChatMessage[] {
   const selected: ChatMessage[] = [];
   let remaining = MAX_HISTORY_CHARS;
@@ -27,8 +32,25 @@ export function buildMessages(
     remaining -= content.length;
   }
   const cleanPrompt = systemPrompt.split("\n").filter((line) => !LANGUAGE_DIRECTIVE.test(line)).join("\n").trim();
-  const language = languageName(languageCode);
-  const instruction = `The caller is speaking ${language}. Reply in ${language}. Never claim you only speak one language; you can reply in any language.`;
+  const detected = languageName(opts?.detectedCode);
+  const target = languageName(languageCode);
+  const codes = opts?.supportedCodes ?? [];
+  const supportedList = codes.length === 0
+    ? "all languages detected by speech-to-text"
+    : [...codes.map(languageName), ...(codes.includes("en") ? [] : ["English"])].join(", ");
+  const sentences = [
+    `The speech-to-text hint for the caller's last message is ${detected}.`,
+    `Reply in ${target}.`,
+    `Supported reply languages: ${supportedList}.`,
+    "If the caller's last message is clearly in another supported language, reply in that language instead.",
+    "If it is clearly in a language outside the supported set, reply in English.",
+    "If you cannot understand the meaning, ask the caller to repeat or clarify instead of guessing.",
+  ];
+  if (opts?.reason === "unclear") {
+    sentences.push("The speech-to-text result was short and uncertain; if the caller's words do not make sense, ask them to repeat.");
+  }
+  sentences.push("Never claim you only speak one language; you can reply in any language.");
+  const instruction = sentences.join(" ");
   const clock = `Current UTC date/time: ${now.toISOString()}.`;
   // Gemini 3.x: specific instructions belong at the end of the prompt, after
   // context such as the clock. History messages follow, so this is the last

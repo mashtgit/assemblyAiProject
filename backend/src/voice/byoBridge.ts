@@ -348,15 +348,24 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
 
     try {
       const chat = deps.chat ?? streamChat;
+      const messages = buildMessages(
+        repeat
+          ? `${systemPrompt}\n\nThe caller used a language you cannot speak. Apologize briefly and ask them to repeat.`
+          : systemPrompt,
+        history,
+        language,
+      );
+      log.info({
+        callId: deps.callId,
+        turnOrder,
+        languageCode: language,
+        systemMessage: messages[0].content,
+        historyMessages: messages.length - 1,
+        repeat,
+      }, "byo llm messages");
       for await (const event of chat({
         llm: deps.llm,
-        messages: buildMessages(
-          repeat
-            ? `${systemPrompt}\n\nThe caller used a language you cannot speak. Apologize briefly and ask them to repeat.`
-            : systemPrompt,
-          history,
-          language,
-        ),
+        messages,
         tools: [END_CALL_TOOL],
         signal: controller.signal,
         fallbacks: deps.llm.fallbackModelIds,

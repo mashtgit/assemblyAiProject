@@ -381,6 +381,26 @@ describe("createByoBridge", () => {
     ));
   });
 
+  it("logs the system message", async () => {
+    const ctx = baseDeps();
+    ctx.llmEvents.push({ type: "text", text: "Hi there." }, { type: "done" });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "привет", end_of_turn: true,
+      language_code: "ru", language_confidence: 1, turn_order: 1,
+    })));
+    await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(1));
+    const log = ctx.deps.log.info as ReturnType<typeof vi.fn>;
+    const entry = log.mock.calls.find((c) => c[1] === "byo llm messages")?.[0];
+    expect(entry).toMatchObject({ callId: "call-1", turnOrder: 1, languageCode: "ru", repeat: false });
+    expect(entry.systemMessage).toContain("Reply in Russian.");
+    expect(entry.systemMessage).toMatch(/Never claim you only speak one language; you can reply in any language\.$/);
+    expect(entry.systemMessage.indexOf("Current UTC date/time:")).toBeLessThan(entry.systemMessage.indexOf("Reply in Russian."));
+    expect(typeof entry.historyMessages).toBe("number");
+  });
+
   it("adds an assistant marker after an interrupted reply", async () => {
     const ctx = baseDeps();
     ctx.llmEvents.push({ type: "text", text: "A long answer that gets cut off." }, { type: "done" });

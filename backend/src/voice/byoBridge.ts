@@ -391,7 +391,11 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
           shouldEndCall = true;
           endingReply = true;
           tts.cancel();
-          sender.clear();
+          try {
+            sender.clear();
+          } catch {
+            /* socket already gone */
+          }
           try {
             const args = JSON.parse(event.args) as { message?: string };
             endCallMessage = args.message?.trim() || null;

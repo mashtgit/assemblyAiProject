@@ -767,6 +767,42 @@ describe("createByoBridge", () => {
     expect(spoken).not.toContain("Bye bye.");
   });
 
+  it("end_call still speaks its message when the socket rejects clear", async () => {
+    const ctx = baseDeps();
+    ctx.deps.sender = {
+      ...ctx.deps.sender,
+      clear: () => { throw new Error("socket gone"); },
+    };
+    ctx.llmEvents.push({
+      type: "tool_call", id: "tc1", name: "end_call", args: JSON.stringify({ message: "See you" }),
+    });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "goodbye", end_of_turn: true, turn_order: 1,
+    })));
+    await ctx.finishTts();
+
+    const acknowledged = new Set(["greeting"]);
+    await vi.waitFor(async () => {
+      await ctx.finishTts();
+      for (const name of ctx.marks) {
+        if (!acknowledged.has(name)) {
+          acknowledged.add(name);
+          bridge.mark(name);
+        }
+      }
+      expect(ctx.deps.onEnd).toHaveBeenCalled();
+    });
+
+    const spoken = ctx.ttsSpeaks.map((s) => s.text);
+    expect(spoken).toContain("See you");
+    expect(spoken).not.toContain("Sorry, I'm having trouble. Goodbye.");
+    expect(ctx.deps.onEnd).toHaveBeenCalledWith("end_call");
+    expect(ctx.deps.onEnd).not.toHaveBeenCalledWith("llm-error");
+  });
+
   it.each([
     { code: "it", caller: "arrivederci", goodbye: "Arrivederci." },
     { code: "ru", caller: "до свидания", goodbye: "До свидания." },

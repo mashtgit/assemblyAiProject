@@ -6,7 +6,8 @@ import { authGuard } from "../auth/middleware.js";
 import { normalizeOptParam, parseCallPrice, parseDirectionParam, shouldLookupCallerName, type DirectionFilter } from "../twilio/callDetails.js";
 import { fetchCallerName, fetchCallPrice, deleteTwilioRecording, fetchRecordingMedia, mapRecordingProxyError, hangupTwilioCall } from "../twilio/client.js";
 import { verifyTwilioFormWebhook, verifyTwilioJsonWebhook } from "../twilio/signature.js";
-import { extractTranscriptSegments, isCompletedStatus, isFailedStatus, isTerminalCallStatus, joinTranscriptSentences, normalizeCallStatus, startCallRecording, startCallRecordingResilient, submitBatchTranscription } from "../twilio/voiceConfigs.js";
+import { extractTranscriptSegments, isCompletedStatus, isFailedStatus, isTerminalCallStatus, joinTranscriptSentences, normalizeCallStatus, startCallRecording, startCallRecordingResilient } from "../twilio/voiceConfigs.js";
+import { transcribeRecording } from "../twilio/aaiTranscript.js";
 import { lookupAuthTokenByAccountSid, resolveCredsForCall, resolveCredsForNumber } from "../twilio/resolveCreds.js";
 import { buildLlm, providerFor } from "../voice/llm/resolve.js";
 import { createByoBridge } from "../voice/byoBridge.js";
@@ -407,29 +408,36 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
         const existing = await prisma.call.findFirst({ where: { twilioCallSid: callSid } });
         if (existing) {
           await prisma.call.update({ where: { id: existing.id }, data: { twilioRecordingSid: recordingSid } });
-          // ponytail: transcription submit is fire-and-forget (never block the 200);
-          // failures land in logs, the RE sid stays on the row for a manual retry.
+          // ponytail: AssemblyAI transcription is fire-and-forget (never block the
+          // 200); failures land in logs, the RE sid stays on the row for a manual retry.
           if (existing.agentId) {
             void (async () => {
               try {
                 const agent = await prisma.agent.findUnique({ where: { id: existing.agentId! } });
                 if (!agent?.callTranscript) return;
-                // per-account voice config: number's account wins, agent field is legacy fallback
-                const tpn = existing.phoneNumberId ? await prisma.phoneNumber.findUnique({ where: { id: existing.phoneNumberId } }) : null;
-                const tpnAcc = tpn?.twilioAccountId ? await prisma.twilioAccount.findUnique({ where: { id: tpn.twilioAccountId } }) : null;
-                const transcriptionConfigId = tpnAcc?.transcriptionConfigId ?? agent.transcriptionConfigId;
-                if (!transcriptionConfigId) {
-                  app.log.warn({ callSid, recordingSid }, "batch transcription skipped — no transcription config on number account");
-                  return;
-                }
                 const creds = await resolveCredsForCall(existing.id, config);
                 if (!creds) return;
-                await submitBatchTranscription(
-                  creds.accountSid, creds.authToken,
-                  transcriptionConfigId, recordingSid, existing.from, existing.to,
+                const media = await fetchRecordingMedia(config, creds.accountSid, creds.authToken, recordingSid);
+                const result = await transcribeRecording({
+                  apiKey: config.assemblyAiApiKey,
+                  audio: media.bytes,
+                  contentType: media.contentType,
+                  onProgress: (status) => app.log.info({ callSid, recordingSid, status }, "aai transcript progress"),
+                });
+                if (!result.text) {
+                  app.log.warn({ callSid, recordingSid }, "aai transcript empty — nothing stored");
+                  return;
+                }
+                const updated = await prisma.call.updateMany({
+                  where: { twilioRecordingSid: recordingSid },
+                  data: { transcriptText: result.text, timelineJson: result.segments as unknown as Prisma.InputJsonValue },
+                });
+                app.log.info(
+                  { callSid, recordingSid, updated: updated.count, chars: result.text.length, language: result.language },
+                  "aai transcript stored",
                 );
               } catch (e) {
-                app.log.warn({ callSid, recordingSid, err: String(e) }, "batch transcription submit failed");
+                app.log.warn({ callSid, recordingSid, err: String(e) }, "aai transcript failed");
               }
             })();
           }
@@ -498,11 +506,13 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
         const text = joinTranscriptSentences({ sentences: b.sentences });
         if (text) {
           // ponytail: timelineJson doubles as speaker segments (no migration); flat text stays for old rows.
+          // Legacy Twilio/Deepgram transcripts only fill empty rows — never
+          // overwrite the better AssemblyAI batch transcript.
           const segments = extractTranscriptSegments({ participants: b.participants, sentences: b.sentences });
-          const updated = await prisma.call.updateMany({ where: { twilioRecordingSid: sourceId }, data: { transcriptText: text, timelineJson: segments as unknown as Prisma.InputJsonValue } });
+          const updated = await prisma.call.updateMany({ where: { twilioRecordingSid: sourceId, transcriptText: null }, data: { transcriptText: text, timelineJson: segments as unknown as Prisma.InputJsonValue } });
           app.log.info({ sourceId, updated: updated.count, chars: text.length }, "twilio transcript stored");
           if (updated.count === 0) {
-            app.log.warn({ sourceId }, "twilio transcript matched no call row (unknown twilioRecordingSid)");
+            app.log.warn({ sourceId }, "legacy transcript ignored (row missing or already has a transcript)");
           }
         } else {
           app.log.warn({ sourceId, sentenceCount }, "twilio transcript empty — nothing stored");

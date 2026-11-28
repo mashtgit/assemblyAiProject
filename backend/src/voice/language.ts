@@ -18,11 +18,77 @@ export function languageName(code: string | null | undefined): string {
   return LANGUAGE_NAMES[code] ?? languageName(null);
 }
 
+export type Script =
+  | "latin" | "cyrillic" | "greek" | "arabic" | "hebrew"
+  | "devanagari" | "thai" | "hangul" | "kana" | "han";
+
+// Which languages use each script. A detected language outside its text's
+// script is a wrong STT label, not a language the caller actually used.
+const SCRIPT_LANGUAGES: Record<Script, string[]> = {
+  latin: ["en", "es", "de", "fr", "it", "pt", "nl", "pl", "tr", "af", "ca", "da", "et", "fi", "gl", "no", "nn", "ro", "sv", "vi", "id", "cs", "sk", "hu", "xh", "zu", "sr"],
+  cyrillic: ["ru", "uk", "sr", "bg", "mk", "be", "kk", "ky", "mn", "tg"],
+  greek: ["el"],
+  arabic: ["ar", "fa", "ur"],
+  hebrew: ["he"],
+  devanagari: ["hi", "mr"],
+  thai: ["th"],
+  hangul: ["ko"],
+  kana: ["ja"],
+  han: ["zh", "ja", "yue"],
+};
+
+// Only scripts that map to a single common language get a decisive fallback;
+// Latin and Han are ambiguous, so a mismatch there falls back to English.
+const SCRIPT_DEFAULT: Partial<Record<Script, string>> = {
+  cyrillic: "ru", kana: "ja", hangul: "ko", greek: "el",
+  arabic: "ar", hebrew: "he", devanagari: "hi", thai: "th",
+};
+
+function countScript(text: string, re: RegExp): number {
+  let count = 0;
+  for (const _ of text.matchAll(re)) count += 1;
+  return count;
+}
+
+// The dominant script of the transcript, or null when it is mixed/unclear.
+// Kana and hangul are decisive even as a minority: they identify ja/ko, while
+// Han alone is shared by Chinese and Japanese.
+export function detectScript(text: string): Script | null {
+  if (countScript(text, /\p{Script=Hiragana}|\p{Script=Katakana}/gu) > 0) return "kana";
+  if (countScript(text, /\p{Script=Hangul}/gu) > 0) return "hangul";
+  let total = 0;
+  let best: Script | null = null;
+  let bestCount = 0;
+  const counters: Array<[Script, RegExp]> = [
+    ["latin", /\p{Script=Latin}/gu],
+    ["cyrillic", /\p{Script=Cyrillic}/gu],
+    ["greek", /\p{Script=Greek}/gu],
+    ["arabic", /\p{Script=Arabic}/gu],
+    ["hebrew", /\p{Script=Hebrew}/gu],
+    ["devanagari", /\p{Script=Devanagari}/gu],
+    ["thai", /\p{Script=Thai}/gu],
+    ["han", /\p{Script=Han}/gu],
+  ];
+  for (const [script, re] of counters) {
+    const count = countScript(text, re);
+    total += count;
+    if (count > bestCount) {
+      best = script;
+      bestCount = count;
+    }
+  }
+  return best && total > 0 && bestCount / total >= 0.6 ? best : null;
+}
+
+export function scriptLanguage(text: string): string | null {
+  const script = detectScript(text);
+  return script ? SCRIPT_DEFAULT[script] ?? null : null;
+}
+
 export type LanguageDecision = {
   code: string;
   accepted: boolean;
-  repeat: boolean;
-  reason: "detected" | "unsupported" | "unclear" | "fallback";
+  reason: "detected" | "script" | "unsupported" | "fallback";
 };
 
 // True when either TTS provider can synthesize the language. Gemini accepts any
@@ -32,31 +98,33 @@ export function canSpeakLanguage(code: string | null): boolean {
   return isAaiTtsLanguage(code) || code in LANGUAGE_NAMES;
 }
 
-// Detect every language; reply in it when speakable and supported, otherwise
-// reply in English. Low-confidence turns ask the caller to repeat: confidence
-// otherwise never vetoes a supported language.
+// The caller's words are authoritative: a detected label whose script
+// contradicts the transcript is replaced by the script's language, or English
+// when the script alone cannot identify one. Confidence is logged, never a veto.
 export function chooseLanguage(
   previous: string,
   detected: string | null,
-  confidence: number | null,
   defaultCode: string,
   supportedCodes: string[] = [],
   transcript = "",
 ): LanguageDecision {
-  const spoken = transcript.replace(/[^\p{L}\p{N}]/gu, "");
-  if ((confidence !== null && confidence < 0.30) || (confidence !== null && confidence < 0.35 && spoken.length < 12)) {
-    return { code: previous || defaultCode, accepted: false, repeat: true, reason: "unclear" };
-  }
+  let code = detected ?? (previous || defaultCode);
+  let reason: LanguageDecision["reason"] = detected ? "detected" : "fallback";
   if (detected) {
-    const speakable = canSpeakLanguage(detected);
-    const supported = speakable && (
-      supportedCodes.length === 0 || detected === "en" || supportedCodes.includes(detected)
-    );
-    return supported
-      ? { code: detected, accepted: true, repeat: false, reason: "detected" }
-      : { code: "en", accepted: false, repeat: false, reason: "unsupported" };
+    const script = detectScript(transcript);
+    if (script && !SCRIPT_LANGUAGES[script].includes(detected)) {
+      const preferred = SCRIPT_DEFAULT[script];
+      code = preferred && (supportedCodes.length === 0 || supportedCodes.includes(preferred))
+        ? preferred
+        : "en";
+      reason = "script";
+    }
   }
-  return { code: previous || defaultCode, accepted: false, repeat: false, reason: "fallback" };
+  const supported = supportedCodes.length === 0 || code === "en" || supportedCodes.includes(code);
+  if (!canSpeakLanguage(code) || !supported) {
+    return { code: "en", accepted: false, reason: "unsupported" };
+  }
+  return { code, accepted: reason !== "fallback", reason };
 }
 
 // The language the greeting is spoken in before the caller says anything.

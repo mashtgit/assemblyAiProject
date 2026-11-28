@@ -1,7 +1,7 @@
 import type { FastifyBaseLogger } from "fastify";
 import { MulawChunker } from "./audio.js";
 import { SentenceSplitter, sanitizeForSpeech } from "./sentence.js";
-import { chooseLanguage, greetingLanguage, LANGUAGE_NAMES, ttsLanguageFor, ttsVoiceFor, type LanguageDecision } from "./language.js";
+import { chooseLanguage, detectScript, greetingLanguage, LANGUAGE_NAMES, ttsLanguageFor, ttsVoiceFor } from "./language.js";
 import { connectStt, type SttSession, type SttTurn } from "./stt/aaiStt.js";
 import { openAaiTts, type AaiTts } from "./tts/aaiTts.js";
 import { openGeminiTts, type GeminiTts } from "./tts/geminiTts.js";
@@ -80,7 +80,11 @@ const GOODBYE: Record<string, string> = {
   fr: "Au revoir.",
   pt: "Adeus.",
   ru: "До свидания.",
+  uk: "До побачення.",
   ar: "مع السلامة.",
+  ja: "さようなら。",
+  ko: "안녕히 가세요.",
+  zh: "再见。",
 };
 
 const MAX_TTS_SESSIONS = 3;
@@ -93,20 +97,21 @@ function safeSlice(value: string, max: number): string {
   return /[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut;
 }
 
-// Streaming STT caps `prompt` at 1750 chars. Reserve room for the short
-// language hint so it survives even when an agent's system prompt is huge.
+// Streaming STT caps `prompt` at 1750 chars. It describes the audio scene, not
+// the agent's instructions: per the docs, `prompt` is an audio description and
+// `agent_context` is the agent's own opening line.
 function buildSttPrompt(agent: ByoAgent): string {
   const languages = agent.languageCodes.length
-    ? ` Expected languages: ${agent.languageCodes.join(", ")}.`
-    : "";
-  const base = safeSlice(agent.systemPrompt.trim(), STT_PROMPT_MAX_CHARS - languages.length);
-  return `${base}${languages}`.trim();
+    ? ` The caller may speak: ${agent.languageCodes.join(", ")}.`
+    : " The caller may speak any language.";
+  const base = `Live phone call with an AI voice agent named ${agent.name}. The agent's opening line: "${agent.greeting.trim()}".`;
+  return safeSlice(`${base}${languages}`, STT_PROMPT_MAX_CHARS);
 }
 
 export function createByoBridge(deps: BridgeDeps): ByoBridge {
   const { agent, log, sender, config } = deps;
   const chunker = new MulawChunker();
-  const systemPrompt = `${agent.systemPrompt}\n\nThis is a live phone call. Keep replies short — one or two sentences.`;
+  const systemPrompt = agent.systemPrompt;
   const history: ChatMessage[] = [{ role: "assistant", content: agent.greeting }];
   const ttsSessions = new Map<string, TtsLike>();
   const markWaiters = new Map<string, (received: boolean) => void>();
@@ -211,6 +216,10 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
         ttsSessions.set(key, session);
         activeTtsProvider = candidate.provider;
         activeTtsLanguage = candidate.language;
+        log.info(
+          { callId: deps.callId, provider: candidate.provider, modelId: candidate.modelId, language: candidate.language, voice },
+          "byo tts open",
+        );
         return session;
       } catch (err) {
         // An open failure is a provider failure too: mark it so later turns skip
@@ -342,8 +351,6 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     language: string,
     turnOrder: number,
     eotAt: number,
-    reason: LanguageDecision["reason"],
-    repeat = false,
   ) {
     const hint = detectedCode;
     const controller = new AbortController();
@@ -380,7 +387,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
         history,
         language,
         new Date(),
-        { detectedCode: hint, supportedCodes: agent.languageCodes, reason },
+        { detectedCode: hint, supportedCodes: agent.languageCodes },
       );
       log.info({
         callId: deps.callId,
@@ -388,7 +395,6 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
         languageCode: language,
         systemMessage: messages[0].content,
         historyMessages: messages.length - 1,
-        repeat,
       }, "byo llm messages");
       for await (const event of chat({
         llm: deps.llm,
@@ -423,9 +429,9 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
           break;
         }
       }
+      const spokenAnswer = sanitizeForSpeech(answer);
       if (!endingReply) {
         for (const sentence of splitter.flush()) playbackGeneration = speakWith(tts, sentence);
-        const spokenAnswer = sanitizeForSpeech(answer);
         if (spokenAnswer) {
           const played = await waitForPlayback(tts, `reply-${turnOrder}`, playbackGeneration);
           if (!played || controller.signal.aborted || ending) {
@@ -445,7 +451,9 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
           callId: deps.callId,
           turnOrder,
           languageCode: language,
-          eotToLlmMs: startedAt - eotAt,
+          answer: spokenAnswer,
+          llmModel: deps.llm.model,
+          eotToFirstTokenMs: firstTokenAt ? firstTokenAt - eotAt : null,
           llmFirstTokenMs: firstTokenAt ? firstTokenAt - startedAt : null,
           ttsProvider: activeTtsProvider,
           ttsLanguage: activeTtsLanguage,
@@ -497,7 +505,6 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     const decision = chooseLanguage(
       currentLanguage,
       turn.languageCode,
-      turn.languageConfidence,
       greetingLanguage(agent.languageCodes),
       agent.languageCodes,
       text,
@@ -515,8 +522,8 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
       transcript: text,
       detectedLanguage: turn.languageCode,
       languageConfidence: turn.languageConfidence,
+      script: detectScript(text),
       accepted: decision.accepted,
-      repeat: decision.repeat,
       reason: decision.reason,
       language: decision.code,
     }, "byo language decision");
@@ -526,7 +533,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
       history.push({ role: "assistant", content: "(answer interrupted)" });
     }
     history.push({ role: "user", content: text });
-    void reply(currentLanguage, turn.turnOrder, (deps.now ?? Date.now)(), decision.reason, decision.repeat);
+    void reply(currentLanguage, turn.turnOrder, (deps.now ?? Date.now)());
   }
 
   return {

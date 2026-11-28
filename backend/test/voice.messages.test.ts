@@ -1,8 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { buildMessages } from "../src/voice/llm/messages.js";
 
-const instruction = (target: string) =>
-  `The speech-to-text hint for the caller's last message is English. Reply in ${target}. Supported reply languages: all languages detected by speech-to-text. If the caller's last message is clearly in another supported language, reply in that language instead. If it is clearly in a language outside the supported set, reply in English. If you cannot understand the meaning, ask the caller to repeat or clarify instead of guessing. Never claim you only speak one language; you can reply in any language.`;
+const instruction = (target: string, detected: string | null = null) =>
+  [
+    detected
+      ? `The speech-to-text hint for the caller's last message is ${detected}; it may be wrong. Trust the caller's actual words over the hint.`
+      : "No speech-to-text language hint was available; judge the caller's language from their words.",
+    "Reply in the language the caller actually used in their last message.",
+    `If that language is unclear, reply in ${target}.`,
+    "Supported reply languages: all languages detected by speech-to-text.",
+    "If the caller's last message is clearly in a language outside the supported set, reply in English.",
+    "If the words look garbled or you cannot understand the meaning, ask the caller to repeat or clarify instead of guessing.",
+    "Keep spoken replies concise — usually one or two sentences — and expand only when the caller asks for detail.",
+    "Never claim you only speak one language; you can reply in any language.",
+  ].join(" ");
 
 describe("buildMessages", () => {
   it("keeps one leading system message and puts the language instruction there", () => {
@@ -26,7 +37,7 @@ describe("buildMessages", () => {
     expect(result.slice(1).some((message) => message.role === "system")).toBe(false);
   });
 
-  it("injects exactly one Reply-in instruction and drops a duplicate caller-language directive", () => {
+  it("injects exactly one language instruction and drops a duplicate caller-language directive", () => {
     const result = buildMessages(
       "You are helpful.\nAlways respond in the client's language.\nAnswer questions about our language courses.\nKeep answers short.",
       [],
@@ -36,7 +47,7 @@ describe("buildMessages", () => {
     expect(result[0].content).toBe(
       `You are helpful.\nAnswer questions about our language courses.\nKeep answers short.\n\nCurrent UTC date/time: 2026-11-24T14:32:10.000Z.\n\n${instruction("Russian")}`,
     );
-    expect(result[0].content.match(/Reply in Russian\./g)).toHaveLength(1);
+    expect(result[0].content.match(/Russian/g)).toHaveLength(1);
     expect(result[0].content).not.toContain("client's language");
   });
 
@@ -45,7 +56,7 @@ describe("buildMessages", () => {
     expect(result[0].content).toBe(
       `You are helpful. Keep replies short.\n\nCurrent UTC date/time: 2026-11-24T14:32:10.000Z.\n\n${instruction("Italian")}`,
     );
-    expect(result[0].content.match(/Reply in Italian\./g)).toHaveLength(1);
+    expect(result[0].content.match(/Italian/g)).toHaveLength(1);
   });
 
   it("keeps all 25 turns within the new cap", () => {
@@ -83,7 +94,7 @@ describe("buildMessages", () => {
 
   it("puts the language instruction after the clock, at the end of the system text", () => {
     const content = buildMessages("prompt", [], "de", new Date("2026-11-26T12:00:00.000Z"))[0].content;
-    expect(content.indexOf("Current UTC date/time:")).toBeLessThan(content.indexOf("Reply in German."));
+    expect(content.indexOf("Current UTC date/time:")).toBeLessThan(content.indexOf("If that language is unclear, reply in German."));
     expect(content.endsWith("Never claim you only speak one language; you can reply in any language.")).toBe(true);
   });
 
@@ -97,23 +108,29 @@ describe("buildMessages", () => {
     expect(result[0].content).toContain("Never claim you only speak one language");
   });
 
+  it("tells the model to keep spoken replies concise without a token cap", () => {
+    const content = buildMessages("prompt", [], "en", new Date("2026-11-24T14:32:10.000Z"))[0].content;
+    expect(content).toContain("Keep spoken replies concise — usually one or two sentences");
+    expect(content).toContain("expand only when the caller asks for detail");
+  });
+
   it("uses a generic language instruction with variables", () => {
     const content = buildMessages("prompt", [], "ru", new Date("2026-11-27T12:00:00Z"), {
-      detectedCode: "it", supportedCodes: ["en", "ru"], reason: "detected",
+      detectedCode: "it", supportedCodes: ["en", "ru"],
     })[0].content;
-    expect(content).toContain("The speech-to-text hint for the caller's last message is Italian.");
-    expect(content).toContain("Reply in Russian.");
+    expect(content).toContain("The speech-to-text hint for the caller's last message is Italian; it may be wrong.");
+    expect(content).toContain("Trust the caller's actual words over the hint.");
+    expect(content).toContain("If that language is unclear, reply in Russian.");
     expect(content).toContain("Supported reply languages: English, Russian.");
-    expect(content).toContain("If it is clearly in a language outside the supported set, reply in English.");
-    expect(content).not.toContain("The caller is speaking");
+    expect(content).toContain("If the caller's last message is clearly in a language outside the supported set, reply in English.");
   });
 
   it("keeps the reply target independent from a mixed-language caller hint", () => {
     const content = buildMessages("prompt", [], "it", new Date("2026-11-27T12:00:00Z"), {
-      detectedCode: "ru", supportedCodes: ["en", "it"], reason: "detected",
+      detectedCode: "ru", supportedCodes: ["en", "it"],
     })[0].content;
-    expect(content).toContain("The speech-to-text hint for the caller's last message is Russian.");
-    expect(content).toContain("Reply in Italian.");
+    expect(content).toContain("The speech-to-text hint for the caller's last message is Russian");
+    expect(content).toContain("If that language is unclear, reply in Italian.");
     expect(content).not.toContain("The caller is speaking");
     expect(content.match(/Russian/g)).toHaveLength(1); // only the variable-driven hint, never hardcoded
   });
@@ -125,11 +142,11 @@ describe("buildMessages", () => {
     expect(content).toContain("Supported reply languages: English, Russian.");
   });
 
-  it("adds a clarification sentence for an unclear turn", () => {
-    const content = buildMessages("prompt", [], "ru", new Date("2026-11-27T12:00:00Z"), {
-      detectedCode: "it", supportedCodes: ["en", "ru"], reason: "unclear",
+  it("omits the hint when the detected code is unknown", () => {
+    const content = buildMessages("prompt", [], "en", new Date("2026-11-27T12:00:00Z"), {
+      detectedCode: "zz",
     })[0].content;
-    expect(content).toContain("The speech-to-text result was uncertain");
-    expect(content).toContain("ask them to repeat");
+    expect(content).toContain("No speech-to-text language hint was available");
+    expect(content).not.toContain("hint for the caller's last message is English");
   });
 });

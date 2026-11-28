@@ -1,4 +1,4 @@
-import { languageName, type LanguageDecision } from "../language.js";
+import { LANGUAGE_NAMES, languageName } from "../language.js";
 import type { ChatMessage } from "./chat.js";
 
 const MAX_HISTORY_MESSAGES = 30;
@@ -18,7 +18,6 @@ export function buildMessages(
   opts?: {
     detectedCode?: string | null;
     supportedCodes?: string[];
-    reason?: LanguageDecision["reason"];
   },
 ): ChatMessage[] {
   const selected: ChatMessage[] = [];
@@ -32,24 +31,27 @@ export function buildMessages(
     remaining -= content.length;
   }
   const cleanPrompt = systemPrompt.split("\n").filter((line) => !LANGUAGE_DIRECTIVE.test(line)).join("\n").trim();
-  const detected = languageName(opts?.detectedCode);
+  // A label outside the known set (e.g. "xx") must not be reported as English.
+  const detected = opts?.detectedCode && opts.detectedCode in LANGUAGE_NAMES
+    ? languageName(opts.detectedCode)
+    : null;
   const target = languageName(languageCode);
   const codes = (opts?.supportedCodes ?? []).map((code) => code.toLowerCase());
   const supportedList = codes.length === 0
     ? "all languages detected by speech-to-text"
     : [...codes.map(languageName), ...(codes.includes("en") ? [] : ["English"])].join(", ");
   const sentences = [
-    `The speech-to-text hint for the caller's last message is ${detected}.`,
-    `Reply in ${target}.`,
+    detected
+      ? `The speech-to-text hint for the caller's last message is ${detected}; it may be wrong. Trust the caller's actual words over the hint.`
+      : "No speech-to-text language hint was available; judge the caller's language from their words.",
+    "Reply in the language the caller actually used in their last message.",
+    `If that language is unclear, reply in ${target}.`,
     `Supported reply languages: ${supportedList}.`,
-    "If the caller's last message is clearly in another supported language, reply in that language instead.",
-    "If it is clearly in a language outside the supported set, reply in English.",
-    "If you cannot understand the meaning, ask the caller to repeat or clarify instead of guessing.",
+    "If the caller's last message is clearly in a language outside the supported set, reply in English.",
+    "If the words look garbled or you cannot understand the meaning, ask the caller to repeat or clarify instead of guessing.",
+    "Keep spoken replies concise — usually one or two sentences — and expand only when the caller asks for detail.",
+    "Never claim you only speak one language; you can reply in any language.",
   ];
-  if (opts?.reason === "unclear") {
-    sentences.push("The speech-to-text result was uncertain; if the caller's words do not make sense, ask them to repeat.");
-  }
-  sentences.push("Never claim you only speak one language; you can reply in any language.");
   const instruction = sentences.join(" ");
   const clock = `Current UTC date/time: ${now.toISOString()}.`;
   // Gemini 3.x: specific instructions belong at the end of the prompt, after

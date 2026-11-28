@@ -4,7 +4,7 @@ import { prisma } from "../db/client.js";
 import { authGuard } from "../auth/middleware.js";
 import { verifyGatewayLlmAccess } from "../voice/llm/verify.js";
 import { isAllowedGatewayModelId } from "../assemblyai/gatewayModels.js";
-import { ensureRecordingConfig, ensureTranscriptionConfig, resolveMediaFlags } from "../twilio/voiceConfigs.js";
+import { ensureRecordingConfig, resolveMediaFlags } from "../twilio/voiceConfigs.js";
 import { resolveCredsForNumber } from "../twilio/resolveCreds.js";
 import { resolveClientTwilioNumber, syncAgentNumberSources } from "../agents/numberSources.js";
 import { normalizeE164, type ValidationError } from "../validators/twilio.js";
@@ -176,7 +176,6 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       { callRecord, callTranscript },
     );
     let recordingConfigId: string | null = null;
-    let transcriptionConfigId: string | null = null;
     if (resolved.callRecord || resolved.callTranscript) {
       // voice.twilio.com needs the owning account's creds — they live on the
       // default number's TwilioAccount, so a number is required (not userId).
@@ -188,10 +187,6 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
         if (resolved.callRecord) {
           recordingConfigId = (await ensureRecordingConfig(creds.accountSid, creds.authToken, `${config.publicBaseUrl}/twilio/recording-callback`)).id;
           if (pn?.twilioAccountId) await prisma.twilioAccount.update({ where: { id: pn.twilioAccountId }, data: { recordingConfigId } });
-        }
-        if (resolved.callTranscript) {
-          transcriptionConfigId = (await ensureTranscriptionConfig(creds.accountSid, creds.authToken, `${config.publicBaseUrl}/twilio/transcript`)).id;
-          if (pn?.twilioAccountId) await prisma.twilioAccount.update({ where: { id: pn.twilioAccountId }, data: { transcriptionConfigId } });
         }
       } catch (err) {
         return reply.code(502).send({ error: "twilio provisioning failed: " + String((err as Error).message) });
@@ -222,7 +217,6 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
         callRecord: resolved.callRecord,
         callTranscript: resolved.callTranscript,
         recordingConfigId,
-        transcriptionConfigId,
         maxDurationSeconds,
         status: "draft",
       },
@@ -436,10 +430,6 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
           if (resolved.callRecord) {
             updates.recordingConfigId = (await ensureRecordingConfig(creds.accountSid, creds.authToken, `${config.publicBaseUrl}/twilio/recording-callback`)).id;
             if (pn.twilioAccountId) await prisma.twilioAccount.update({ where: { id: pn.twilioAccountId }, data: { recordingConfigId: updates.recordingConfigId as string } });
-          }
-          if (resolved.callTranscript) {
-            updates.transcriptionConfigId = (await ensureTranscriptionConfig(creds.accountSid, creds.authToken, `${config.publicBaseUrl}/twilio/transcript`)).id;
-            if (pn.twilioAccountId) await prisma.twilioAccount.update({ where: { id: pn.twilioAccountId }, data: { transcriptionConfigId: updates.transcriptionConfigId as string } });
           }
         } catch (err) {
           return reply.code(502).send({ error: "twilio provisioning failed: " + String((err as Error).message) });

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chooseLanguage, greetingLanguage, languageName, ttsLanguageFor, ttsVoiceFor } from "../src/voice/language.js";
+import { chooseLanguage, detectScript, greetingLanguage, languageName, scriptLanguage, ttsLanguageFor, ttsVoiceFor } from "../src/voice/language.js";
 
 describe("language", () => {
   it("names known languages and falls back to English", () => {
@@ -28,67 +28,74 @@ describe("language", () => {
     expect(ttsVoiceFor("gemini", "aai-giada", "it")).toBe("Kore");
   });
 
-  it("keeps a confident detected language but asks to repeat on low confidence", () => {
-    expect(chooseLanguage("ru", "de", 0.464, "en", ["de", "ru"], "Welcher Tag ist heute?"))
-      .toEqual({ code: "de", accepted: true, repeat: false, reason: "detected" });
-    expect(chooseLanguage("ru", "it", 0.2, "en", [], "Ciao, come stai oggi?"))
-      .toEqual({ code: "ru", accepted: false, repeat: true, reason: "unclear" });
-    expect(chooseLanguage("en", "ru", 0.87, "en", ["en", "ru"], "привет, как дела?"))
-      .toEqual({ code: "ru", accepted: true, repeat: false, reason: "detected" });
-    expect(chooseLanguage("en", "sk", 0.8, "en", ["en", "sk"], "Ako sa máš?"))
-      .toEqual({ code: "sk", accepted: true, repeat: false, reason: "detected" });
+  it("trusts a detected language whose script matches the words", () => {
+    expect(chooseLanguage("ru", "de", "en", ["de", "ru"], "Welcher Tag ist heute?"))
+      .toEqual({ code: "de", accepted: true, reason: "detected" });
+    expect(chooseLanguage("en", "ru", "en", ["en", "ru"], "привет, как дела?"))
+      .toEqual({ code: "ru", accepted: true, reason: "detected" });
+    expect(chooseLanguage("en", "sk", "en", ["en", "sk"], "Ako sa máš?"))
+      .toEqual({ code: "sk", accepted: true, reason: "detected" });
   });
 
-  it("replies in English when the detected language is not supported", () => {
-    expect(chooseLanguage("ru", "ka", 0.9, "en", ["en", "ru"], "áƒ’áƒáƒ›áƒáƒ áƒ¯áƒáƒ‘áƒ"))
-      .toEqual({ code: "en", accepted: false, repeat: false, reason: "unsupported" });
-    expect(chooseLanguage("it", "ka", 0.9, "en", ["en", "it"], "შენ ქართული იცი?"))
-      .toEqual({ code: "en", accepted: false, repeat: false, reason: "unsupported" });
-    expect(chooseLanguage("it", "zz", 0.9, "en", ["en", "it"], "Whatever this is"))
-      .toEqual({ code: "en", accepted: false, repeat: false, reason: "unsupported" });
+  it("overrides a Latin label on Cyrillic words", () => {
+    expect(chooseLanguage("de", "de", "en", [], "Я тебя не расслышал."))
+      .toEqual({ code: "ru", accepted: true, reason: "script" });
   });
 
-  it("treats English as always supported", () => {
-    expect(chooseLanguage("ru", "en", 0.9, "en", ["ru"], "Hello, how are you?"))
-      .toEqual({ code: "en", accepted: true, repeat: false, reason: "detected" });
+  it("does not guess a Latin language from a wrong non-Latin label", () => {
+    expect(chooseLanguage("ru", "ru", "en", [], "Quanti anni hai?"))
+      .toEqual({ code: "en", accepted: true, reason: "script" });
   });
 
-  it("asks to repeat on a short low-confidence utterance", () => {
-    expect(chooseLanguage("ru", "it", 0.235, "en", ["en", "ru"], "Cavie"))
-      .toEqual({ code: "ru", accepted: false, repeat: true, reason: "unclear" });
-    expect(chooseLanguage("", "it", 0.235, "de", [], "Cavie"))
-      .toEqual({ code: "de", accepted: false, repeat: true, reason: "unclear" });
+  it("overrides a Chinese label when the words contain kana", () => {
+    expect(chooseLanguage("en", "zh", "en", [], "何歳ですか。"))
+      .toEqual({ code: "ja", accepted: true, reason: "script" });
   });
 
-  it("marks a long low-confidence utterance unclear", () => {
-    expect(chooseLanguage("es", "es", 0.233, "en", [], "Che giorno è oggi?"))
-      .toEqual({ code: "es", accepted: false, repeat: true, reason: "unclear" });
-  });
-  it("keeps a long utterance with confidence above 0.30 detected", () => {
-    expect(chooseLanguage("de", "de", 0.334, "en", [], "Wo liegt die Stadt Minsk?"))
-      .toEqual({ code: "de", accepted: true, repeat: false, reason: "detected" });
+  it("trusts ja on Han-heavy words that also contain kana", () => {
+    expect(chooseLanguage("en", "ja", "en", [], "民宿市はどこに位置していますか。"))
+      .toEqual({ code: "ja", accepted: true, reason: "detected" });
   });
 
-  it("marks a short utterance unclear just below 0.35", () => {
-    expect(chooseLanguage("ru", "it", 0.334, "en", ["en", "ru"], "Cavie"))
-      .toEqual({ code: "ru", accepted: false, repeat: true, reason: "unclear" });
+  it("falls back to the previous language when no language is detected", () => {
+    expect(chooseLanguage("it", null, "en", ["en", "it"], "Buongiorno a tutti"))
+      .toEqual({ code: "it", accepted: false, reason: "fallback" });
+    expect(chooseLanguage("", null, "de", [], "Guten Tag zusammen"))
+      .toEqual({ code: "de", accepted: false, reason: "fallback" });
+  });
+
+  it("replies in English when the detected language is not speakable", () => {
+    expect(chooseLanguage("ru", "ka", "en", ["en", "ru"], "შენ ქართული იცი?"))
+      .toEqual({ code: "en", accepted: false, reason: "unsupported" });
+    expect(chooseLanguage("it", "zz", "en", ["en", "it"], "Whatever this is"))
+      .toEqual({ code: "en", accepted: true, reason: "script" });
+  });
+
+  it("keeps English always supported", () => {
+    expect(chooseLanguage("ru", "en", "en", ["ru"], "Hello, how are you?"))
+      .toEqual({ code: "en", accepted: true, reason: "detected" });
   });
 
   it("supports all speakable languages when the supported set is empty", () => {
-    expect(chooseLanguage("en", "ja", 0.4, "en", [], "ã“ã‚“ã«ã¡ã¯ä¸–ç•Œ"))
-      .toEqual({ code: "ja", accepted: true, repeat: false, reason: "detected" });
+    expect(chooseLanguage("en", "ja", "en", [], "こんにちは世界"))
+      .toEqual({ code: "ja", accepted: true, reason: "detected" });
   });
 
-  it("keeps the previous language when no language is detected", () => {
-    expect(chooseLanguage("it", null, 0.9, "en", ["en", "it"], "Buongiorno a tutti"))
-      .toEqual({ code: "it", accepted: false, repeat: false, reason: "fallback" });
-    expect(chooseLanguage("", null, 0.9, "de", [], "Guten Tag zusammen"))
-      .toEqual({ code: "de", accepted: false, repeat: false, reason: "fallback" });
+  it("trusts a short readable utterance regardless of confidence", () => {
+    expect(chooseLanguage("ru", "it", "en", ["it"], "Cavie"))
+      .toEqual({ code: "it", accepted: true, reason: "detected" });
   });
 
-  it("does not mark a short utterance unclear when confidence is null", () => {
-    expect(chooseLanguage("ru", "it", null, "en", ["it"], "Cavie"))
-      .toEqual({ code: "it", accepted: true, repeat: false, reason: "detected" });
+  it("detects scripts and defaults only where the script is decisive", () => {
+    expect(detectScript("Я тебя не расслышал.")).toBe("cyrillic");
+    expect(detectScript("何歳ですか。")).toBe("kana");
+    expect(detectScript("Dove si trova la città di Minsk?")).toBe("latin");
+    expect(detectScript("შენ ქართული იცი?")).toBeNull();
+    expect(scriptLanguage("Я тебя не расслышал.")).toBe("ru");
+    expect(scriptLanguage("何歳ですか。")).toBe("ja");
+    expect(scriptLanguage("Dove si trova la città di Minsk?")).toBeNull();
+    expect(scriptLanguage("民宿市はどこに位置していますか。")).toBe("ja");
+    expect(scriptLanguage("შენ ქართული იცი?")).toBeNull();
   });
 
   it("names STT languages beyond the original small map", () => {

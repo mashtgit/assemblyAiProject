@@ -163,6 +163,15 @@ describe("createByoBridge", () => {
     expect(ctx.deps.onEnd).not.toHaveBeenCalled();
   });
 
+  it("logs the TTS session it opens", async () => {
+    const ctx = baseDeps();
+    await startBridge(ctx);
+    expect(ctx.deps.log.info).toHaveBeenCalledWith(
+      expect.objectContaining({ callId: "call-1", provider: "assemblyai", language: "en" }),
+      "byo tts open",
+    );
+  });
+
   it("speaks a greeting even when it has no final punctuation", async () => {
     const ctx = baseDeps({
       agent: {
@@ -290,12 +299,37 @@ describe("createByoBridge", () => {
         callId: "call-1",
         turnOrder: 1,
         languageCode: "en",
-        eotToLlmMs: 0,
+        eotToFirstTokenMs: 0,
         llmFirstTokenMs: 0,
         ttsProvider: "assemblyai",
         ttsLanguage: "en",
         bargeIns: 0,
         toolCalls: 0,
+      }),
+      "byo reply",
+    ));
+  });
+
+  it("logs the spoken answer and the LLM model on reply", async () => {
+    const ctx = baseDeps();
+    ctx.llmEvents.push({ type: "text", text: "Hello back." }, { type: "done" });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript: "hello", end_of_turn: true, turn_order: 1,
+    })));
+    await vi.waitFor(() => expect(ctx.ttsSpeaks.some((s) => s.text === "Hello back.")).toBe(true));
+    await ctx.finishTts();
+    await vi.waitFor(() => expect(ctx.marks).toContain("reply-1"));
+    bridge.mark("reply-1");
+    await vi.waitFor(() => expect(ctx.deps.log.info).toHaveBeenCalledWith(
+      expect.objectContaining({
+        callId: "call-1",
+        turnOrder: 1,
+        answer: "Hello back.",
+        llmModel: "gemini-3.6-flash",
+        eotToFirstTokenMs: 0,
       }),
       "byo reply",
     ));
@@ -367,7 +401,7 @@ describe("createByoBridge", () => {
       type: "Turn", transcript: "привет", end_of_turn: true,
       language_code: "ru", language_confidence: 0.87, turn_order: 1,
     })));
-    await vi.waitFor(() => expect(ctx.chatMessages.at(-1)?.[0]?.content).toContain("Reply in Russian."));
+    await vi.waitFor(() => expect(ctx.chatMessages.at(-1)?.[0]?.content).toContain("If that language is unclear, reply in Russian."));
   });
 
   it("switches to the caller's language even when confidence is low", async () => {
@@ -386,15 +420,15 @@ describe("createByoBridge", () => {
       language_code: "ru", language_confidence: 0.87, turn_order: 1,
     })));
     await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(1));
-    expect(ctx.chatMessages[0][0].content).toContain("Reply in Russian.");
+    expect(ctx.chatMessages[0][0].content).toContain("If that language is unclear, reply in Russian.");
 
     stt.emit("message", Buffer.from(JSON.stringify({
       type: "Turn", transcript: "Welcher Tag ist heute?", end_of_turn: true,
       language_code: "de", language_confidence: 0.464, turn_order: 2,
     })));
     await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(2));
-    expect(ctx.chatMessages[1][0].content).toContain("Reply in German.");
-    expect(ctx.chatMessages[1][0].content).not.toContain("Reply in Russian.");
+    expect(ctx.chatMessages[1][0].content).toContain("If that language is unclear, reply in German.");
+    expect(ctx.chatMessages[1][0].content).not.toContain("reply in Russian.");
   });
 
   it("replies in English when the detected language is unsupported", async () => {
@@ -413,30 +447,38 @@ describe("createByoBridge", () => {
       language_code: "ka", language_confidence: 0.9, turn_order: 1,
     })));
     await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(1));
-    expect(ctx.chatMessages[0][0].content).toContain("Reply in English.");
+    expect(ctx.chatMessages[0][0].content).toContain("If that language is unclear, reply in English.");
     expect(ctx.chatMessages[0][0].content).toContain("Supported reply languages: English, Russian.");
     await vi.waitFor(() => expect(ctx.ttsSpeaks).toContainEqual({ language: "en", text: "English reply." }));
     expect(ctx.deps.log.info).toHaveBeenCalledWith(
       expect.objectContaining({
-        detectedLanguage: "ka", reason: "unsupported", language: "en", repeat: false,
+        detectedLanguage: "ka", reason: "unsupported", language: "en",
       }),
       "byo language decision",
     );
   });
 
-  it("asks for clarification on a short low-confidence turn", async () => {
-    const ctx = baseDeps();
+  it("trusts Cyrillic words over a wrong STT language label", async () => {
+    const ctx = baseDeps({
+      agent: {
+        name: "support", systemPrompt: "You are helpful.", greeting: "Hello!",
+        voice: null, languageCodes: ["en", "ru"], keyterms: [], maxDurationSeconds: 180,
+      },
+    });
     const bridge = await startBridge(ctx);
     await finishPlayback(ctx, bridge, "greeting");
     const stt = ctx.openStt.mock.results[0].value._ws;
     stt.emit("message", Buffer.from(JSON.stringify({
-      type: "Turn", transcript: "Cavie", end_of_turn: true,
-      language_code: "it", language_confidence: 0.235, turn_order: 1,
+      type: "Turn", transcript: "Я тебя не расслышал.", end_of_turn: true,
+      language_code: "de", language_confidence: 0.493871, turn_order: 1,
     })));
     await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(1));
-    expect(ctx.chatMessages[0][0].content).toContain("The speech-to-text result was uncertain");
+    expect(ctx.chatMessages[0][0].content).toContain("If that language is unclear, reply in Russian.");
+    expect(ctx.chatMessages[0][0].content).toContain("The speech-to-text hint for the caller's last message is German");
     expect(ctx.deps.log.info).toHaveBeenCalledWith(
-      expect.objectContaining({ detectedLanguage: "it", reason: "unclear", repeat: true, language: "en" }),
+      expect.objectContaining({
+        detectedLanguage: "de", reason: "script", script: "cyrillic", language: "ru", accepted: true,
+      }),
       "byo language decision",
     );
   });
@@ -457,8 +499,7 @@ describe("createByoBridge", () => {
         detectedLanguage: "ka",
         languageConfidence: 0.2,
         accepted: false,
-        repeat: true,
-        reason: "unclear",
+        reason: "unsupported",
         language: "en",
       }),
       "byo language decision",
@@ -498,10 +539,10 @@ describe("createByoBridge", () => {
     await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(1));
     const log = ctx.deps.log.info as ReturnType<typeof vi.fn>;
     const entry = log.mock.calls.find((c) => c[1] === "byo llm messages")?.[0];
-    expect(entry).toMatchObject({ callId: "call-1", turnOrder: 1, languageCode: "ru", repeat: false });
-    expect(entry.systemMessage).toContain("Reply in Russian.");
+    expect(entry).toMatchObject({ callId: "call-1", turnOrder: 1, languageCode: "ru" });
+    expect(entry.systemMessage).toContain("If that language is unclear, reply in Russian.");
     expect(entry.systemMessage).toMatch(/Never claim you only speak one language; you can reply in any language\.$/);
-    expect(entry.systemMessage.indexOf("Current UTC date/time:")).toBeLessThan(entry.systemMessage.indexOf("Reply in Russian."));
+    expect(entry.systemMessage.indexOf("Current UTC date/time:")).toBeLessThan(entry.systemMessage.indexOf("If that language is unclear, reply in Russian."));
     expect(typeof entry.historyMessages).toBe("number");
   });
 
@@ -529,7 +570,7 @@ describe("createByoBridge", () => {
     expect(ctx.chatMessages[1].some((m) => m.role === "assistant" && m.content === "(answer interrupted)")).toBe(true);
   });
 
-  it("does not steer STT and uses agent languages as the supported set", async () => {
+  it("does not steer STT and describes the call instead of sending the system prompt", async () => {
     const longPrompt = "You are a helpful support agent. ".repeat(100);
     const ctx = baseDeps({
       agent: {
@@ -541,7 +582,9 @@ describe("createByoBridge", () => {
     const opts = ctx.openStt.mock.calls[0][0];
     expect(opts.prompt).toBeTypeOf("string");
     expect(opts.prompt!.length).toBeLessThanOrEqual(1750);
-    expect(opts.prompt).toContain("en, ru");
+    expect(opts.prompt).toContain("Live phone call with an AI voice agent named support.");
+    expect(opts.prompt).toContain("The caller may speak: en, ru.");
+    expect(opts.prompt).not.toContain("helpful support agent");
     expect(opts.languageCodes).toEqual([]);
   });
 
@@ -563,11 +606,11 @@ describe("createByoBridge", () => {
       language_code: "ru", language_confidence: 0.9, turn_order: 1,
     })));
     await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(1));
-    expect(ctx.chatMessages[0][0].content).toContain("Reply in English.");
+    expect(ctx.chatMessages[0][0].content).toContain("If that language is unclear, reply in English.");
     await vi.waitFor(() => expect(ctx.ttsSpeaks).toContainEqual({ language: "en", text: "English reply." }));
     expect(ctx.deps.log.info).toHaveBeenCalledWith(
       expect.objectContaining({
-        detectedLanguage: "ru", reason: "unsupported", language: "en", repeat: false,
+        detectedLanguage: "ru", reason: "unsupported", language: "en",
       }),
       "byo language decision",
     );
@@ -582,7 +625,7 @@ describe("createByoBridge", () => {
     });
     await startBridge(ctx);
     const opts = ctx.openStt.mock.calls[0][0];
-    expect(opts.prompt).toBe("You are helpful.");
+    expect(opts.prompt).toBe("Live phone call with an AI voice agent named support. The agent's opening line: \"Hello!\". The caller may speak any language.");
     expect(opts.languageCodes).toEqual([]);
   });
 

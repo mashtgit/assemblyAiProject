@@ -6,7 +6,6 @@ import { TwilioApiError } from "./client.js";
 // needs no attach/detach, so sharing removes an entire class of conflicts.
 // Our configs are found by unique_name; anything else in the account is never touched.
 export const RECORDING_CONFIG_NAME = "callmax-rec";
-export const TRANSCRIPTION_CONFIG_NAME = "callmax-trx";
 
 const VOICE_BASE = "https://voice.twilio.com";
 
@@ -176,65 +175,6 @@ export async function ensureRecordingConfig(
   return { id: data.id, created: true };
 }
 
-export async function ensureTranscriptionConfig(
-  accountSid: string, authToken: string, statusCallbackUrl: string,
-): Promise<{ id: string; created: boolean }> {
-  const found = (await listVoiceConfigs("Transcription", accountSid, authToken))
-    .find((c) => c.unique_name === TRANSCRIPTION_CONFIG_NAME);
-  // ponytail: Multilingual = Deepgram Nova 3 + language multi (Twilio Console "Multilingual language code")
-  // Physical channel order verified by live control call (2026-09-17, mirrored labels):
-  // channel 1 = customer, channel 2 = agent.
-  const desired = {
-    configurationType: "Transcription",
-    transcriptionEngine: "deepgram",
-    speechModel: "nova-3",
-    language: "multi",
-    transcriptionStatusCallback: { url: statusCallbackUrl, method: "POST" },
-    participantDefaults: [
-      { audioChannelIndex: 1, type: "CUSTOMER" },
-      { audioChannelIndex: 2, type: "AI_AGENT" },
-    ],
-  };
-  if (found) {
-    const cur = found.configuration as {
-      transcriptionEngine?: unknown; speechModel?: unknown; language?: unknown;
-      transcriptionStatusCallback?: { url?: unknown };
-      participantDefaults?: unknown;
-    } | undefined;
-    const matches = cur
-      && cur.transcriptionEngine === desired.transcriptionEngine
-      && cur.speechModel === desired.speechModel
-      && cur.language === desired.language
-      && cur.transcriptionStatusCallback?.url === statusCallbackUrl
-      && JSON.stringify(cur.participantDefaults) === JSON.stringify(desired.participantDefaults);
-    if (matches) return { id: found.id, created: false };
-    // Self-heal legacy configs (e.g. twilio_managed/en-US) in place — same unique_name, no orphans.
-    const res = await fetch(`${VOICE_BASE}/v2/Configurations/Transcription/${found.id}`, {
-      method: "PUT",
-      headers: { authorization: basicAuthHeader(accountSid, authToken), "content-type": "application/json" },
-      body: JSON.stringify({
-        unique_name: TRANSCRIPTION_CONFIG_NAME,
-        description: "CallMax shared batch transcription (auto-provisioned, multilingual)",
-        configuration: desired,
-      }),
-    });
-    if (!res.ok) await throwIfError(res, "update transcription config");
-    return { id: found.id, created: false };
-  }
-  const res = await fetch(`${VOICE_BASE}/v2/Configurations/Transcription`, {
-    method: "POST",
-    headers: { authorization: basicAuthHeader(accountSid, authToken), "content-type": "application/json" },
-    body: JSON.stringify({
-      unique_name: TRANSCRIPTION_CONFIG_NAME,
-      description: "CallMax shared batch transcription (auto-provisioned, multilingual)",
-      configuration: desired,
-    }),
-  });
-  if (!res.ok) await throwIfError(res, "create transcription config");
-  const data = await res.json() as { id: string };
-  return { id: data.id, created: true };
-}
-
 // --- call-time recording + transcription ---
 export function isNotEligibleError(err: unknown): boolean {
   return /not eligible for recording/i.test(String((err as Error)?.message ?? err ?? ""));
@@ -286,26 +226,4 @@ export async function startCallRecording(
   if (!res.ok) await throwIfError(res, "start call recording");
   const data = await res.json() as { sid: string };
   return { sid: data.sid };
-}
-
-export async function submitBatchTranscription(
-  accountSid: string, authToken: string,
-  transcriptionConfigId: string, sourceRecordingSid: string,
-  customerAddress: string, agentAddress: string,
-): Promise<{ id: string }> {
-  const res = await fetch(`${VOICE_BASE}/v3/Transcriptions`, {
-    method: "POST",
-    headers: { authorization: basicAuthHeader(accountSid, authToken), "content-type": "application/json" },
-    body: JSON.stringify({
-      transcriptionConfigurationId: transcriptionConfigId,
-      sourceId: sourceRecordingSid,
-      participants: [
-        { audioChannelIndex: 1, type: "CUSTOMER", address: customerAddress },
-        { audioChannelIndex: 2, type: "AI_AGENT", address: agentAddress },
-      ],
-    }),
-  });
-  if (!res.ok) await throwIfError(res, "submit batch transcription");
-  const data = await res.json() as { transcription: { id: string } };
-  return { id: data.transcription.id };
 }

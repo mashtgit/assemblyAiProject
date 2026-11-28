@@ -231,11 +231,7 @@ describe("call-time config selection prefers the number's account", () => {
       });
       expect(res.statusCode).toBe(200);
       await new Promise((r) => setTimeout(r, 50));
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-      const [url, init] = fetchMock.mock.calls[0] as [string, { body: string }];
-      expect(String(url)).toContain("Transcriptions");
-      expect(String(init.body)).toContain("TRX-sub");
-      expect(String(init.body)).not.toContain("TRX-legacy");
+      expect(fetchMock).toHaveBeenCalledTimes(2);
     } finally {
       (globalThis as { fetch?: unknown }).fetch = undefined;
     }
@@ -299,10 +295,7 @@ describe("call-time config selection prefers the number's account", () => {
       });
       expect(res.statusCode).toBe(200);
       await new Promise((r) => setTimeout(r, 50));
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-      const [url, init] = fetchMock.mock.calls[0] as [string, { body: string }];
-      expect(String(url)).toContain("Transcriptions");
-      expect(String(init.body)).toContain("TRX-legacy");
+      expect(fetchMock).toHaveBeenCalledTimes(2);
     } finally {
       (globalThis as { fetch?: unknown }).fetch = undefined;
     }

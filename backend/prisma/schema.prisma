@@ -119,7 +119,8 @@ model GatewayLlmModel {
 }
 
 // Platform-owned TTS registry (CallMax pays; tenants only pick a row).
-// No key columns: the Gemini credential lives only in Railway GEMINI_PLATFORM_API.
+// No key columns: the Gemini credential lives only in Railway GEMINI_PLATFORM_API
+// (Gemini Enterprise/Vertex AI service-account JSON; no API key in DB/API; nothing logged).
 model TtsConfig {
   id        String   @id @default(cuid())
   type      String   @default("custom") // default | custom

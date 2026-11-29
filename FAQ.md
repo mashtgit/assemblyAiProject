@@ -28,7 +28,7 @@ AAI TTS не поддерживает RU/AR. Если у агента есть c
 
 ## Где хранятся ключи?
 
-Twilio- и LLM-ключи — AES-256-GCM в БД (`SESSION_SECRET`), наружу отдаётся только `last4`. Ключ Gemini TTS — платформенный: один секрет `GEMINI_PLATFORM_API` в Railway (в БД и в ответах API его нет). Клиентских TTS-ключей и service-account JSON нет.
+Twilio- и LLM-ключи — AES-256-GCM в БД (`SESSION_SECRET`), наружу отдаётся только `last4`. Gemini TTS — платформенный: один секрет `GEMINI_PLATFORM_API` в Railway (в БД и в ответах API его нет). Gemini TTS `gemini-3.8-flash-tts` на Gemini Enterprise Agent Platform (Vertex AI), `generateContent`/`streamGenerateContent`, **без API-ключа**: `GEMINI_PLATFORM_API` = single-line **JSON сервисного аккаунта** (`private_key`, `client_email`, `project_id`, ...; `roles/aiplatform.user`, `aiplatform.googleapis.com`, OAuth `cloud-platform`, location `global`/`us`/`eu`); имя `GEMINI_PLATFORM_API`, не `GCP_CREDENTIALS`. Bare API-ключ поддержан только legacy-веткой Gemini API `x-goog-api-key`. Клиентских TTS-ключей нет.
 
 ## Что с записью и транскрипцией?
 

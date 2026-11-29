@@ -46,8 +46,8 @@
 ## TTS routing
 
 - AssemblyAI TTS-1: en/es/de/fr/it/pt, one lazy WebSocket session per language. The bridge caches at most three TTS sessions total per call; Gemini uses one shared HTTP queue.
-- Gemini: `POST /v1beta/interactions`, streaming `step.delta` audio, one serialized HTTP request per sentence so audio order cannot interleave.
-- Gemini TTS is verified in live calls (`ttsProvider:gemini` in `byo first media`). The `ttsLanguage` value in that log is bookkeeping only: the Gemini request carries text + voice and no language field, so Gemini infers the reply language from the text.
+- Gemini (`gemini-3.8-flash-tts` / `gemini-3.8-flash-lite-tts`): **Gemini Enterprise Agent Platform (Vertex AI)**, `POST https://aiplatform.googleapis.com/v1/projects/{project}/locations/{global|us|eu}/publishers/google/models/{model}:streamGenerateContent?alt=sse` (or `:generateContent`). **`generateContent` + `streamGenerateContent` supported; `interactions` NOT supported.** Auth **OAuth2 service account, no API key**. `generationConfig.responseModalities=["AUDIO"]`, `speechConfig.voiceConfig.voice`, **`responseFormat=[{audio:{mimeType:AUDIO_MULAW}}]` → G.711 μ-law 8 kHz mono** (`sampleRate` ignored; `temperature/topP/topK/systemInstruction` rejected); audio in `candidates[].content.parts[].inlineData.data` (base64 μ-law → Twilio, no transcoding); one serialized HTTP request per sentence so audio order cannot interleave. OAuth via `google-auth-library` (`cloud-platform`); `@google-cloud/vertexai` not used. A **legacy Gemini API (`generativelanguage`) + `x-goog-api-key` + `interactions`** path is kept for backward compatibility only; it is not Vertex, service accounts are rejected there, and `gemini-3.8-flash-tts` does not support `interactions`.
+- Gemini TTS is verified in live calls (`ttsProvider:gemini` in `byo first media`) and against live GCP (`audio/mulaw; rate=8000; channels=1`). The `ttsLanguage` value in that log is bookkeeping only: the Gemini request carries text + voice and no explicit language field, so Gemini infers the reply language from the text.
 - AAI configured + supported language → AAI first; Gemini is an open-time fallback when its platform key exists.
 - AAI configured + unsupported language → Gemini when available; otherwise English AAI with a warning.
 - Gemini configured + supported AAI language → Gemini first, AAI open-time fallback.
@@ -80,12 +80,12 @@
 - Twilio form webhooks retain per-account signature verification; `TWILIO_SKIP_SIGNATURE=1` works only outside production.
 - Media WebSockets require the signed call token, must authenticate within five seconds, cap pre-start frames, disable compression, and cap messages at 64 KiB.
 - Custom LLM base URLs must be credential-free public HTTPS URLs. Literal private/special IPs are rejected and DNS results must all be public; redirects are disabled.
-- AssemblyAI/Gemini/customer LLM keys stay server-side and are omitted from snapshots, API responses, and boot fingerprints.
+- AssemblyAI/Gemini/customer LLM keys stay server-side and are omitted from snapshots, API responses, and boot fingerprints. The Gemini service-account JSON (`private_key`, `client_email`) stays in Railway `GEMINI_PLATFORM_API`, server-side; OAuth tokens are minted in-memory and never logged; no secret is echoed in diagnostics.
 
 ## Runtime variables
 
 - Required: `ASSEMBLYAI_API_KEY`.
-- Required only for Gemini TTS: `GEMINI_PLATFORM_API`.
+- Required only for Gemini TTS: `GEMINI_PLATFORM_API`. **Gemini Enterprise (Vertex AI): single-line service-account JSON** (`type=service_account`, `project_id`, `client_email`, `private_key`, ...; `cloud-platform` scope + `roles/aiplatform.user`, `aiplatform.googleapis.com` enabled), **no API key**. **`GEMINI_PLATFORM_API`, not `GCP_CREDENTIALS`.** A bare API key is still accepted (legacy Gemini API `x-goog-api-key`; not service account; `interactions`; `gemini-3.8-flash-tts` unsupported there). Store it in Railway only; never commit/log it; not in DB/API.
 - Optional/runtime routing: `AAI_STREAMING_HOST`, `AAI_TTS_HOST`, `AAI_LLM_GATEWAY_URL`, `AAI_STT_MODE`, `AAI_VOICE_FOCUS`.
 - Rollback: code = `git revert` + redeploy; DB = restore a pre-migration backup (columns + data) before redeploying the reverted code — `git revert` alone cannot restore the dropped `assemblyAgentId`/`voiceEngine` columns or remote IDs. Take the backup before applying migration `20261125_drop_legacy_voice`. No legacy host or engine flag remains.
 

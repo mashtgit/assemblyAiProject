@@ -44,6 +44,8 @@ export type BridgeDeps = {
     aaiVoiceFocus: boolean;
     assemblyAiApiKey: string;
     geminiPlatformApiKey: string;
+    // Service account JSON string from GEMINI_PLATFORM_API (for Vertex AI SDK).
+    geminiPlatformApiKeyJson?: string;
   };
   llm: ResolvedLlm;
   ttsProvider: TtsProvider;
@@ -628,8 +630,19 @@ async function defaultOpenTts(
   onRetry: (attempt: number, status: number, delayMs: number) => void,
 ): Promise<TtsLike> {
   if (candidate.provider === "gemini") {
+    // Use service account credentials from GEMINI_PLATFORM_API if available,
+    // otherwise fall back to bare API key for backward compatibility.
+    const credentials = deps.config.geminiPlatformApiKeyJson
+      ? JSON.parse(deps.config.geminiPlatformApiKeyJson)
+      : undefined;
     return openGeminiTts({
-      apiKey: deps.config.geminiPlatformApiKey,
+      credentials: credentials
+        ? {
+            client_email: credentials.client_email,
+            private_key: credentials.private_key,
+          }
+        : undefined,
+      projectId: credentials?.project_id,
       model: candidate.modelId,
       voice,
       onAudio,

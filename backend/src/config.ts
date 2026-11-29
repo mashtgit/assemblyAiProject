@@ -15,6 +15,8 @@ export interface Config {
   aaiSttMode: string; // balanced | min_latency | max_accuracy
   aaiVoiceFocus: boolean;
   geminiPlatformApiKey: string; // platform-owned custom TTS; empty = disabled
+  // If set, contains the service account JSON string (parsed from GEMINI_PLATFORM_API).
+  geminiPlatformApiKeyJson?: string;
   nodeEnv: string; // "production" on Railway; debug endpoints gated off there
   assemblyAiApiKey: string; // optional at runtime, required for Voice Agent publish/call
   publicBaseUrl: string; // e.g. https://backend-callmax-env.up.railway.app (for TwiML Stream url)
@@ -53,6 +55,18 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     aaiSttMode: env.AAI_STT_MODE ?? "balanced",
     aaiVoiceFocus: env.AAI_VOICE_FOCUS === "1",
     geminiPlatformApiKey: env.GEMINI_PLATFORM_API ?? "",
+    // If GEMINI_PLATFORM_API is a service account JSON string, parse it;
+    // otherwise treat it as a bare API key for backward compatibility.
+    geminiPlatformApiKeyJson: (() => {
+      const val = env.GEMINI_PLATFORM_API ?? "";
+      try {
+        const parsed = JSON.parse(val);
+        if (parsed.client_email && parsed.private_key) return val; // service account JSON string
+        return ""; // it's already a bare key
+      } catch {
+        return ""; // not valid JSON, treat as API key
+      }
+    })(),
     nodeEnv: env.NODE_ENV ?? "development",
     assemblyAiApiKey: env.ASSEMBLYAI_API_KEY ?? env.AAI_API_KEY ?? "",
     publicBaseUrl: env.PUBLIC_BASE_URL ?? (() => { throw new Error("Missing required env var: PUBLIC_BASE_URL"); })(),

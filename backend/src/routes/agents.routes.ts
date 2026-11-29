@@ -546,14 +546,24 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       });
     }
     try {
+      // Gemini Enterprise (Vertex AI): service-account JSON -> no API key.
+      const geminiJson = config.geminiPlatformApiKeyJson
+        ? (JSON.parse(config.geminiPlatformApiKeyJson) as { client_email?: string; private_key?: string; project_id?: string })
+        : undefined;
       for (const target of probes) {
         await verifyTtsAccess({
           provider: target.provider,
           modelId: target.modelId,
           voice: target.voice,
           language: target.language,
-          apiKey: target.provider === "gemini" ? config.geminiPlatformApiKey : config.assemblyAiApiKey,
+          apiKey: target.provider === "gemini"
+            ? (geminiJson ? undefined : config.geminiPlatformApiKey)
+            : config.assemblyAiApiKey,
           aaiHost: config.aaiTtsHost,
+          credentials: target.provider === "gemini" && geminiJson?.client_email && geminiJson?.private_key
+            ? { client_email: geminiJson.client_email, private_key: geminiJson.private_key }
+            : undefined,
+          projectId: target.provider === "gemini" ? geminiJson?.project_id : undefined,
         });
       }
     } catch (err) {

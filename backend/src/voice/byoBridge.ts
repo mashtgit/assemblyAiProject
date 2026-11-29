@@ -643,6 +643,8 @@ async function defaultOpenTts(
           }
         : undefined,
       projectId: credentials?.project_id,
+      // Bare API key fallback only when no service-account JSON was provided.
+      apiKey: credentials ? undefined : (deps.config.geminiPlatformApiKey || undefined),
       model: candidate.modelId,
       voice,
       onAudio,

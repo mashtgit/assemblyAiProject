@@ -1,6 +1,6 @@
 import type WebSocket from "ws";
 import { openAaiTts } from "./aaiTts.js";
-import { geminiStreamError } from "./geminiTts.js";
+import { geminiStreamError, openGeminiTts } from "./geminiTts.js";
 
 // Publish-time TTS probe: a provider that rejects at call time hangs up the
 // caller before any greeting, so activation must surface that failure loudly.
@@ -12,19 +12,68 @@ export type VerifyTtsOpts = {
   modelId: string;
   voice: string;
   language: string;
-  apiKey: string;
+  apiKey?: string;
   aaiHost: string;
   fetchImpl?: typeof fetch;
   WebSocketImpl?: typeof WebSocket;
+  // Gemini Enterprise (Vertex AI) service-account mode — no API key.
+  credentials?: { client_email: string; private_key: string };
+  projectId?: string;
+  location?: string;
 };
+
+// Gemini Enterprise (Vertex AI) service-account probe: synthesize "ok" once
+// and require actual audio. Reuses openGeminiTts `synthesizeVertex`.
+async function verifyGeminiVertex(opts: VerifyTtsOpts): Promise<void> {
+  await new Promise<void>((resolve, reject) => {
+    let done = false;
+    let session: ReturnType<typeof openGeminiTts>;
+    const finish = (err?: Error) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      try {
+        session.close();
+      } catch {
+        /* already closed */
+      }
+      if (err) reject(err);
+      else resolve();
+    };
+    const timer = setTimeout(
+      () => finish(new Error(`Gemini TTS probe for model "${opts.modelId}" timed out`)),
+      15_000,
+    );
+    timer.unref?.();
+    session = openGeminiTts({
+      credentials: opts.credentials,
+      projectId: opts.projectId,
+      location: opts.location,
+      model: opts.modelId,
+      voice: opts.voice,
+      onAudio: () => finish(),
+      onError: (err) =>
+        finish(new Error(
+          `Gemini TTS probe for model "${opts.modelId}" failed: ${err.message}. ` +
+            `Check GEMINI_PLATFORM_API service account + aiplatform access; the agent would otherwise be mute on calls.`,
+        )),
+    });
+    session.speak("ok");
+  });
+}
 
 export async function verifyTtsAccess(opts: VerifyTtsOpts): Promise<void> {
   if (opts.provider === "gemini") {
+    // Service-account (no API key): probe Gemini Enterprise generateContent.
+    if (opts.credentials && opts.projectId) {
+      await verifyGeminiVertex(opts);
+      return;
+    }
     let res: Response;
     try {
       res = await (opts.fetchImpl ?? fetch)(GEMINI_TTS_URL, {
         method: "POST",
-        headers: { "content-type": "application/json", "x-goog-api-key": opts.apiKey },
+        headers: { "content-type": "application/json", ...(opts.apiKey ? { "x-goog-api-key": opts.apiKey } : {}) },
         body: JSON.stringify({
           model: opts.modelId,
           input: [{ type: "user_input", content: [{ type: "text", text: "ok" }] }],
@@ -107,7 +156,7 @@ export async function verifyTtsAccess(opts: VerifyTtsOpts): Promise<void> {
   try {
     session = await openAaiTts({
       host: opts.aaiHost,
-      apiKey: opts.apiKey,
+      apiKey: opts.apiKey ?? "",
       voice: opts.voice,
       language: opts.language,
       onAudio: () => {},

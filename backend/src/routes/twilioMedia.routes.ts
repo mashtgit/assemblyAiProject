@@ -690,6 +690,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
           aaiVoiceFocus: config.aaiVoiceFocus,
           assemblyAiApiKey: config.assemblyAiApiKey,
           geminiPlatformApiKey: config.geminiPlatformApiKey,
+          geminiPlatformApiKeyJson: config.geminiPlatformApiKeyJson,
         },
         llm,
         ttsProvider: providerFor(agent.ttsConfig),

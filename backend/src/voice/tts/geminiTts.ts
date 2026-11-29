@@ -1,8 +1,23 @@
-// CallMax platform Gemini TTS using Google Vertex AI SDK with service account auth.
-// GEMINI_PLATFORM_API env var should contain the service account JSON object as a string.
-// One HTTP request per sentence; μ-law 8 kHz goes straight to Twilio.
+// CallMax platform Gemini TTS.
+//
+// Two providers, one output contract (base64 μ-law 8 kHz mono -> Twilio):
+//
+//   A) Gemini Enterprise Agent Platform (Vertex AI) — service account, NO API key.
+//      `gemini-3.8-flash-tts` / `gemini-3.8-flash-lite-tts`.
+//      POST https://aiplatform.googleapis.com/v1/projects/{p}/locations/global/
+//           publishers/google/models/{model}:streamGenerateContent?alt=sse
+//      Authorization: Bearer <OAuth2 cloud-platform token from GEMINI_PLATFORM_API SA JSON>
+//      generationConfig.responseModalities=["AUDIO"], speechConfig.voiceConfig.voice,
+//      responseFormat=[{audio:{mimeType:"AUDIO_MULAW"}}]  (G.711 μ-law, 8 kHz, mono)
+//      audio in candidates[].content.parts[].inlineData.data (base64).
+//      generateContent AND streamGenerateContent supported; `interactions` NOT supported.
+//
+//   B) Gemini API (generativelanguage) legacy — `x-goog-api-key`, `interactions`.
+//      Kept for backward compatibility only; NOT Vertex. One HTTP request per sentence.
+//
+// GEMINI_PLATFORM_API env var: service-account JSON string (A) or bare API key (B).
 
-import { VertexAI } from "@google-cloud/vertexai";
+import { GoogleAuth, type AuthClient } from "google-auth-library";
 
 export type GeminiTts = {
   speak(text: string): void;
@@ -38,19 +53,24 @@ export class GeminiTtsError extends Error {
 // Gemini error events have no single fixed schema — recognize any error-tagged
 // event and surface the most useful message/code from the common shapes.
 export function geminiStreamError(evt: Record<string, unknown>): string | null {
+  if (evt.error != null && typeof evt.error === "object") {
+    const error = evt.error as { code?: unknown; message?: unknown };
+    return String(error.message ?? error.code ?? "Gemini TTS error");
+  }
   if (!String(evt.event_type ?? "").toLowerCase().includes("error")) return null;
   const error = evt.error as { code?: unknown; message?: unknown } | undefined;
   return String(error?.message ?? evt.message ?? error?.code ?? evt.code ?? evt.event_type ?? "Gemini TTS error");
 }
 
 type GeminiTtsOpts = {
-  // Service account credentials from GEMINI_PLATFORM_API (optional; if omitted,
-  // falls back to direct API key via x-goog-api-key for backward compatibility).
+  // Service account credentials from GEMINI_PLATFORM_API -> Gemini Enterprise (Vertex), no API key.
   credentials?: {
     client_email: string;
     private_key: string;
   };
   projectId?: string;
+  // Bare API key on Gemini API (generativelanguage); used only when no service-account JSON.
+  apiKey?: string;
   model: string;
   voice: string;
   onAudio: (base64Mulaw: string) => void;
@@ -58,25 +78,12 @@ type GeminiTtsOpts = {
   onRetry?: (attempt: number, status: number, delayMs: number) => void;
   fetchImpl?: typeof fetch;
   baseUrl?: string;
+  /** Gemini Enterprise location: global | us | eu. Defaults to global. */
+  location?: string;
 };
 
-// If credentials are provided, create a VertexAI instance; otherwise we fall back
-// to direct HTTP calls with x-goog-api-key header.
-function createVertexAI(opts: GeminiTtsOpts) {
-  if (opts.credentials && opts.projectId) {
-    return new VertexAI({
-      project: opts.projectId,
-      location: "us-central1",
-      googleAuthOptions: {
-        credentials: {
-          client_email: opts.credentials.client_email,
-          private_key: opts.credentials.private_key,
-        },
-      },
-    });
-  }
-  return null;
-}
+const CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
+const AI_PLATFORM_BASE = "https://aiplatform.googleapis.com";
 
 // Backoff must not outlive the turn: cancel()/close() abort the signal and wake this.
 function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
@@ -94,8 +101,31 @@ function abortableDelay(ms: number, signal: AbortSignal): Promise<void> {
   });
 }
 
+// Extract base64 μ-law audio from a Gemini Enterprise GenerateContentResponse.
+function audioFromGenerateContent(evt: Record<string, unknown>): string | undefined {
+  const candidates = evt.candidates as Array<{ content?: { parts?: Array<Record<string, unknown>> } }> | undefined;
+  const parts = candidates?.[0]?.content?.parts ?? [];
+  for (const part of parts) {
+    const inline = (part.inlineData ?? part.inline_data) as { data?: string; mimeType?: string; mime_type?: string } | undefined;
+    const data = inline?.data;
+    if (data) return data;
+  }
+  return undefined;
+}
+
+// SSE `data:` line -> JSON chunk (Gemini Enterprise alt=sse streaming).
+function parseSseData(line: string): Record<string, unknown> | null {
+  if (!line.startsWith("data:")) return null;
+  const data = line.slice(5).trim();
+  if (!data || data === "[DONE]") return null;
+  try {
+    return JSON.parse(data) as Record<string, unknown>;
+  } catch {
+    return null;
+  }
+}
+
 export function openGeminiTts(opts: GeminiTtsOpts): GeminiTts {
-  const vertexAI = createVertexAI(opts);
   const fetchImpl = opts.fetchImpl ?? fetch;
   const baseUrl = opts.baseUrl ?? "https://generativelanguage.googleapis.com/v1beta/interactions";
   const queue: string[] = [];
@@ -104,48 +134,101 @@ export function openGeminiTts(opts: GeminiTtsOpts): GeminiTts {
   let running = false;
   let closed = false;
 
+  // Gemini Enterprise (Vertex AI) mode: OAuth2 service account, no API key.
+  const useVertex = Boolean(opts.credentials && opts.projectId);
+  const location = opts.location ?? "global";
+  let auth: GoogleAuth | null = null;
+  let authClientPromise: Promise<AuthClient> | null = null;
+
+  function vertexAuth(): GoogleAuth {
+    if (!auth) {
+      auth = new GoogleAuth({
+        credentials: {
+          client_email: opts.credentials!.client_email,
+          private_key: opts.credentials!.private_key,
+        },
+        projectId: opts.projectId,
+        scopes: [CLOUD_PLATFORM_SCOPE],
+      });
+    }
+    return auth;
+  }
+
+  async function authHeader(): Promise<Record<string, string>> {
+    const client = await (authClientPromise ??= vertexAuth().getClient());
+    const token = (await client.getAccessToken()).token;
+    return token ? { authorization: `Bearer ${token}` } : {};
+  }
+
   function settle() {
     if (running || queue.length) return;
     for (const resolve of idleWaiters.splice(0)) resolve();
   }
 
-  // When using Vertex AI SDK, we use the generateContent method instead of direct HTTP.
-  async function synthesizeWithVertexAI(text: string, controller: AbortController): Promise<void> {
-    try {
-      const model = vertexAI!.getGenerativeModel({
-        model: opts.model,
-      });
-      const result = await model.generateContent({
-        contents: [{ role: "user", parts: [{ text: text }] }],
+  // (A) Gemini Enterprise / Vertex AI: generateContent stream, AUDIO_MULAW.
+  async function synthesizeVertex(text: string, controller: AbortController): Promise<void> {
+    const url =
+      `${AI_PLATFORM_BASE}/v1/projects/${encodeURIComponent(opts.projectId!)}` +
+      `/locations/${encodeURIComponent(location)}` +
+      `/publishers/google/models/${encodeURIComponent(opts.model)}:streamGenerateContent?alt=sse`;
+    const res = await fetchImpl(url, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(await authHeader()) },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text }] }],
         generationConfig: {
-          // Note: voice config is handled differently in Vertex AI TTS.
-          // We'll use the default voice or let the SDK decide.
+          responseModalities: ["AUDIO"],
+          speechConfig: { voiceConfig: { voice: opts.voice } },
+          responseFormat: [{ audio: { mimeType: "AUDIO_MULAW" } }],
         },
-        // For TTS, we need to use the audio output - this is a simplified approach.
-        // The full Vertex AI TTS integration would use the text-to-speech service.
-      });
-      // Note: The full Vertex AI TTS integration is more complex.
-      // For now, fall back to direct HTTP if we have credentials but no TTS path set up.
-      throw new Error("Vertex AI TTS not fully configured - falling back to direct HTTP");
-    } catch (err) {
-      throw new GeminiTtsError(0, (err as Error).message);
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok || !res.body) {
+      throw new GeminiTtsError(
+        res.status,
+        await res.text().catch(() => ""),
+        retryAfterFromHeader(res.headers.get("retry-after")),
+      );
+    }
+    const decoder = new TextDecoder();
+    let buf = "";
+    let gotAudio = false;
+    for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
+      buf += decoder.decode(chunk, { stream: true });
+      let sep: number;
+      while ((sep = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, sep).trim();
+        buf = buf.slice(sep + 1);
+        const evt = parseSseData(line);
+        if (!evt) continue;
+        const error = geminiStreamError(evt);
+        if (error) throw new GeminiTtsError(res.status, error);
+        const audio = audioFromGenerateContent(evt);
+        if (audio && !controller.signal.aborted) {
+          gotAudio = true;
+          opts.onAudio(audio);
+        }
+      }
+    }
+    if (!gotAudio && !controller.signal.aborted && !closed) {
+      throw new GeminiTtsError(res.status, "stream returned no audio");
     }
   }
 
-  // Direct HTTP fallback (original implementation)
+  // (B) Gemini API legacy `interactions` + `x-goog-api-key`. NOT Vertex.
   async function synthesizeDirect(text: string, controller: AbortController): Promise<void> {
     const res = await fetchImpl(baseUrl, {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        // If we have credentials but no Vertex AI SDK path, we still need auth.
-        // Fall back to using the project ID as part of the request if needed.
+        ...(opts.apiKey ? { "x-goog-api-key": opts.apiKey } : {}),
       },
       body: JSON.stringify({
         model: opts.model,
         input: [{ type: "user_input", content: [{ type: "text", text }] }],
         response_format: { type: "audio", mime_type: "audio/mulaw", sample_rate: 8000 },
-        generationConfig: { speech_config: [{ voice: opts.voice }] },
+        generation_config: { speech_config: [{ voice: opts.voice }] },
         stream: true,
       }),
       signal: controller.signal,
@@ -201,9 +284,8 @@ export function openGeminiTts(opts: GeminiTtsOpts): GeminiTts {
       try {
         for (let attempt = 0; ; attempt += 1) {
           try {
-            // Try Vertex AI SDK first if available, otherwise direct HTTP
-            if (vertexAI) {
-              await synthesizeWithVertexAI(text, controller);
+            if (useVertex) {
+              await synthesizeVertex(text, controller);
             } else {
               await synthesizeDirect(text, controller);
             }

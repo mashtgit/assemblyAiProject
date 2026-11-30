@@ -1,12 +1,16 @@
 // Static TTS catalog: provider → allowed models + voices. The DB registry
 // (TtsConfig) holds the platform rows; voice names are validated here.
 
-export type TtsProvider = "assemblyai" | "gemini";
+export type TtsProvider = "assemblyai" | "gemini" | "grok" | "cartesia";
 export type VoiceInfo = { id: string; name: string; gender: "female" | "male" | "neutral" };
 
+// grok/cartesia are contract stubs: registered so the pipeline type is stable,
+// with no models or voices until their adapters land.
 export const TTS_MODELS: Record<TtsProvider, string[]> = {
   assemblyai: ["assemblyai-tts-1"],
   gemini: ["gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"],
+  grok: [],
+  cartesia: [],
 };
 
 // AssemblyAI TTS-1 speaks these six languages; `language` is fixed per WS session.
@@ -89,7 +93,9 @@ export const DEFAULT_AAI_VOICE_BY_LANGUAGE: Record<string, string> = {
 };
 
 export function getVoices(provider: TtsProvider): VoiceInfo[] {
-  return provider === "assemblyai" ? AAI_VOICES : GEMINI_VOICES;
+  if (provider === "assemblyai") return AAI_VOICES;
+  if (provider === "gemini") return GEMINI_VOICES;
+  return [];
 }
 
 export function isValidVoice(provider: TtsProvider, voice: string): boolean {
@@ -102,6 +108,7 @@ const LEGACY_VOICE_ALIASES: Record<string, string> = { juergen: "aai-klausjurgen
 
 export function normalizeVoice(provider: TtsProvider, voice: string): string | null {
   if (provider === "gemini") return isValidVoice("gemini", voice) ? voice : null;
+  if (provider !== "assemblyai") return null;
   if (isValidVoice("assemblyai", voice)) return voice;
   const aliased = LEGACY_VOICE_ALIASES[voice] ?? `aai-${voice}`;
   return isValidVoice("assemblyai", aliased) ? aliased : null;
@@ -109,6 +116,7 @@ export function normalizeVoice(provider: TtsProvider, voice: string): string | n
 
 export function defaultVoice(provider: TtsProvider, language: string): string {
   if (provider === "gemini") return DEFAULT_GEMINI_VOICE;
+  if (provider !== "assemblyai") return "";
   return DEFAULT_AAI_VOICE_BY_LANGUAGE[language] ?? AAI_VOICES[0].id;
 }
 
@@ -117,5 +125,5 @@ export function isAaiTtsLanguage(code: string): boolean {
 }
 
 export function isTtsProvider(value: string): value is TtsProvider {
-  return value === "assemblyai" || value === "gemini";
+  return value === "assemblyai" || value === "gemini" || value === "grok" || value === "cartesia";
 }

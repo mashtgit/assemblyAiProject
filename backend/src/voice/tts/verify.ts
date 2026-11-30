@@ -1,4 +1,5 @@
 import type WebSocket from "ws";
+import type { TtsProvider } from "../catalog.js";
 import { openAaiTts } from "./aaiTts.js";
 import { geminiStreamError, openGeminiTts } from "./geminiTts.js";
 
@@ -8,7 +9,7 @@ import { geminiStreamError, openGeminiTts } from "./geminiTts.js";
 const GEMINI_TTS_URL = "https://generativelanguage.googleapis.com/v1beta/interactions";
 
 export type VerifyTtsOpts = {
-  provider: "assemblyai" | "gemini";
+  provider: TtsProvider;
   modelId: string;
   voice: string;
   language: string;

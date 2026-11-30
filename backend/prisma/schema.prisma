@@ -127,6 +127,9 @@ model TtsConfig {
   name      String   @unique
   provider  String // assemblyai | gemini
   modelId   String // assemblyai-tts-1 | gemini-3.8-flash-tts | gemini-3.8-flash-lite-tts
+  params    Json?
+  allowCrossProviderFallback Boolean @default(false)
+  fallbackPipelineId String?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
   agents    Agent[]
@@ -138,7 +141,8 @@ model Agent {
   name               String
   direction          String            @default("inbound") // inbound | outbound
   clientNumber       String? // user's real number, "Main" scenario (info-only)
-  voice              String? // null = Auto; AAI: aai-* | legacy bare; Gemini: Kore/Puck/...
+  voice              String? // legacy until Task 8; new reads use ttsVoices
+  ttsVoices          Json              @default("{}") // TtsConfig.id | "default" -> voice
   systemPrompt       String            @db.Text
   greeting           String            @db.Text
   llmMode            String            @default("gateway") // gateway | custom

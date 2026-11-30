@@ -31,14 +31,22 @@ const token = signSession({ userId: "u1" }, SECRET, 3600);
 describe("GET /api/tts-configs", () => {
   it("returns the platform registry for any authenticated user", async () => {
     mockPrisma.ttsConfig.findMany.mockResolvedValue([
-      { id: "tts_default_aai", type: "default", name: "AssemblyAI TTS-1", provider: "assemblyai", modelId: "assemblyai-tts-1" },
-      { id: "tts_platform_gemini", type: "custom", name: "Gemini TTS (CallMax)", provider: "gemini", modelId: "gemini-3.8-flash-tts" },
+      {
+        id: "tts_default_aai", type: "default", name: "AssemblyAI TTS-1", provider: "assemblyai", modelId: "assemblyai-tts-1",
+        params: {}, allowCrossProviderFallback: false, fallbackPipelineId: null,
+      },
+      {
+        id: "tts_platform_gemini", type: "custom", name: "Gemini TTS (CallMax)", provider: "gemini", modelId: "gemini-3.8-flash-tts",
+        params: { location: "global" }, allowCrossProviderFallback: false, fallbackPipelineId: null,
+      },
     ]);
     const app = await buildApp();
     const res = await app.inject({ method: "GET", url: "/api/tts-configs", headers: { cookie: `session=${token}` } });
     expect(res.statusCode).toBe(200);
     expect(res.json().configs).toHaveLength(2);
     expect(res.json().configs[1]).toMatchObject({ provider: "gemini", modelId: "gemini-3.8-flash-tts" });
+    expect(res.json().configs[0]).toMatchObject({ params: {}, allowCrossProviderFallback: false, fallbackPipelineId: null });
+    expect(res.json().configs[1].params).toEqual({ location: "global" });
   });
 
   it("401s without a session", async () => {

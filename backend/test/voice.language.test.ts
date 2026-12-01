@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { chooseLanguage, detectScript, greetingLanguage, languageName, resolvePipelineVoice, scriptLanguage, ttsLanguageFor, ttsVoiceFor } from "../src/voice/language.js";
+import { answerLanguage, chooseLanguage, detectScript, greetingLanguage, languageName, resolvePipelineVoice, scriptLanguage, ttsLanguageFor, ttsVoiceFor } from "../src/voice/language.js";
 import { getAdapter } from "../src/voice/tts/registry.js";
 
 describe("language", () => {
@@ -161,6 +161,26 @@ describe("language", () => {
     // nothing set -> null
     expect(resolvePipelineVoice({ voice: null, ttsVoices: {} }, "default")).toBeNull();
     expect(resolvePipelineVoice({ voice: null }, "default")).toBeNull();
+  });
+
+  it("answerLanguage derives actual language from first sentence script", () => {
+    // decisive non-Latin script overrides the route
+    expect(answerLanguage("Я тебя не расслышал.", "en")).toBe("ru");
+    expect(answerLanguage("何歳ですか。", "en")).toBe("ja");
+    expect(answerLanguage("안녕하세요", "en")).toBe("ko");
+    // route already matching the script is kept
+    expect(answerLanguage("Я тебя не расслышал.", "ru")).toBe("ru");
+    // ambiguous Latin keeps route
+    expect(answerLanguage("Quanti anni hai?", "it")).toBe("it");
+    expect(answerLanguage("Dove si trova la città di Minsk?", "it")).toBe("it");
+    expect(answerLanguage("Hello, how are you?", "it")).toBe("it");
+    // unsupported -> en
+    expect(answerLanguage("შენ ქართული იცი?", "ka")).toBe("en");
+    expect(answerLanguage("Hello there.", "zz")).toBe("en");
+    // shared supportedCodes still applies; en always allowed
+    expect(answerLanguage("Я тебя не расслышал.", "en", ["en"])).toBe("en");
+    expect(answerLanguage("Quanti anni hai?", "it", ["en"])).toBe("en");
+    expect(answerLanguage("Quanti anni hai?", "it", ["en", "it"])).toBe("it");
   });
 
   it("chooseLanguage consults adapter canSpeak in addition to canSpeakLanguage without breaking outputs", () => {

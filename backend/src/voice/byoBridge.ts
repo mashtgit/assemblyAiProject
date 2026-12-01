@@ -1,7 +1,7 @@
 import type { FastifyBaseLogger } from "fastify";
 import { MulawChunker } from "./audio.js";
 import { SentenceSplitter, sanitizeForSpeech } from "./sentence.js";
-import { chooseLanguage, detectScript, greetingLanguage, LANGUAGE_NAMES, resolvePipelineVoice, ttsLanguageFor, ttsVoiceFor } from "./language.js";
+import { answerLanguage, chooseLanguage, detectScript, greetingLanguage, LANGUAGE_NAMES, resolvePipelineVoice, ttsLanguageFor, ttsVoiceFor } from "./language.js";
 import { connectStt, type SttSession, type SttTurn } from "./stt/aaiStt.js";
 import type { AaiTts } from "./tts/aaiTts.js";
 import type { GeminiTts } from "./tts/geminiTts.js";
@@ -420,14 +420,22 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
       ttsRequestedAt: null,
       firstMediaLogged: false,
     };
-    const tts = await ttsFor(language).catch((err) => {
+    // `routeLanguage` (from chooseLanguage) stays unchanged; `answerLanguage`
+    // is derived separately from the first LLM sentence; `ttsLanguage` is the
+    // adapter-facing session language chosen by `languageMode`. No cross-pipeline effects.
+    const routeLanguage = language;
+    const pipeline = selectedPipeline();
+    const adapter = getAdapter(pipeline.provider);
+    const languageMode = adapter.capabilities.languageMode;
+    const initialTts = await ttsFor(routeLanguage, pipeline).catch((err) => {
       log.error({ callId: deps.callId, err: String(err) }, "TTS session failed");
       return null;
     });
-    if (!tts || ending) {
+    if (!initialTts || ending) {
       log.info({ callId: deps.callId, turnOrder, reason: ending ? "ending" : "tts-unavailable" }, "byo reply skipped");
       return;
     }
+    let tts: TtsLike = initialTts;
 
     const splitter = new SentenceSplitter();
     let answer = "";
@@ -436,6 +444,54 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     let endingReply = false;
     let endCallMessage: string | null = null;
     let firstTokenAt = 0;
+    let answerTracked = false;
+    let answerLang = routeLanguage;
+    let ttsLang = activeTtsLanguage;
+
+    // After the FIRST LLM sentence (not the full answer), derive answerLanguage
+    // by script; ambiguous Latin keeps route; unsupported -> en. `routeLanguage`
+    // is untouched; `ttsLanguage` is derived via `ttsLanguageFor` + `languageMode`.
+    function trackFirstSentence(sentence: string): boolean {
+      if (answerTracked) return false;
+      answerTracked = true;
+      answerLang = answerLanguage(sanitizeForSpeech(sentence), routeLanguage, agent.languageCodes);
+      const ttsInfo = ttsLanguageFor(adapter, answerLang);
+      ttsLang = ttsInfo.fellBack ? "en" : answerLang;
+      log.info({
+        callId: deps.callId,
+        turnOrder,
+        routeLanguage,
+        answerLanguage: answerLang,
+        ttsLanguage: ttsLang,
+        languageMode,
+      }, "byo answer language");
+      return true;
+    }
+
+    // Speak one sentence. `pinned` (AssemblyAI): on ttsLanguage mismatch, close
+    // + reopen a pinned session with correct language + voice (reuse `ttsFor` /
+    // `defaultOpenTts`, session reuse + MAX_TTS_SESSIONS + per-pipeline voice +
+    // params); never send mismatched text to a pinned session. `auto` (Gemini):
+    // log only, it code-switches. `param`: pass ttsLanguage to adapter (honest; not implemented).
+    async function emitSentence(sentence: string): Promise<void> {
+      const justTracked = trackFirstSentence(sentence);
+      if (justTracked && languageMode === "pinned" && ttsLang !== activeTtsLanguage) {
+        tts.close();
+        for (const [key, value] of ttsSessions) {
+          if (value === tts) ttsSessions.delete(key);
+        }
+        try {
+          tts = await ttsFor(ttsLang, pipeline);
+        } catch (err) {
+          log.error(
+            { callId: deps.callId, turnOrder, ttsLanguage: ttsLang, err: String(err) },
+            "TTS pinned session reopen failed; not sending mismatched text",
+          );
+          return;
+        }
+      }
+      playbackGeneration = speakWith(tts, sentence);
+    }
 
     try {
       const chat = deps.chat ?? streamChat;
@@ -465,7 +521,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
         if (event.type === "text") {
           answer += event.text;
           for (const sentence of splitter.push(event.text)) {
-            playbackGeneration = speakWith(tts, sentence);
+            await emitSentence(sentence);
           }
         } else if (event.type === "tool_call" && event.name === "end_call") {
           toolCalls += 1;
@@ -488,7 +544,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
       }
       const spokenAnswer = sanitizeForSpeech(answer);
       if (!endingReply) {
-        for (const sentence of splitter.flush()) playbackGeneration = speakWith(tts, sentence);
+        for (const sentence of splitter.flush()) await emitSentence(sentence);
         if (spokenAnswer) {
           const played = await waitForPlayback(tts, `reply-${turnOrder}`, playbackGeneration);
           if (!played || controller.signal.aborted || ending) {
@@ -508,12 +564,14 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
           callId: deps.callId,
           turnOrder,
           languageCode: language,
+          routeLanguage,
+          answerLanguage: answerLang,
+          ttsLanguage: activeTtsLanguage,
           answer: spokenAnswer,
           llmModel: deps.llm.model,
           eotToFirstTokenMs: firstTokenAt ? firstTokenAt - eotAt : null,
           llmFirstTokenMs: firstTokenAt ? firstTokenAt - startedAt : null,
           ttsProvider: activeTtsProvider,
-          ttsLanguage: activeTtsLanguage,
           bargeIns,
           toolCalls,
         },

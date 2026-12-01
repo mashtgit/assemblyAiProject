@@ -144,6 +144,29 @@ export function greetingLanguage(languageCodes: string[]): string {
   return languageCodes.length === 1 ? languageCodes[0] : "en";
 }
 
+// Shared answer-language derivation. Run on the FIRST LLM sentence (not the
+// full answer). Script detection: a decisive non-Latin script overrides the
+// route language; ambiguous Latin / unclear script keeps `routeLanguage`.
+// `routeLanguage` itself is unchanged; this returns a separate answer code.
+// Unsupported (not speakable, or not in `supportedCodes`) -> English.
+// `supportedCodes` stays the shared agent.languageCodes set.
+export function answerLanguage(
+  firstSentence: string,
+  routeLanguage: string,
+  supportedCodes: string[] = [],
+): string {
+  const route = routeLanguage || "en";
+  const script = detectScript(firstSentence);
+  // Latin and Han are ambiguous; only a decisive non-Latin script can override
+  // the route, and only toward the script's canonical language. Keep `route`
+  // when it already belongs to that script.
+  let detected: string | null = null;
+  if (script && script !== "latin" && !SCRIPT_LANGUAGES[script].includes(route)) {
+    detected = SCRIPT_DEFAULT[script] ?? null;
+  }
+  return chooseLanguage(route, detected, route, supportedCodes, firstSentence).code;
+}
+
 // Per-adapter language capability. `pinned` (AssemblyAI) fixes one language
 // per session and falls back to English; `auto` (Gemini) detects from text;
 // `param` passes the language name through. Unknown/null source keeps the

@@ -1282,3 +1282,113 @@ describe("Task 8: per-pipeline wiring", () => {
     expect(opened).toEqual(["assemblyai", "gemini"]); // explicit fallback pipeline
   });
 });
+
+describe("Task 9: answer-language -> adapter languageMode", () => {
+  const emitTurn = (stt: { emit: (ev: string, ...a: unknown[]) => void }, transcript: string, languageCode: string | null, turnOrder = 1) =>
+    stt.emit("message", Buffer.from(JSON.stringify({
+      type: "Turn", transcript, end_of_turn: true, language_code: languageCode, turn_order: turnOrder,
+    })));
+
+  it("pinned mismatch closes + reopens pinned session with correct language + voice; no mismatched text", async () => {
+    const ctx = baseDeps({
+      provider: "assemblyai",
+      modelId: "assemblyai-tts-1",
+      params: { wordBoundaries: false }, // per-pipeline params preserved on reopen
+      agent: { name: "s", systemPrompt: "p", greeting: "g", voice: "aai-mary", ttsVoices: {}, keyterms: [], languageCodes: ["en", "it"], maxDurationSeconds: 180 },
+    });
+    // first LLM sentence is not Italian -> answerLanguage falls back to en -> pinned reopen
+    ctx.llmEvents.push({ type: "text", text: "Я тебя не расслышал. " }, { type: "done" });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    emitTurn(stt, "Ciao, come stai?", "it");
+    // route is Italian -> pinned session opened `it`
+    await vi.waitFor(() => expect(ctx.openTts.mock.calls.some((c) => c[0]?.language === "it")).toBe(true));
+    // pinned mismatch reopened on `en`, after closing `it`
+    await vi.waitFor(() => expect(ctx.ttsCloses).toContain("close:it"));
+    await vi.waitFor(() => expect(ctx.ttsSpeaks.some((s) => s.language === "en" && s.text === "Я тебя не расслышал.")).toBe(true));
+    // never sent mismatched text to the pinned `it` session
+    expect(ctx.ttsSpeaks.some((s) => s.language === "it" && s.text === "Я тебя не расслышал.")).toBe(false);
+    // no cross-pipeline effects: only selected pinned pipeline, no implicit cross-provider fallback
+    expect(ctx.openTts.mock.calls.every((c) => c[0]?.provider === "assemblyai")).toBe(true);
+    // per-pipeline voice preserved across reopen
+    const reopened = ctx.openTts.mock.calls.filter((c) => c[0]?.language === "en").map((c) => c[0]?.voice);
+    expect(reopened.every((v) => v === "aai-mary")).toBe(true);
+  });
+
+  it("auto (Gemini) logs only; no reopen", async () => {
+    const ctx = baseDeps({
+      provider: "gemini",
+      modelId: "gemini-3.8-flash-tts",
+      agent: { name: "s", systemPrompt: "p", greeting: "g", voice: null, keyterms: [], languageCodes: ["en"], maxDurationSeconds: 180 },
+    });
+    ctx.llmEvents.push({ type: "text", text: "Я тебя не расслышал. " }, { type: "done" });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const opensBefore = ctx.openTts.mock.calls.length;
+    const closesBefore = ctx.ttsCloses.length;
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    emitTurn(stt, "hello", "en");
+    await vi.waitFor(() => expect(ctx.ttsSpeaks.some((s) => s.text === "Я тебя не расслышал.")).toBe(true));
+    await ctx.finishTts();
+    bridge.mark("reply-1");
+    // auto mode logs answer language but never reopens a session
+    const info = ctx.deps.log.info as ReturnType<typeof vi.fn>;
+    expect(info).toHaveBeenCalledWith(
+      expect.objectContaining({ languageMode: "auto", answerLanguage: "en" }),
+      "byo answer language",
+    );
+    expect(ctx.openTts.mock.calls.length).toBe(opensBefore);
+    expect(ctx.ttsCloses.length).toBe(closesBefore);
+    // no cross-pipeline effects: only selected auto pipeline
+    expect(ctx.openTts.mock.calls.every((c) => c[0]?.provider === "gemini")).toBe(true);
+  });
+
+  it("ambiguous Latin keeps route; unsupported -> en", async () => {
+    const ctx = baseDeps({
+      agent: { name: "s", systemPrompt: "p", greeting: "g", voice: null, keyterms: [], languageCodes: ["en", "it"], maxDurationSeconds: 180 },
+    });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const info = ctx.deps.log.info as ReturnType<typeof vi.fn>;
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    // Latin-scripted answer that isn't provably Italian -> keep route `it`
+    ctx.llmEvents.push({ type: "text", text: "Dove si trova la città di Minsk? " }, { type: "done" });
+    emitTurn(stt, "Ciao", "it", 1);
+    await vi.waitFor(() => expect(info).toHaveBeenCalledWith(
+      expect.objectContaining({ routeLanguage: "it", answerLanguage: "it", ttsLanguage: "it" }),
+      "byo answer language",
+    ));
+    // non-latin script -> answerLanguage unsupported -> en
+    ctx.llmEvents.length = 0;
+    ctx.llmEvents.push({ type: "text", text: "Я тебя не расслышал. " }, { type: "done" });
+    emitTurn(stt, "Ciao", "it", 2);
+    await vi.waitFor(() => expect(info).toHaveBeenCalledWith(
+      expect.objectContaining({ answerLanguage: "en", ttsLanguage: "en" }),
+      "byo answer language",
+    ));
+  });
+
+  it("logs routeLanguage, answerLanguage, ttsLanguage separately; route unchanged", async () => {
+    const ctx = baseDeps({
+      agent: { name: "s", systemPrompt: "p", greeting: "g", voice: null, keyterms: [], languageCodes: ["en", "it"], maxDurationSeconds: 180 },
+    });
+    ctx.llmEvents.push({ type: "text", text: "Dove si trova la città di Minsk? " }, { type: "done" });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    emitTurn(stt, "Ciao", "it");
+    await vi.waitFor(() => expect(ctx.ttsSpeaks.some((s) => s.text === "Dove si trova la città di Minsk?")).toBe(true));
+    await ctx.finishTts();
+    bridge.mark("reply-1");
+    const info = ctx.deps.log.info as ReturnType<typeof vi.fn>;
+    // separate `byo answer language` event
+    const al = info.mock.calls.find((c) => c[1] === "byo answer language")?.[0];
+    expect(al).toMatchObject({ routeLanguage: "it", answerLanguage: "it", ttsLanguage: "it" });
+    expect(Object.keys(al)).toEqual(expect.arrayContaining(["routeLanguage", "answerLanguage", "ttsLanguage"]));
+    // separate `byo reply` fields
+    await vi.waitFor(() => expect(info.mock.calls.some((c) => c[1] === "byo reply")).toBe(true));
+    const reply = info.mock.calls.find((c) => c[1] === "byo reply")?.[0];
+    expect(reply).toMatchObject({ languageCode: "it", routeLanguage: "it", answerLanguage: "it", ttsLanguage: "it" });
+  });
+});

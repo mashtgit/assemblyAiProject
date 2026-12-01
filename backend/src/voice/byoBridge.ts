@@ -1,11 +1,13 @@
 import type { FastifyBaseLogger } from "fastify";
 import { MulawChunker } from "./audio.js";
 import { SentenceSplitter, sanitizeForSpeech } from "./sentence.js";
-import { chooseLanguage, detectScript, greetingLanguage, LANGUAGE_NAMES, ttsLanguageFor, ttsVoiceFor } from "./language.js";
+import { chooseLanguage, detectScript, greetingLanguage, LANGUAGE_NAMES, resolvePipelineVoice, ttsLanguageFor, ttsVoiceFor } from "./language.js";
 import { connectStt, type SttSession, type SttTurn } from "./stt/aaiStt.js";
 import { openAaiTts, type AaiTts } from "./tts/aaiTts.js";
 import { openGeminiTts, type GeminiTts } from "./tts/geminiTts.js";
-import { ttsCandidates, type TtsCandidate } from "./tts/router.js";
+import { pipelineIdFor, ttsCandidates, type TtsCandidate } from "./tts/router.js";
+import { getAdapter } from "./tts/registry.js";
+import type { TtsVoiceMap } from "./tts/shared/contract.js";
 import { END_CALL_TOOL } from "./llm/tools.js";
 import { streamChat, type ChatMessage } from "./llm/chat.js";
 import { buildMessages } from "./llm/messages.js";
@@ -24,6 +26,10 @@ export type ByoAgent = {
   languageCodes: string[];
   keyterms: string[];
   maxDurationSeconds: number;
+  // Per-pipeline voice map keyed by TtsConfig.id | "default"; read, not written.
+  ttsVoices?: TtsVoiceMap | null;
+  // Selected pipeline id; pipelineId = ttsConfigId ?? "default".
+  ttsConfigId?: string | null;
   ttsConfig?: { allowCrossProviderFallback?: boolean } | null;
 };
 
@@ -204,7 +210,9 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
         old.close();
         ttsSessions.delete(oldKey);
       }
-      const voice = ttsVoiceFor(candidate.provider, agent.voice, candidate.language);
+      const adapter = getAdapter(candidate.provider);
+      const pipelineId = pipelineIdFor(candidate, agent);
+      const voice = ttsVoiceFor(adapter, resolvePipelineVoice(agent, pipelineId), candidate.language);
       try {
         const session = deps.openTts
           ? await deps.openTts({
@@ -504,6 +512,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
       greetingLanguage(agent.languageCodes),
       agent.languageCodes,
       text,
+      getAdapter(deps.ttsProvider),
     );
     currentLanguage = decision.code;
     if (turn.languageCode && !(turn.languageCode in LANGUAGE_NAMES)) {

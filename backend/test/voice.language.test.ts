@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { chooseLanguage, detectScript, greetingLanguage, languageName, scriptLanguage, ttsLanguageFor, ttsVoiceFor } from "../src/voice/language.js";
+import { chooseLanguage, detectScript, greetingLanguage, languageName, resolvePipelineVoice, scriptLanguage, ttsLanguageFor, ttsVoiceFor } from "../src/voice/language.js";
+import { getAdapter } from "../src/voice/tts/registry.js";
 
 describe("language", () => {
   it("names known languages and falls back to English", () => {
@@ -103,5 +104,77 @@ describe("language", () => {
     expect(languageName("fa")).toBe("Persian");
     expect(languageName("yue")).toBe("Cantonese");
     expect(languageName("zz")).toBe("English");
+  });
+  it("adapter language modes: AAI pinned vs Gemini auto vs stub param", () => {
+    const aai = getAdapter("assemblyai");
+    const gemini = getAdapter("gemini");
+    const grok = getAdapter("grok");
+    const cartesia = getAdapter("cartesia");
+
+    expect(aai.capabilities.languageMode).toBe("pinned");
+    expect(gemini.capabilities.languageMode).toBe("auto");
+    expect(grok.capabilities.languageMode).toBe("param");
+    expect(cartesia.capabilities.languageMode).toBe("param");
+
+    // AAI pinned: six codes -> native name, others -> English fellBack
+    expect(ttsLanguageFor(aai, "it")).toEqual({ language: "italian", fellBack: false });
+    expect(ttsLanguageFor(aai, "ja")).toEqual({ language: "english", fellBack: true });
+    // Gemini auto: named language, no fall back
+    expect(ttsLanguageFor(gemini, "it")).toEqual({ language: "Italian", fellBack: false });
+    expect(ttsLanguageFor(gemini, "ja")).toEqual({ language: "Japanese", fellBack: false });
+    // stubs param: pass-through language name, honest no fall back (not used)
+    expect(ttsLanguageFor(grok, "it")).toEqual({ language: "Italian", fellBack: false });
+    expect(ttsLanguageFor(cartesia, "ja")).toEqual({ language: "Japanese", fellBack: false });
+
+    // provider-string outputs are unchanged
+    expect(ttsLanguageFor("assemblyai", "it")).toEqual({ language: "italian", fellBack: false });
+    expect(ttsLanguageFor("assemblyai", "ja")).toEqual({ language: "english", fellBack: true });
+    expect(ttsLanguageFor("gemini", "ja")).toEqual({ language: "Japanese", fellBack: false });
+    // null / unknown -> existing behavior for provider
+    expect(ttsLanguageFor(null, "it")).toEqual({ language: "italian", fellBack: false });
+    expect(ttsLanguageFor(null, "ja")).toEqual({ language: "english", fellBack: true });
+  });
+
+  it("ttsVoiceFor accepts a provider or adapter", () => {
+    expect(ttsVoiceFor(getAdapter("assemblyai"), "aai-giada", "it")).toBe("aai-giada");
+    expect(ttsVoiceFor(getAdapter("assemblyai"), "Kore", "it")).toBe("aai-giada");
+    expect(ttsVoiceFor(getAdapter("gemini"), "Puck", "it")).toBe("Puck");
+    expect(ttsVoiceFor(getAdapter("gemini"), "aai-giada", "it")).toBe("Kore");
+    expect(ttsVoiceFor("assemblyai", "aai-giada", "it")).toBe("aai-giada");
+    // stub adapter has no voices and no default
+    expect(ttsVoiceFor(getAdapter("grok"), "aai-giada", "it")).toBe("");
+  });
+
+  it("per-pipeline voice: ttsVoices[pipelineId] ?? voice ?? null, switching keeps both", () => {
+    const agent = {
+      voice: "aai-mary",
+      ttsVoices: { tts_a: "aai-eve", tts_b: "aai-alba" },
+    };
+    const aai = getAdapter("assemblyai");
+    // switching pipeline keeps both pipelines' voices
+    expect(ttsVoiceFor(aai, resolvePipelineVoice(agent, "tts_a"), "en")).toBe("aai-eve");
+    expect(ttsVoiceFor(aai, resolvePipelineVoice(agent, "tts_b"), "en")).toBe("aai-alba");
+    // default pipeline id
+    expect(resolvePipelineVoice(agent, "default")).toBe("aai-mary");
+    // legacy `voice` fallback when pipeline has no entry
+    expect(resolvePipelineVoice(agent, "tts_missing")).toBe("aai-mary");
+    // nothing set -> null
+    expect(resolvePipelineVoice({ voice: null, ttsVoices: {} }, "default")).toBeNull();
+    expect(resolvePipelineVoice({ voice: null }, "default")).toBeNull();
+  });
+
+  it("chooseLanguage consults adapter canSpeak in addition to canSpeakLanguage without breaking outputs", () => {
+    const aai = getAdapter("assemblyai");
+    const gemini = getAdapter("gemini");
+    const grok = getAdapter("grok");
+    // shared supportedCodes (agent.languageCodes) still applies
+    expect(chooseLanguage("en", "ru", "en", ["en", "ru"], "\u041f\u0440\u0438\u0432\u0435\u0442", aai))
+      .toEqual(chooseLanguage("en", "ru", "en", ["en", "ru"], "\u041f\u0440\u0438\u0432\u0435\u0442"));
+    // adapter canSpeak does not weaken current checks
+    expect(chooseLanguage("en", "zz", "en", [], "???", aai)).toEqual({ code: "en", accepted: false, reason: "unsupported" });
+    // adapter canSpeak is consulted in addition to canSpeakLanguage
+    expect(chooseLanguage("en", "ja", "en", [], "\u3053\u3093\u306b\u3061\u306f", gemini).accepted).toBe(true);
+    // stub adapter canSpeak=false never makes an unspeakable code speakable
+    expect(chooseLanguage("en", "zz", "en", [], "???", grok)).toEqual({ code: "en", accepted: false, reason: "unsupported" });
   });
 });

@@ -12,6 +12,7 @@ import { TTS_MODELS, defaultVoice, isAaiTtsLanguage, isTtsProvider, normalizeVoi
 import { greetingLanguage, ttsLanguageFor } from "../voice/language.js";
 import { buildLlm, DEFAULT_GATEWAY_MODEL, providerFor } from "../voice/llm/resolve.js";
 import { verifyTtsAccess } from "../voice/tts/verify.js";
+import { getAdapter } from "../voice/tts/registry.js";
 
 const FALLBACKS = new Set(["forward","agent_pool","queue","voicemail"]);
 const DIRECTIONS = new Set(["inbound","outbound"]);
@@ -137,7 +138,8 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     const ttsConfig = ttsConfigId ? await prisma.ttsConfig.findUnique({ where: { id: ttsConfigId } }) : null;
     if (ttsConfigId && !ttsConfig) return reply.code(400).send({ error: "ttsConfig not found" });
     const provider = providerFor(ttsConfig);
-    const voice = voiceRaw === null ? null : normalizeVoice(provider, voiceRaw);
+    const adapter = getAdapter(provider);
+    const voice = voiceRaw === null ? null : normalizeVoice(adapter.capabilities.provider, voiceRaw);
     if (voiceRaw !== null && voice === null) {
       return reply.code(400).send({ error: `voice "${voiceRaw}" is not available for ${provider} TTS` });
     }
@@ -267,14 +269,14 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     }
     if (b.voice !== undefined) {
       const raw = b.voice === null || String(b.voice).trim() === "" ? null : String(b.voice).trim();
-      const v = raw === null ? null : normalizeVoice(targetProvider, raw);
+      const v = raw === null ? null : normalizeVoice(getAdapter(targetProvider).capabilities.provider, raw);
       if (raw !== null && v === null) {
         return reply.code(400).send({ error: `voice "${raw}" is not available for ${targetProvider} TTS` });
       }
       updates.voice = v;
     } else if (updates.ttsConfigId !== undefined) {
       const currentVoice = (existing as { voice?: string | null }).voice ?? null;
-      if (currentVoice && !normalizeVoice(targetProvider, currentVoice)) {
+      if (currentVoice && !normalizeVoice(getAdapter(targetProvider).capabilities.provider, currentVoice)) {
         updates.voice = null;
         warnings.push(`Voice "${currentVoice}" is not available for ${targetProvider} TTS — reset to Auto.`);
       }

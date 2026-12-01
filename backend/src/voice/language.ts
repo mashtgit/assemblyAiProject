@@ -1,4 +1,5 @@
 import { AAI_LANGUAGE_NAMES, defaultVoice, isAaiTtsLanguage, isValidVoice, normalizeVoice, type TtsProvider } from "./catalog.js";
+import type { LanguageMode, TtsAdapter, TtsVoiceMap } from "./tts/shared/contract.js";
 
 // The 32 codes recognized by AssemblyAI-STT-3.7 plus common extra codes.
 // Unknown codes still fall back to English via languageName().
@@ -101,12 +102,15 @@ export function canSpeakLanguage(code: string | null): boolean {
 // The caller's words are authoritative: a detected label whose script
 // contradicts the transcript is replaced by the script's language, or English
 // when the script alone cannot identify one. Confidence is logged, never a veto.
+// `supportedCodes` stays the shared agent.languageCodes set. When `adapter` is
+// given, its `canSpeak` capability is checked in addition to canSpeakLanguage.
 export function chooseLanguage(
   previous: string,
   detected: string | null,
   defaultCode: string,
   supportedCodes: string[] = [],
   transcript = "",
+  adapter?: TtsAdapter | null,
 ): LanguageDecision {
   let code = detected ?? (previous || defaultCode);
   let reason: LanguageDecision["reason"] = detected ? "detected" : "fallback";
@@ -121,10 +125,17 @@ export function chooseLanguage(
     }
   }
   const supported = supportedCodes.length === 0 || code === "en" || supportedCodes.includes(code);
-  if (!canSpeakLanguage(code) || !supported) {
+  // `canSpeakLanguage` is unchanged; an adapter's `canSpeak` is checked in
+  // addition to it, never weakening the current checks.
+  if (!speakable(adapter, code) || !supported) {
     return { code: "en", accepted: false, reason: "unsupported" };
   }
   return { code, accepted: reason !== "fallback", reason };
+}
+
+function speakable(adapter: TtsAdapter | null | undefined, code: string): boolean {
+  if (canSpeakLanguage(code)) return true;
+  return adapter ? adapter.capabilities.canSpeak(code) : false;
 }
 
 // The language the greeting is spoken in before the caller says anything.
@@ -133,19 +144,57 @@ export function greetingLanguage(languageCodes: string[]): string {
   return languageCodes.length === 1 ? languageCodes[0] : "en";
 }
 
-// AssemblyAI TTS pins one language per WebSocket session, so a language it
-// cannot speak falls back to English (the caller still gets a reply).
-export function ttsLanguageFor(provider: TtsProvider, code: string): { language: string; fellBack: boolean } {
+// Per-adapter language capability. `pinned` (AssemblyAI) fixes one language
+// per session and falls back to English; `auto` (Gemini) detects from text;
+// `param` passes the language name through. Unknown/null source keeps the
+// existing provider-based behavior.
+export function ttsLanguageFor(
+  source: TtsProvider | TtsAdapter | null,
+  code: string,
+): { language: string; fellBack: boolean } {
   const iso = code === "english" ? "en" : code;
-  if (provider === "gemini") return { language: languageName(iso), fellBack: false };
-  if (isAaiTtsLanguage(iso)) return { language: AAI_LANGUAGE_NAMES[iso], fellBack: false };
+  const adapter = typeof source === "object" && source !== null ? source : null;
+  const provider = adapter ? adapter.capabilities.provider : (source as TtsProvider | null);
+  const languageMode: LanguageMode = adapter
+    ? adapter.capabilities.languageMode
+    : provider === "gemini" ? "auto" : "pinned";
+
+  if (languageMode === "auto" || languageMode === "param") {
+    return { language: languageName(iso), fellBack: false };
+  }
+  // pinned
+  const canSpeak = adapter ? adapter.capabilities.canSpeak(iso) : isAaiTtsLanguage(iso);
+  if (canSpeak && AAI_LANGUAGE_NAMES[iso]) return { language: AAI_LANGUAGE_NAMES[iso], fellBack: false };
   return { language: AAI_LANGUAGE_NAMES.en, fellBack: true };
 }
 
-// Explicit agent voice wins when it belongs to the provider; otherwise pick a
-// native voice for the reply language.
-export function ttsVoiceFor(provider: TtsProvider, agentVoice: string | null, code: string): string {
+// Explicit agent voice wins when it belongs to the provider/pipeline; otherwise
+// pick a native voice for the reply language. Accepts a provider or adapter.
+export function ttsVoiceFor(
+  source: TtsProvider | TtsAdapter,
+  agentVoice: string | null,
+  code: string,
+): string {
+  const adapter = typeof source === "object" ? source : null;
+  const provider: TtsProvider = adapter ? adapter.capabilities.provider : (source as TtsProvider);
   const explicit = agentVoice ? normalizeVoice(provider, agentVoice) : null;
-  if (explicit && isValidVoice(provider, explicit)) return explicit;
+  if (explicit) {
+    const known = adapter
+      ? adapter.capabilities.voices.some((v) => v.id === explicit)
+      : isValidVoice(provider, explicit);
+    if (known) return explicit;
+  }
+  if (adapter) return adapter.capabilities.defaultVoice(code);
   return defaultVoice(provider, code);
+}
+
+// Per-pipeline voice: `agent.ttsVoices[pipelineId] ?? agent.voice ?? null`.
+// `agent.voice` stays the legacy fallback; `ttsVoices` is read, never written.
+export type PipelineVoiceSource = {
+  voice?: string | null;
+  ttsVoices?: TtsVoiceMap | null;
+};
+
+export function resolvePipelineVoice(agent: PipelineVoiceSource, pipelineId: string): string | null {
+  return agent.ttsVoices?.[pipelineId] ?? agent.voice ?? null;
 }

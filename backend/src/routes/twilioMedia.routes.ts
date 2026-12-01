@@ -11,6 +11,7 @@ import { transcribeRecording } from "../twilio/aaiTranscript.js";
 import { lookupAuthTokenByAccountSid, resolveCredsForCall, resolveCredsForNumber } from "../twilio/resolveCreds.js";
 import { buildLlm, providerFor } from "../voice/llm/resolve.js";
 import { createByoBridge } from "../voice/byoBridge.js";
+import type { TtsVoiceMap } from "../voice/tts/shared/contract.js";
 import { createMediaStreamToken, verifyMediaStreamToken } from "../voice/mediaToken.js";
 
 // Twilio Media Streams ↔ AssemblyAI Voice Agent bridge (Media Streams, not SIP)
@@ -18,6 +19,17 @@ import { createMediaStreamToken, verifyMediaStreamToken } from "../voice/mediaTo
 
 function twimlResponse(xml: string): string {
   return `<?xml version="1.0" encoding="UTF-8"?><Response>${xml}</Response>`;
+}
+
+// Prisma Json `ttsVoices` -> per-pipeline voice map; read-only, junk ignored.
+function ttsVoiceMap(raw: unknown): TtsVoiceMap {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: TtsVoiceMap = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (v === null) out[k] = null;
+    else if (typeof v === "string") out[k] = v;
+  }
+  return out;
 }
 
 function xmlAttribute(value: string): string {
@@ -665,6 +677,8 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
           languageCodes: agent.languageCodes,
           keyterms: agent.keyterms,
           maxDurationSeconds: agent.maxDurationSeconds,
+          ttsVoices: ttsVoiceMap(agent.ttsVoices),
+          ttsConfigId: agent.ttsConfigId ?? null,
           ttsConfig: agent.ttsConfig
             ? { allowCrossProviderFallback: agent.ttsConfig.allowCrossProviderFallback }
             : null,

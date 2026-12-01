@@ -1213,4 +1213,29 @@ describe("createByoBridge", () => {
 
     expect(ctx.deps.onEnd).toHaveBeenCalledWith("stt-error");
   });
+  it("switching pipeline keeps both voices (ttsVoices per pipelineId, fallback voice)", async () => {
+    const base = baseDeps();
+    const ttsVoices = { tts_a: "aai-eve", tts_b: "aai-alba" };
+    const agent = { ...base.deps.agent, voice: "aai-mary", ttsVoices, ttsConfigId: "tts_b" };
+
+    // pipeline tts_b selected -> its own voice
+    let ctx = baseDeps({ agent });
+    await startBridge(ctx);
+    expect(ctx.openTts.mock.calls[0]?.[0]?.voice).toBe("aai-alba");
+
+    // switching pipeline to tts_a keeps tts_a's voice; tts_b untouched
+    ctx = baseDeps({ agent: { ...agent, ttsConfigId: "tts_a" } });
+    await startBridge(ctx);
+    expect(ctx.openTts.mock.calls[0]?.[0]?.voice).toBe("aai-eve");
+
+    // default pipeline id when no ttsConfigId
+    ctx = baseDeps({ agent: { ...agent, ttsConfigId: null } });
+    await startBridge(ctx);
+    expect(ctx.openTts.mock.calls[0]?.[0]?.voice).toBe("aai-mary");
+
+    // pipeline without a ttsVoices entry falls back to legacy agent.voice
+    ctx = baseDeps({ agent: { ...agent, ttsConfigId: "tts_missing" } });
+    await startBridge(ctx);
+    expect(ctx.openTts.mock.calls[0]?.[0]?.voice).toBe("aai-mary");
+  });
 });

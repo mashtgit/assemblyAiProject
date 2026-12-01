@@ -1,10 +1,13 @@
 import type { TtsProvider } from "../catalog.js";
+import type { PipelineId } from "./shared/contract.js";
 
 export type TtsCandidate = {
   provider: TtsProvider;
   modelId: string;
   language: string;
   warning?: string;
+  // Optional explicit pipeline id; otherwise the agent's ttsConfigId is used.
+  pipelineId?: PipelineId;
 };
 
 export type TtsRouteOptions = {
@@ -24,4 +27,17 @@ export function ttsCandidates(opts: TtsRouteOptions): TtsCandidate[] {
   const selected: TtsCandidate = { provider: opts.provider, modelId: opts.modelId, language: opts.language };
   if (opts.allowCrossProviderFallback && opts.fallback) return [selected, opts.fallback];
   return [selected];
+}
+
+// Pipeline id for per-pipeline voice: agent.ttsConfigId ?? "default".
+// Only known providers resolve to a real pipeline; anything else is "default".
+const KNOWN_PROVIDERS: readonly TtsProvider[] = ["assemblyai", "gemini", "grok", "cartesia"];
+
+export function pipelineIdFor(
+  candidate: TtsCandidate,
+  agent?: { ttsConfigId?: string | null },
+): PipelineId {
+  const known = (KNOWN_PROVIDERS as readonly string[]).includes(candidate.provider);
+  if (!known) return "default";
+  return agent?.ttsConfigId ?? candidate.pipelineId ?? "default";
 }

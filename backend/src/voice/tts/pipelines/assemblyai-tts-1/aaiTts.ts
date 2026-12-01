@@ -19,6 +19,8 @@ export type AaiTtsOpts = {
   onError?: (err: Error) => void;
   onClose?: (code: number, reason: string) => void;
   WebSocketImpl?: typeof WebSocket;
+  /** Request word boundaries; default true. */
+  wordBoundaries?: boolean;
 };
 
 // Opens a Streaming TTS session and resolves once the server sends `Begin`
@@ -30,7 +32,7 @@ export async function openAaiTts(opts: AaiTtsOpts): Promise<AaiTts> {
     language: opts.language,
     encoding: "pcm_mulaw",
     sample_rate: "8000",
-    word_boundaries: "true",
+    word_boundaries: opts.wordBoundaries === false ? "false" : "true",
   });
   const ws = new Impl(`wss://${opts.host}/v1/ws?${params.toString()}`, {
     headers: { authorization: opts.apiKey },

@@ -80,6 +80,17 @@ export type GeminiTtsOpts = {
   baseUrl?: string;
   /** Gemini Enterprise location: global | us | eu. Defaults to global. */
   location?: string;
+  // Task 7 per-pipeline passthrough (validated by the adapter; defaults preserve current output).
+  /** Passed through as `generationConfig.speechConfig.voiceConfig`. Default: `{ voice }`. */
+  voiceConfig?: unknown;
+  /** Passed through as `generationConfig.speechConfig.languageCode`. */
+  languageCode?: string;
+  /** Passed through as `generationConfig.speechConfig.speechMetadata`. */
+  speechMetadata?: unknown;
+  /** `generationConfig.responseModalities`. Default: `["AUDIO"]`. */
+  responseModalities?: string[];
+  /** Audio output mimeType. Default: `AUDIO_MULAW`. */
+  audioMimeType?: string;
 };
 
 const CLOUD_PLATFORM_SCOPE = "https://www.googleapis.com/auth/cloud-platform";
@@ -177,9 +188,13 @@ export function openGeminiTts(opts: GeminiTtsOpts): GeminiTts {
       body: JSON.stringify({
         contents: [{ role: "user", parts: [{ text }] }],
         generationConfig: {
-          responseModalities: ["AUDIO"],
-          speechConfig: { voiceConfig: { voice: opts.voice } },
-          responseFormat: [{ audio: { mimeType: "AUDIO_MULAW" } }],
+          responseModalities: opts.responseModalities ?? ["AUDIO"],
+          speechConfig: {
+            voiceConfig: opts.voiceConfig ?? { voice: opts.voice },
+            ...(opts.languageCode ? { languageCode: opts.languageCode } : {}),
+            ...(opts.speechMetadata !== undefined ? { speechMetadata: opts.speechMetadata } : {}),
+          },
+          responseFormat: [{ audio: { mimeType: opts.audioMimeType ?? "AUDIO_MULAW" } }],
         },
       }),
       signal: controller.signal,

@@ -1,20 +1,13 @@
 // AssemblyAI TTS adapter — wraps openAaiTts to match TtsAdapter contract.
 
 import type { TtsProvider } from "../../../catalog.js";
-import { TTS_MODELS, getVoices, defaultVoice, isAaiTtsLanguage, type VoiceInfo } from "../../../catalog.js";
+import { TTS_MODELS, getVoices, defaultVoice, isAaiTtsLanguage, normalizeVoice, type VoiceInfo } from "../../../catalog.js";
 import { openAaiTts, type AaiTtsOpts, type TtsWord } from "./aaiTts.js";
 import type { TtsAdapter, TtsCapabilities, TtsOpenOpts, TtsProviderParams, TtsSession } from "../../../../voice/tts/shared/contract.js";
-import type { AaiTtsParams } from "./params.js";
+import { parseAaiParams, type AaiTtsParams } from "./params.js";
 
-function mapParams(params: TtsProviderParams): AaiTtsParams {
-  return {
-    host: String(params.host ?? "streaming.assemblyai.com"),
-    voice: String(params.voice ?? ""),
-    language: String(params.language ?? "en"),
-    encoding: "pcm_mulaw",
-    sampleRate: 8000,
-    wordBoundaries: true,
-  };
+function mapParams(params: TtsProviderParams, opts: TtsOpenOpts): AaiTtsParams {
+  return parseAaiParams(params, { voice: opts.voice, language: opts.language });
 }
 
 const capabilities: TtsCapabilities = {
@@ -39,15 +32,21 @@ function adaptSession(aai: Awaited<ReturnType<typeof openAaiTts>>): TtsSession {
 export const assemblyaiTts1Adapter: TtsAdapter = {
   capabilities,
   async open(opts: TtsOpenOpts): Promise<TtsSession> {
-    const p = mapParams(opts.params);
+    // Per-pipeline params come from `TtsConfig.params`; `open` reads `opts.params`.
+    // `voice`/`language` in params override the resolved caller values; defaults preserve AAI behavior.
+    // AssemblyAI key = `config.assemblyAiApiKey` (caller-injected); never a Gemini key.
+    const p = mapParams(opts.params, opts);
+    const voice = normalizeVoice("assemblyai", p.voice) ?? opts.voice;
     const aaiOpts: AaiTtsOpts = {
       host: p.host,
-      apiKey: String(opts.params.apiKey ?? ""),
-      voice: opts.voice,
-      language: opts.language,
+      apiKey: p.apiKey ?? "",
+      voice,
+      language: p.language,
       onAudio: opts.onAudio,
       onWords: opts.params.onWords as ((words: TtsWord[]) => void) | undefined,
       onError: opts.onError,
+      WebSocketImpl: opts.params.WebSocketImpl as AaiTtsOpts["WebSocketImpl"] | undefined,
+      wordBoundaries: p.wordBoundaries,
     };
     const session = await openAaiTts(aaiOpts);
     return adaptSession(session);
@@ -56,5 +55,6 @@ export const assemblyaiTts1Adapter: TtsAdapter = {
 
 // Re-export for verify.ts
 export { openAaiTts } from "./aaiTts.js";
+export { parseAaiParams } from "./params.js";
 export type { AaiTtsParams } from "./params.js";
 export type { TtsWord };

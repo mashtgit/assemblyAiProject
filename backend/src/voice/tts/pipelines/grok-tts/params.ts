@@ -1,16 +1,29 @@
 // Grok TTS params — placeholder for future implementation.
 // TODO: Replace with actual Grok TTS parameters when available.
-// Expected: apiKey, model, voice, maybe audioFormat, sampleRate, etc.
+// TODO: `endpoint`, `auth`, `audioFormat`, `voice` are placeholders; fill in when the real adapter lands.
+// Read from TtsConfig.params with defaults; this stub adapter does NOT implement anything and `open` throws.
+// Per-pipeline key isolation: never read AssemblyAI or Gemini keys.
 export type GrokTtsParams = {
+  /** Grok API endpoint (placeholder) */
+  // TODO: confirm endpoint shape for real Grok TTS
+  endpoint?: string;
+  /** Grok auth (placeholder: key/token/header shape TBD) */
+  // TODO: confirm auth scheme for real Grok TTS
+  auth?: unknown;
+  /** Audio format (placeholder) */
+  // TODO: confirm output audio format for real Grok TTS
+  audioFormat?: string;
+  /** Voice identifier (placeholder) */
+  // TODO: confirm voice ids for real Grok TTS
+  voice?: string;
   /** Grok API key (placeholder) */
+  // TODO: confirm key source for real Grok TTS
   apiKey?: string;
   /** Model identifier (placeholder) */
+  // TODO: confirm model ids for real Grok TTS
   model?: string;
-  /** Voice identifier (placeholder) */
-  voice?: string;
-  /** Audio format (placeholder) */
-  audioFormat?: string;
   /** Sample rate (placeholder) */
+  // TODO: confirm sample rate for real Grok TTS
   sampleRate?: number;
   // Allow arbitrary future fields
   [key: string]: unknown;

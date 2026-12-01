@@ -211,13 +211,11 @@ export function ttsVoiceFor(
   return defaultVoice(provider, code);
 }
 
-// Per-pipeline voice: `agent.ttsVoices[pipelineId] ?? agent.voice ?? null`.
-// `agent.voice` stays the legacy fallback; `ttsVoices` is read, never written.
+// Per-pipeline voice: `agent.ttsVoices[pipelineId] ?? null`; `ttsVoices` is read, never written.
 export type PipelineVoiceSource = {
-  voice?: string | null;
   ttsVoices?: TtsVoiceMap | null;
 };
 
 export function resolvePipelineVoice(agent: PipelineVoiceSource, pipelineId: string): string | null {
-  return agent.ttsVoices?.[pipelineId] ?? agent.voice ?? null;
+  return agent.ttsVoices?.[pipelineId] ?? null;
 }

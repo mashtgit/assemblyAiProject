@@ -34,9 +34,9 @@ function readTtsVoices(raw: unknown): TtsVoices {
   return out;
 }
 
-// `voice` for a pipeline: `ttsVoices[pipelineId] ?? legacy voice ?? null`.
-function voiceForPipeline(agent: { voice?: string | null; ttsVoices?: unknown }, pipelineId: PipelineId): string | null {
-  return resolvePipelineVoice({ voice: agent.voice ?? null, ttsVoices: readTtsVoices(agent.ttsVoices) }, pipelineId);
+// `voice` for a pipeline: `ttsVoices[pipelineId] ?? null`.
+function voiceForPipeline(agent: { ttsVoices?: unknown }, pipelineId: PipelineId): string | null {
+  return resolvePipelineVoice({ ttsVoices: readTtsVoices(agent.ttsVoices) }, pipelineId);
 }
 
 // Provider for a `ttsVoices` key: selected pipeline, "default" (no TtsConfig), or a TtsConfig row.
@@ -132,7 +132,6 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     const name = String(b.name ?? "").trim();
     const systemPrompt = String(b.systemPrompt ?? "").trim();
     const greeting = String(b.greeting ?? "").trim();
-    const voiceRaw = b.voice === undefined || b.voice === null || String(b.voice).trim() === "" ? null : String(b.voice).trim();
     const llmMode = String(b.llmMode ?? "gateway").trim();
     const llmGatewayModelId = llmMode === "gateway"
       ? (b.llmGatewayModelId ? String(b.llmGatewayModelId).trim() : DEFAULT_GATEWAY_MODEL)
@@ -181,8 +180,16 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     const provider = providerFor(ttsConfig);
     const adapter = getAdapter(provider);
     const pipelineId = pipelineIdForTts(ttsConfigId);
-    // read incoming per-pipeline voice map; per-pipeline `voice` writes into ttsVoices[pipelineId]
+    // read incoming per-pipeline voice map; per-pipeline `voice` writes only into ttsVoices[pipelineId]
     const ttsVoices = readTtsVoices(b.ttsVoices);
+    if (b.voice !== undefined) {
+      const raw = b.voice === null || String(b.voice).trim() === "" ? null : String(b.voice).trim();
+      const norm = raw === null ? null : normalizeVoice(adapter.capabilities.provider, raw);
+      if (raw !== null && norm === null) {
+        return reply.code(400).send({ error: `voice "${raw}" is not available for ${provider} TTS` });
+      }
+      ttsVoices[pipelineId] = norm;
+    }
     for (const [pid, pv] of Object.entries(ttsVoices)) {
       if (pv === null) continue;
       const pProvider = await providerForPipeline(pid, pipelineId, provider);
@@ -191,13 +198,6 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       if (norm === null) return reply.code(400).send({ error: `voice "${pv}" is not available for ${pProvider} TTS` });
       ttsVoices[pid] = norm;
     }
-    const voiceRawNorm = voiceRaw === null ? null : normalizeVoice(adapter.capabilities.provider, voiceRaw);
-    if (voiceRaw !== null && voiceRawNorm === null) {
-      return reply.code(400).send({ error: `voice "${voiceRaw}" is not available for ${provider} TTS` });
-    }
-    // per-pipeline `voice` writes into ttsVoices[pipelineId]; legacy `voice` synced (also set) + fallback
-    if (b.voice !== undefined) ttsVoices[pipelineId] = voiceRawNorm;
-    const voice = ttsVoices[pipelineId] ?? voiceRawNorm ?? null;
     const warnings = aaiLanguageWarnings(provider, langParse.codes);
     if (!FALLBACKS.has(fallbackStrategy)) return reply.code(400).send({ error: "fallbackStrategy invalid" });
     if (!DIRECTIONS.has(direction)) return reply.code(400).send({ error: "direction must be inbound or outbound" });
@@ -257,7 +257,6 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
         clientNumber,
         systemPrompt,
         greeting,
-        voice,
         ttsVoices: ttsVoices as never,
         llmMode,
         llmGatewayModelId: llmMode === "gateway" ? llmGatewayModelId : null,
@@ -348,22 +347,10 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
         return reply.code(400).send({ error: `voice "${raw}" is not available for ${targetProvider} TTS` });
       }
       const base = ttsVoices ?? { ...currentTtsVoices };
-      // per-pipeline `voice` writes into ttsVoices[pipelineId]; legacy `voice` synced (also set)
+      // per-pipeline `voice` writes only into ttsVoices[pipelineId]; no separate `voice` field
       updates.ttsVoices = { ...base, [selectedPipelineId]: v } as never;
-      updates.voice = v;
     } else if (ttsVoices !== null) {
       updates.ttsVoices = ttsVoices as never;
-      // sync legacy `voice` to selected pipeline; explicit null -> Auto, keep existing otherwise
-      updates.voice = selectedPipelineId in ttsVoices
-        ? ttsVoices[selectedPipelineId]
-        : ((existing as { voice?: string | null }).voice ?? null);
-    } else if (updates.ttsConfigId !== undefined) {
-      // switching pipeline doesn't clear per-pipeline voices; legacy `voice` re-synced + fallback
-      const currentVoice = (existing as { voice?: string | null }).voice ?? null;
-      if (currentVoice && !normalizeVoice(getAdapter(targetProvider).capabilities.provider, currentVoice)) {
-        updates.voice = null;
-        warnings.push(`Voice "${currentVoice}" is not available for ${targetProvider} TTS — reset to Auto.`);
-      }
     }
     if (b.languageCodes !== undefined) {
       const parsed = parseLanguageCodes(b.languageCodes);
@@ -577,7 +564,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       return reply.code(400).send({ error: "Stored TTS configuration is invalid", code: "invalid_tts_config" });
     }
     const provider = providerFor(agent.ttsConfig);
-    // Per-pipeline voice: `ttsVoices[pipelineId] ?? voice`; validated against the selected adapter.
+    // Per-pipeline voice: `ttsVoices[pipelineId] ?? null`; validated against the selected adapter.
     const pipelineId = pipelineIdForTts(agent.ttsConfigId ?? null);
     const rawVoice = voiceForPipeline(agent, pipelineId);
     const voice = rawVoice ? normalizeVoice(provider, rawVoice) : null;

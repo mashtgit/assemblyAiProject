@@ -141,7 +141,6 @@ model Agent {
   name               String
   direction          String            @default("inbound") // inbound | outbound
   clientNumber       String? // user's real number, "Main" scenario (info-only)
-  voice              String? // legacy until Task 8; new reads use ttsVoices
   ttsVoices          Json              @default("{}") // TtsConfig.id | "default" -> voice
   systemPrompt       String            @db.Text
   greeting           String            @db.Text

@@ -684,7 +684,6 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
         : {}) as Record<string, unknown>;
       const pipelineId = agent.ttsConfigId ?? "default";
       const ttsVoices = ttsVoiceMap(agent.ttsVoices);
-      const voice = ttsVoices[pipelineId] ?? agent.voice ?? null; // resolved; byoBridge re-reads ttsVoices[pipelineId] ?? voice
       const allowCrossProviderFallback = agent.ttsConfig?.allowCrossProviderFallback ?? false;
       const fallbackPipelineId = allowCrossProviderFallback ? (agent.ttsConfig?.fallbackPipelineId ?? null) : null;
       // `fallbackPipelineId` resolved -> fallback pipeline; only when allowCrossProviderFallback.
@@ -715,7 +714,6 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
           name: agent.name,
           systemPrompt: agent.systemPrompt,
           greeting: agent.greeting,
-          voice: agent.voice,
           languageCodes: agent.languageCodes,
           keyterms: agent.keyterms,
           maxDurationSeconds: agent.maxDurationSeconds,
@@ -758,7 +756,6 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
         provider,
         modelId,
         params,
-        voice,
         pipelineId,
         allowCrossProviderFallback,
         fallbackPipelineId,

@@ -64,40 +64,40 @@ afterEach(async () => {
 
 const agentBase = {
   id: "agent-1", userId: "u1", name: "n", systemPrompt: "p", greeting: "g",
-  voice: null, ttsVoices: {}, ttsConfigId: null, languageCodes: [], keyterms: [],
+  ttsVoices: {}, ttsConfigId: null, languageCodes: [], keyterms: [],
   maxDurationSeconds: 180, llmMode: "gateway", llmGatewayModelId: "gemini-3.6-flash",
   externalLlmModelId: null, fallbackModelIds: [], circuitBreaker: false, externalLlmModel: null, ttsConfig: null,
 };
 
 describe("twilioMedia TTS pipeline wiring", () => {
-  it("passes provider/modelId/params/resolved voice/pipelineId/fallback + keys for the default pipeline", async () => {
-    await startMedia({ ...agentBase, voice: "aai-mary", ttsVoices: { default: "aai-eve" } });
+  it("passes provider/modelId/params/pipelineId/fallback + keys for the default pipeline; no `voice`", async () => {
+    await startMedia({ ...agentBase, ttsVoices: { default: "aai-eve" } });
     const deps = createByoBridge.mock.calls[0][0] as Record<string, unknown>;
     expect(deps).toMatchObject({
       provider: "assemblyai",
       modelId: "assemblyai-tts-1",
       params: {},
-      voice: "aai-eve", // resolved ttsVoices[pipelineId] ?? voice
       pipelineId: "default",
       allowCrossProviderFallback: false,
       fallbackPipelineId: null,
       fallbackPipeline: null,
     });
+    expect(deps).not.toHaveProperty("voice");
     // keys
     expect(deps.config).toMatchObject({
       assemblyAiApiKey: "aai-key",
       geminiPlatformApiKey: "gem-key",
       aaiTtsHost: "tts.us.assemblyai.com",
     });
-    // byoBridge reads ttsVoices[pipelineId] ?? voice
-    expect(deps.agent).toMatchObject({ voice: "aai-mary", ttsVoices: { default: "aai-eve" }, ttsConfigId: null });
+    // byoBridge reads ttsVoices[pipelineId]; no legacy `voice`
+    expect(deps.agent).toMatchObject({ ttsVoices: { default: "aai-eve" }, ttsConfigId: null });
+    expect((deps.agent as Record<string, unknown>).voice).toBeUndefined();
   });
 
   it("uses selected ttsConfig: provider/modelId/params + per-pipeline voice + pipelineId", async () => {
     await startMedia({
       ...agentBase,
       ttsConfigId: "t1",
-      voice: "Kore", // legacy; per-pipeline wins
       ttsVoices: { t1: "Puck" },
       ttsConfig: { id: "t1", provider: "gemini", modelId: "gemini-3.8-flash-tts", params: { location: "us" }, allowCrossProviderFallback: false, fallbackPipelineId: null },
     });
@@ -106,9 +106,9 @@ describe("twilioMedia TTS pipeline wiring", () => {
       provider: "gemini",
       modelId: "gemini-3.8-flash-tts",
       params: { location: "us" }, // TtsConfig.params
-      voice: "Puck",
       pipelineId: "t1",
     });
+    expect(deps).not.toHaveProperty("voice");
     expect((deps.agent as { ttsVoices: Record<string, string> }).ttsVoices).toEqual({ t1: "Puck" });
   });
 

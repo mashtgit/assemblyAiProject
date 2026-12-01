@@ -22,7 +22,6 @@ export type ByoAgent = {
   name: string;
   systemPrompt: string;
   greeting: string;
-  voice: string | null;
   languageCodes: string[];
   keyterms: string[];
   maxDurationSeconds: number;
@@ -60,11 +59,10 @@ export type BridgeDeps = {
   };
   llm: ResolvedLlm;
   // Selected TTS pipeline. `provider` selects the adapter; `pipelineId` keys
-  // per-pipeline voice + `params`; `voice` is the resolved fallback (ttsVoices ?? voice).
+  // per-pipeline voice + `params`.
   provider: TtsProvider;
   modelId: string;
   params?: TtsProviderParams;
-  voice?: string | null;
   pipelineId?: PipelineId;
   allowCrossProviderFallback?: boolean;
   fallbackPipelineId?: string | null;
@@ -257,11 +255,8 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
       }
       const adapter = getAdapter(candidate.provider);
       const pipelineId = pipelineIdFor(candidate, agent, pipeline.pipelineId);
-      const voiceSource = resolvePipelineVoice(
-        { voice: deps.voice ?? agent.voice, ttsVoices: agent.ttsVoices },
-        pipelineId,
-      );
-      const voice = ttsVoiceFor(adapter, voiceSource, candidate.language);
+      // Per-pipeline voice: `agent.ttsVoices[pipelineId] ?? null`.
+      const voice = ttsVoiceFor(adapter, resolvePipelineVoice(agent, pipelineId), candidate.language);
       // Per-pipeline provider params from TtsConfig.params; selected pipeline vs fallback.
       const params: TtsProviderParams = candidate.params ?? pipeline.params ?? {};
       try {

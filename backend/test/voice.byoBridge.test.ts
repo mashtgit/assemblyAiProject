@@ -96,7 +96,7 @@ function baseDeps(overrides: Partial<BridgeDeps> = {}) {
   const deps: BridgeDeps = {
     agent: {
       name: "support", systemPrompt: "You are helpful.", greeting: "Hello!",
-      voice: "aai-alba", languageCodes: ["en"], keyterms: ["CallMax"], maxDurationSeconds: 180,
+      languageCodes: ["en"], keyterms: ["CallMax"], maxDurationSeconds: 180,
     },
     callId: "call-1",
     log: { info: vi.fn(), warn: vi.fn(), error: vi.fn() },
@@ -176,7 +176,7 @@ describe("createByoBridge", () => {
     const ctx = baseDeps({
       agent: {
         name: "support", systemPrompt: "You are helpful.", greeting: "Welcome",
-        voice: "aai-alba", languageCodes: ["en"], keyterms: [], maxDurationSeconds: 180,
+        languageCodes: ["en"], keyterms: [], maxDurationSeconds: 180,
       },
     });
     const bridge = await startBridge(ctx);
@@ -187,7 +187,7 @@ describe("createByoBridge", () => {
     const ctx = baseDeps({
       agent: {
         name: "support", systemPrompt: "Ты полезный.", greeting: "Здравствуйте!",
-        voice: null, languageCodes: ["ru"], keyterms: [], maxDurationSeconds: 180,
+        languageCodes: ["ru"], keyterms: [], maxDurationSeconds: 180,
       },
     });
     await startBridge(ctx);
@@ -203,7 +203,7 @@ describe("createByoBridge", () => {
     const ctx = baseDeps({
       agent: {
         name: "support", systemPrompt: "Ты полезный.", greeting: "Hello!",
-        voice: null, languageCodes: ["ru"], keyterms: [], maxDurationSeconds: 180,
+        languageCodes: ["ru"], keyterms: [], maxDurationSeconds: 180,
       },
       config: {
         aaiStreamingHost: "streaming.assemblyai.com", aaiTtsHost: "tts.us.assemblyai.com",
@@ -231,7 +231,7 @@ describe("createByoBridge", () => {
     const ctx = baseDeps({
       agent: {
         name: "support", systemPrompt: "Sei utile.", greeting: "Ciao!",
-        voice: null, languageCodes: ["it"], keyterms: [], maxDurationSeconds: 180,
+        languageCodes: ["it"], keyterms: [], maxDurationSeconds: 180,
       },
       openTts: vi.fn(async (opts: { provider: string }) => {
         opened.push(opts.provider);
@@ -256,7 +256,7 @@ describe("createByoBridge", () => {
       modelId: "gemini-3.8-flash-tts",
       agent: {
         name: "support", systemPrompt: "Sei utile.", greeting: "Ciao!",
-        voice: null, languageCodes: ["it"], keyterms: [], maxDurationSeconds: 180,
+        languageCodes: ["it"], keyterms: [], maxDurationSeconds: 180,
       },
       openTts: vi.fn(async (opts: TtsOptions) => {
         opened.push(opts.provider);
@@ -393,7 +393,7 @@ describe("createByoBridge", () => {
     const ctx = baseDeps({
       agent: {
         name: "support", systemPrompt: "You are helpful.", greeting: "Hello!",
-        voice: null, languageCodes: ["en", "ru"], keyterms: [], maxDurationSeconds: 180,
+        languageCodes: ["en", "ru"], keyterms: [], maxDurationSeconds: 180,
       },
     });
     const bridge = await startBridge(ctx);
@@ -410,7 +410,7 @@ describe("createByoBridge", () => {
     const ctx = baseDeps({
       agent: {
         name: "support", systemPrompt: "You are helpful.", greeting: "Hello!",
-        voice: null, languageCodes: ["en", "ru", "de"], keyterms: [], maxDurationSeconds: 180,
+        languageCodes: ["en", "ru", "de"], keyterms: [], maxDurationSeconds: 180,
       },
     });
     ctx.llmEvents.push({ type: "text", text: "Privet." }, { type: "done" });
@@ -437,7 +437,7 @@ describe("createByoBridge", () => {
     const ctx = baseDeps({
       agent: {
         name: "support", systemPrompt: "You are helpful.", greeting: "Hello!",
-        voice: null, languageCodes: ["en", "ru"], keyterms: [], maxDurationSeconds: 180,
+        languageCodes: ["en", "ru"], keyterms: [], maxDurationSeconds: 180,
       },
     });
     ctx.llmEvents.push({ type: "text", text: "English reply." }, { type: "done" });
@@ -464,7 +464,7 @@ describe("createByoBridge", () => {
     const ctx = baseDeps({
       agent: {
         name: "support", systemPrompt: "You are helpful.", greeting: "Hello!",
-        voice: null, languageCodes: ["en", "ru"], keyterms: [], maxDurationSeconds: 180,
+        languageCodes: ["en", "ru"], keyterms: [], maxDurationSeconds: 180,
       },
     });
     const bridge = await startBridge(ctx);
@@ -527,7 +527,7 @@ describe("createByoBridge", () => {
     const ctx = baseDeps({
       agent: {
         name: "support", systemPrompt: "You are helpful.", greeting: "Hello!",
-        voice: null, languageCodes: ["en", "ru"], keyterms: [], maxDurationSeconds: 180,
+        languageCodes: ["en", "ru"], keyterms: [], maxDurationSeconds: 180,
       },
     });
     ctx.llmEvents.push({ type: "text", text: "Hi there." }, { type: "done" });
@@ -577,7 +577,7 @@ describe("createByoBridge", () => {
     const ctx = baseDeps({
       agent: {
         name: "support", systemPrompt: longPrompt, greeting: "Hello!",
-        voice: null, languageCodes: ["en", "ru"], keyterms: [], maxDurationSeconds: 180,
+        languageCodes: ["en", "ru"], keyterms: [], maxDurationSeconds: 180,
       },
     });
     await startBridge(ctx);
@@ -594,7 +594,7 @@ describe("createByoBridge", () => {
     const ctx = baseDeps({
       agent: {
         name: "support", systemPrompt: "You are helpful.", greeting: "Hello!",
-        voice: null, languageCodes: ["en"], keyterms: [], maxDurationSeconds: 180,
+        languageCodes: ["en"], keyterms: [], maxDurationSeconds: 180,
       },
     });
     ctx.llmEvents.push({ type: "text", text: "English reply." }, { type: "done" });
@@ -622,7 +622,7 @@ describe("createByoBridge", () => {
     const ctx = baseDeps({
       agent: {
         name: "support", systemPrompt: "You are helpful.", greeting: "Hello!",
-        voice: null, languageCodes: [], keyterms: [], maxDurationSeconds: 180,
+        languageCodes: [], keyterms: [], maxDurationSeconds: 180,
       },
     });
     await startBridge(ctx);
@@ -959,7 +959,7 @@ describe("createByoBridge", () => {
     const ctx = baseDeps({
       agent: {
         name: "support", systemPrompt: "Be helpful.", greeting: "Hello!",
-        voice: null, languageCodes: [code], keyterms: [], maxDurationSeconds: 180,
+        languageCodes: [code], keyterms: [], maxDurationSeconds: 180,
       },
     });
     ctx.llmEvents.push({ type: "tool_call", id: "tc1", name: "end_call", args: "{}" });
@@ -1145,7 +1145,7 @@ describe("createByoBridge", () => {
       modelId: "gemini-3.8-flash-tts",
       agent: {
         name: "support", systemPrompt: "Ты полезный.", greeting: "Здравствуйте!",
-        voice: null, languageCodes: ["ru"], keyterms: [], maxDurationSeconds: 180,
+        languageCodes: ["ru"], keyterms: [], maxDurationSeconds: 180,
       },
       openTts: vi.fn(async (opts: TtsOptions & { onError?: (err: Error) => void }) => {
         opened.push({ provider: opts.provider, language: opts.language });
@@ -1178,7 +1178,7 @@ describe("createByoBridge", () => {
     const ctx = baseDeps({
       agent: {
         name: "support", systemPrompt: "You are helpful.", greeting: "Hello!",
-        voice: "aai-alba", languageCodes: ["en"], keyterms: [], maxDurationSeconds: 60,
+        languageCodes: ["en"], keyterms: [], maxDurationSeconds: 60,
       },
     });
     await startBridge(ctx);
@@ -1213,10 +1213,10 @@ describe("createByoBridge", () => {
 
     expect(ctx.deps.onEnd).toHaveBeenCalledWith("stt-error");
   });
-  it("switching pipeline keeps both voices (ttsVoices per pipelineId, fallback voice)", async () => {
+  it("switching pipeline keeps both voices (ttsVoices per pipelineId, no legacy fallback)", async () => {
     const base = baseDeps();
-    const ttsVoices = { tts_a: "aai-eve", tts_b: "aai-alba" };
-    const agent = { ...base.deps.agent, voice: "aai-mary", ttsVoices, ttsConfigId: "tts_b" };
+    const ttsVoices = { default: "aai-mary", tts_a: "aai-eve", tts_b: "aai-alba" };
+    const agent = { ...base.deps.agent, ttsVoices, ttsConfigId: "tts_b" };
 
     // pipeline tts_b selected -> its own voice
     let ctx = baseDeps({ agent });
@@ -1233,36 +1233,36 @@ describe("createByoBridge", () => {
     await startBridge(ctx);
     expect(ctx.openTts.mock.calls[0]?.[0]?.voice).toBe("aai-mary");
 
-    // pipeline without a ttsVoices entry falls back to legacy agent.voice
+    // pipeline without a ttsVoices entry -> no legacy `voice` fallback; adapter default
     ctx = baseDeps({ agent: { ...agent, ttsConfigId: "tts_missing" } });
     await startBridge(ctx);
-    expect(ctx.openTts.mock.calls[0]?.[0]?.voice).toBe("aai-mary");
+    expect(ctx.openTts.mock.calls[0]?.[0]?.voice).not.toBe("aai-mary");
   });
 });
 
 
 describe("Task 8: per-pipeline wiring", () => {
-  it("ttsFor passes `params`, `pipelineId`; per-pipeline voice `ttsVoices[pipelineId] ?? voice`", async () => {
+  it("ttsFor passes `params`, `pipelineId`; per-pipeline voice `ttsVoices[pipelineId] ?? null`", async () => {
     const ctx = baseDeps({
       params: { host: "tts.example.com", wordBoundaries: false }, // TtsConfig.params
       pipelineId: "t1",
       provider: "assemblyai",
       modelId: "assemblyai-tts-1",
-      agent: { name: "s", systemPrompt: "p", greeting: "g", voice: "aai-mary", ttsVoices: { t1: "aai-eve" }, keyterms: [], languageCodes: ["en"], maxDurationSeconds: 180 },
+      agent: { name: "s", systemPrompt: "p", greeting: "g", ttsVoices: { t1: "aai-eve" }, keyterms: [], languageCodes: ["en"], maxDurationSeconds: 180 },
     });
     await startBridge(ctx);
     const opts = ctx.openTts.mock.calls[0]?.[0];
     expect(opts?.params).toMatchObject({ host: "tts.example.com", wordBoundaries: false });
     expect(opts?.pipelineId).toBe("t1");
-    expect(opts?.voice).toBe("aai-eve"); // ttsVoices[pipelineId] wins over legacy voice
+    expect(opts?.voice).toBe("aai-eve"); // ttsVoices[pipelineId]
   });
 
-  it("`ttsVoices[pipelineId] ?? voice` falls back to legacy `voice`", async () => {
+  it("`ttsVoices[pipelineId] ?? null` falls back to adapter default; no legacy `voice`", async () => {
     const ctx = baseDeps({
-      agent: { name: "s", systemPrompt: "p", greeting: "g", voice: "aai-mary", ttsVoices: { other: "aai-eve" }, keyterms: [], languageCodes: ["en"], maxDurationSeconds: 180 },
+      agent: { name: "s", systemPrompt: "p", greeting: "g", ttsVoices: { other: "aai-eve" }, keyterms: [], languageCodes: ["en"], maxDurationSeconds: 180 },
     });
     await startBridge(ctx);
-    expect(ctx.openTts.mock.calls[0]?.[0]?.voice).toBe("aai-mary");
+    expect(ctx.openTts.mock.calls[0]?.[0]?.voice).not.toBe("aai-mary");
   });
 
   it("appends resolved `fallbackPipeline` only when allowCrossProviderFallback", async () => {
@@ -1294,7 +1294,7 @@ describe("Task 9: answer-language -> adapter languageMode", () => {
       provider: "assemblyai",
       modelId: "assemblyai-tts-1",
       params: { wordBoundaries: false }, // per-pipeline params preserved on reopen
-      agent: { name: "s", systemPrompt: "p", greeting: "g", voice: "aai-mary", ttsVoices: {}, keyterms: [], languageCodes: ["en", "it"], maxDurationSeconds: 180 },
+      agent: { name: "s", systemPrompt: "p", greeting: "g", ttsVoices: { default: "aai-mary" }, keyterms: [], languageCodes: ["en", "it"], maxDurationSeconds: 180 },
     });
     // first LLM sentence is not Italian -> answerLanguage falls back to en -> pinned reopen
     ctx.llmEvents.push({ type: "text", text: "Я тебя не расслышал. " }, { type: "done" });
@@ -1320,7 +1320,7 @@ describe("Task 9: answer-language -> adapter languageMode", () => {
     const ctx = baseDeps({
       provider: "gemini",
       modelId: "gemini-3.8-flash-tts",
-      agent: { name: "s", systemPrompt: "p", greeting: "g", voice: null, keyterms: [], languageCodes: ["en"], maxDurationSeconds: 180 },
+      agent: { name: "s", systemPrompt: "p", greeting: "g", keyterms: [], languageCodes: ["en"], maxDurationSeconds: 180 },
     });
     ctx.llmEvents.push({ type: "text", text: "Я тебя не расслышал. " }, { type: "done" });
     const bridge = await startBridge(ctx);
@@ -1346,7 +1346,7 @@ describe("Task 9: answer-language -> adapter languageMode", () => {
 
   it("ambiguous Latin keeps route; unsupported -> en", async () => {
     const ctx = baseDeps({
-      agent: { name: "s", systemPrompt: "p", greeting: "g", voice: null, keyterms: [], languageCodes: ["en", "it"], maxDurationSeconds: 180 },
+      agent: { name: "s", systemPrompt: "p", greeting: "g", keyterms: [], languageCodes: ["en", "it"], maxDurationSeconds: 180 },
     });
     const bridge = await startBridge(ctx);
     await finishPlayback(ctx, bridge, "greeting");
@@ -1371,7 +1371,7 @@ describe("Task 9: answer-language -> adapter languageMode", () => {
 
   it("logs routeLanguage, answerLanguage, ttsLanguage separately; route unchanged", async () => {
     const ctx = baseDeps({
-      agent: { name: "s", systemPrompt: "p", greeting: "g", voice: null, keyterms: [], languageCodes: ["en", "it"], maxDurationSeconds: 180 },
+      agent: { name: "s", systemPrompt: "p", greeting: "g", keyterms: [], languageCodes: ["en", "it"], maxDurationSeconds: 180 },
     });
     ctx.llmEvents.push({ type: "text", text: "Dove si trova la città di Minsk? " }, { type: "done" });
     const bridge = await startBridge(ctx);

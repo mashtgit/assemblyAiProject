@@ -165,7 +165,6 @@ export type Agent = {
   name: string;
   direction: string; // inbound | outbound
   clientNumber: string | null; // real number of the client ("Main" scenario)
-  voice: string | null; // legacy fallback; null = Auto (language-native default)
   ttsVoices?: TtsVoices; // per-pipeline voice keyed by TtsConfig.id | "default"
   ttsConfigId: string | null;
   ttsConfig?: TtsConfig | null;

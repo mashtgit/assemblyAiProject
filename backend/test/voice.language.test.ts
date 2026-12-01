@@ -145,10 +145,9 @@ describe("language", () => {
     expect(ttsVoiceFor(getAdapter("grok"), "aai-giada", "it")).toBe("");
   });
 
-  it("per-pipeline voice: ttsVoices[pipelineId] ?? voice ?? null, switching keeps both", () => {
+  it("per-pipeline voice: ttsVoices[pipelineId] ?? null, switching keeps both", () => {
     const agent = {
-      voice: "aai-mary",
-      ttsVoices: { tts_a: "aai-eve", tts_b: "aai-alba" },
+      ttsVoices: { default: "aai-mary", tts_a: "aai-eve", tts_b: "aai-alba" },
     };
     const aai = getAdapter("assemblyai");
     // switching pipeline keeps both pipelines' voices
@@ -156,11 +155,11 @@ describe("language", () => {
     expect(ttsVoiceFor(aai, resolvePipelineVoice(agent, "tts_b"), "en")).toBe("aai-alba");
     // default pipeline id
     expect(resolvePipelineVoice(agent, "default")).toBe("aai-mary");
-    // legacy `voice` fallback when pipeline has no entry
-    expect(resolvePipelineVoice(agent, "tts_missing")).toBe("aai-mary");
+    // no entry for pipeline -> null (no legacy `voice` fallback)
+    expect(resolvePipelineVoice(agent, "tts_missing")).toBeNull();
     // nothing set -> null
-    expect(resolvePipelineVoice({ voice: null, ttsVoices: {} }, "default")).toBeNull();
-    expect(resolvePipelineVoice({ voice: null }, "default")).toBeNull();
+    expect(resolvePipelineVoice({ ttsVoices: {} }, "default")).toBeNull();
+    expect(resolvePipelineVoice({}, "default")).toBeNull();
   });
 
   it("answerLanguage derives actual language from first sentence script", () => {

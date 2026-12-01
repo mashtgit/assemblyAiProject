@@ -183,7 +183,7 @@ describe("createByoBridge", () => {
     expect(ctx.ttsSpeaks.some((s) => s.text === "Welcome")).toBe(true);
   });
 
-  it("routes an unsupported AssemblyAI language to platform Gemini", async () => {
+  it("keeps the selected AssemblyAI pipeline for an unsupported language (no cross-provider fallback)", async () => {
     const ctx = baseDeps({
       agent: {
         name: "support", systemPrompt: "Ты полезный.", greeting: "Здравствуйте!",
@@ -192,14 +192,14 @@ describe("createByoBridge", () => {
     });
     await startBridge(ctx);
     expect(ctx.openTts).toHaveBeenCalledWith(expect.objectContaining({
-      provider: "gemini",
-      modelId: "gemini-3.8-flash-tts",
+      provider: "assemblyai",
+      modelId: "assemblyai-tts-1",
       language: "ru",
-      voice: "Kore",
     }));
+    expect(ctx.openTts).not.toHaveBeenCalledWith(expect.objectContaining({ provider: "gemini" }));
   });
 
-  it("uses English AssemblyAI with a warning when no unsupported-language fallback exists", async () => {
+  it("keeps unsupported-language AssemblyAI on the selected provider without a cross-provider warning", async () => {
     const ctx = baseDeps({
       agent: {
         name: "support", systemPrompt: "Ты полезный.", greeting: "Hello!",
@@ -214,16 +214,16 @@ describe("createByoBridge", () => {
     expect(ctx.openTts).toHaveBeenCalledWith(expect.objectContaining({
       provider: "assemblyai",
       modelId: "assemblyai-tts-1",
-      language: "en",
-      voice: "aai-kyla",
+      language: "ru",
     }));
-    expect(ctx.deps.log.warn).toHaveBeenCalledWith(
+    expect(ctx.openTts).not.toHaveBeenCalledWith(expect.objectContaining({ provider: "gemini" }));
+    expect(ctx.deps.log.warn).not.toHaveBeenCalledWith(
       expect.objectContaining({ callId: "call-1" }),
-      "AssemblyAI TTS does not support ru; using English",
+      expect.stringContaining("AssemblyAI TTS does not support"),
     );
   });
 
-  it("falls back to Gemini when opening a supported-language AssemblyAI session fails", async () => {
+  it("does not fall back to Gemini when opening a supported-language AssemblyAI session fails", async () => {
     const opened: string[] = [];
     const session = {
       speak: vi.fn(), whenIdle: () => Promise.resolve(), cancel: vi.fn(), close: vi.fn(),
@@ -239,12 +239,14 @@ describe("createByoBridge", () => {
         return session;
       }),
     });
-    await startBridge(ctx);
-    expect(opened).toEqual(["assemblyai", "gemini"]);
-    expect(session.speak).toHaveBeenCalledWith("Ciao!");
+    // An open failure rejects; with default allowCrossProviderFallback=false
+    // nothing else is tried, and the call itself stays up.
+    await expect(startBridge(ctx)).resolves.toBeDefined();
+    expect(opened).toEqual(["assemblyai"]);
+    expect(session.speak).not.toHaveBeenCalled();
   });
 
-  it("falls back to AssemblyAI when opening configured Gemini fails for a supported language", async () => {
+  it("does not fall back to AssemblyAI when opening configured Gemini fails", async () => {
     const opened: string[] = [];
     const session = {
       speak: vi.fn(), whenIdle: () => Promise.resolve(), cancel: vi.fn(), close: vi.fn(),
@@ -262,9 +264,9 @@ describe("createByoBridge", () => {
         return session;
       }),
     });
-    await startBridge(ctx);
-    expect(opened).toEqual(["gemini", "assemblyai"]);
-    expect(session.speak).toHaveBeenCalledWith("Ciao!");
+    await expect(startBridge(ctx)).resolves.toBeDefined();
+    expect(opened).toEqual(["gemini"]);
+    expect(session.speak).not.toHaveBeenCalled();
   });
 
   it("media → chunker → STT sendAudio", async () => {
@@ -1099,7 +1101,7 @@ describe("createByoBridge", () => {
     );
   });
 
-  it("falls back to the next provider for the same reply", async () => {
+  it("re-opens the selected provider for the same reply after a runtime error", async () => {
     const opened: string[] = [];
     const sessions: Array<{ speak: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }> = [];
     let geminiError: ((err: Error) => void) | undefined;
@@ -1129,11 +1131,13 @@ describe("createByoBridge", () => {
       type: "Turn", transcript: "ciao", end_of_turn: true, turn_order: 1,
     })));
 
-    await vi.waitFor(() => expect(opened).toEqual(["gemini", "assemblyai"]));
+    // Same provider re-opened; no implicit cross-provider fallback.
+    await vi.waitFor(() => expect(opened).toEqual(["gemini", "gemini"]));
+    expect(opened).not.toContain("assemblyai");
     await vi.waitFor(() => expect(sessions[1].speak).toHaveBeenCalledWith("Ciao!"));
   });
 
-  it("uses English AssemblyAI with a warning when every TTS provider has failed", async () => {
+  it("does not fall back to English AssemblyAI when the selected provider has failed", async () => {
     let geminiError: ((err: Error) => void) | undefined;
     const opened: Array<{ provider: string; language: string }> = [];
     const ctx = baseDeps({
@@ -1160,9 +1164,11 @@ describe("createByoBridge", () => {
     })));
 
     await vi.waitFor(() => expect(opened).toHaveLength(2));
-    expect(opened[1]).toEqual({ provider: "assemblyai", language: "en" });
-    expect(ctx.deps.log.warn).toHaveBeenCalledWith(
-      { callId: "call-1", language: "ru" },
+    // Selected provider re-opened; no last-resort English AssemblyAI.
+    expect(opened[1]).toEqual({ provider: "gemini", language: "ru" });
+    expect(opened.some((o) => o.provider === "assemblyai")).toBe(false);
+    expect(ctx.deps.log.warn).not.toHaveBeenCalledWith(
+      expect.anything(),
       "All TTS providers failed; using English AssemblyAI",
     );
   });

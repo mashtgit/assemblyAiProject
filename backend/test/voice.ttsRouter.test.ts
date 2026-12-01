@@ -2,73 +2,93 @@ import { describe, expect, it } from "vitest";
 import { ttsCandidates } from "../src/voice/tts/router.js";
 
 describe("ttsCandidates", () => {
-  it("keeps AssemblyAI first for a supported language", () => {
+  it("returns only the selected pipeline", () => {
     expect(ttsCandidates({
       provider: "assemblyai",
       modelId: "assemblyai-tts-1",
       language: "it",
-      geminiAvailable: false,
     })).toEqual([
       { provider: "assemblyai", modelId: "assemblyai-tts-1", language: "it" },
     ]);
   });
 
-  it("adds Gemini as open-time fallback for supported AssemblyAI languages", () => {
+  it("keeps the selected provider for an unsupported language (no implicit cross-provider route)", () => {
+    expect(ttsCandidates({
+      provider: "assemblyai",
+      modelId: "assemblyai-tts-1",
+      language: "ru",
+    })).toEqual([
+      { provider: "assemblyai", modelId: "assemblyai-tts-1", language: "ru" },
+    ]);
+    expect(ttsCandidates({
+      provider: "gemini",
+      modelId: "gemini-3.8-flash-tts",
+      language: "ru",
+    })).toEqual([
+      { provider: "gemini", modelId: "gemini-3.8-flash-tts", language: "ru" },
+    ]);
+  });
+
+  it("does not implicitly add a Gemini or AssemblyAI fallback", () => {
     expect(ttsCandidates({
       provider: "assemblyai",
       modelId: "assemblyai-tts-1",
       language: "es",
-      geminiAvailable: true,
-    })).toEqual([
-      { provider: "assemblyai", modelId: "assemblyai-tts-1", language: "es" },
-      { provider: "gemini", modelId: "gemini-3.8-flash-tts", language: "es" },
-    ]);
-  });
-
-  it("routes an unsupported AssemblyAI language to Gemini when available", () => {
-    expect(ttsCandidates({
-      provider: "assemblyai",
-      modelId: "assemblyai-tts-1",
-      language: "ru",
-      geminiAvailable: true,
-    })).toEqual([
-      { provider: "gemini", modelId: "gemini-3.8-flash-tts", language: "ru" },
-    ]);
-  });
-
-  it("falls back to English AssemblyAI with an explicit warning when Gemini is unavailable", () => {
-    expect(ttsCandidates({
-      provider: "assemblyai",
-      modelId: "assemblyai-tts-1",
-      language: "ru",
-      geminiAvailable: false,
-    })).toEqual([
-      {
-        provider: "assemblyai",
-        modelId: "assemblyai-tts-1",
-        language: "en",
-        warning: "AssemblyAI TTS does not support ru; using English",
-      },
-    ]);
-  });
-
-  it("uses configured Gemini and only falls back to AssemblyAI for supported languages", () => {
+    })).toHaveLength(1);
     expect(ttsCandidates({
       provider: "gemini",
       modelId: "gemini-3.8-flash-tts",
       language: "fr",
-      geminiAvailable: true,
+    })).toHaveLength(1);
+  });
+
+  it("appends an explicit fallback only when allowCrossProviderFallback is true", () => {
+    const fallback = { provider: "gemini" as const, modelId: "gemini-3.8-flash-tts", language: "fr" };
+    expect(ttsCandidates({
+      provider: "assemblyai",
+      modelId: "assemblyai-tts-1",
+      language: "fr",
+      allowCrossProviderFallback: true,
+      fallback,
     })).toEqual([
-      { provider: "gemini", modelId: "gemini-3.8-flash-tts", language: "fr" },
+      { provider: "assemblyai", modelId: "assemblyai-tts-1", language: "fr" },
+      fallback,
+    ]);
+  });
+
+  it("defaults allowCrossProviderFallback to false", () => {
+    const fallback = { provider: "gemini" as const, modelId: "gemini-3.8-flash-tts", language: "fr" };
+    expect(ttsCandidates({
+      provider: "assemblyai",
+      modelId: "assemblyai-tts-1",
+      language: "fr",
+      fallback,
+    })).toEqual([
       { provider: "assemblyai", modelId: "assemblyai-tts-1", language: "fr" },
     ]);
+  });
+
+  it("ignores an explicit fallback when allowCrossProviderFallback is false", () => {
     expect(ttsCandidates({
       provider: "gemini",
       modelId: "gemini-3.8-flash-tts",
-      language: "ru",
-      geminiAvailable: true,
+      language: "fr",
+      allowCrossProviderFallback: false,
+      fallback: { provider: "assemblyai", modelId: "assemblyai-tts-1", language: "fr" },
     })).toEqual([
-      { provider: "gemini", modelId: "gemini-3.8-flash-tts", language: "ru" },
+      { provider: "gemini", modelId: "gemini-3.8-flash-tts", language: "fr" },
+    ]);
+  });
+
+  it("does not append a null fallback when allowCrossProviderFallback is true", () => {
+    expect(ttsCandidates({
+      provider: "assemblyai",
+      modelId: "assemblyai-tts-1",
+      language: "fr",
+      allowCrossProviderFallback: true,
+      fallback: null,
+    })).toEqual([
+      { provider: "assemblyai", modelId: "assemblyai-tts-1", language: "fr" },
     ]);
   });
 });

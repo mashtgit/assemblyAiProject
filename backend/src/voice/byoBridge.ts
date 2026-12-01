@@ -24,6 +24,7 @@ export type ByoAgent = {
   languageCodes: string[];
   keyterms: string[];
   maxDurationSeconds: number;
+  ttsConfig?: { allowCrossProviderFallback?: boolean } | null;
 };
 
 export type BridgeSender = {
@@ -179,12 +180,14 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
   }
 
   async function ttsFor(language: string): Promise<TtsLike> {
-    const route = () => ttsCandidates({
+    // Selected pipeline only; no implicit cross-provider fallback. Explicit
+    // fallback stays null until fallbackPipelineId resolution lands (Task 8).
+    const candidates = ttsCandidates({
       provider: deps.ttsProvider,
       modelId: deps.ttsModelId,
       language,
-      geminiAvailable: Boolean(config.geminiPlatformApiKey),
-      excludedProviders: [...failedProviders],
+      allowCrossProviderFallback: agent.ttsConfig?.allowCrossProviderFallback ?? false,
+      fallback: null,
     });
     let lastError: unknown;
     const tryOpen = async (candidate: TtsCandidate): Promise<TtsLike | null> => {
@@ -224,8 +227,8 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
         );
         return session;
       } catch (err) {
-        // An open failure is a provider failure too: mark it so later turns skip
-        // the dead provider and reach the warned English last resort.
+        // An open failure is a provider failure too: track it, but never fall
+        // back to another provider implicitly.
         lastError = err;
         failedProviders.add(candidate.provider);
         log.warn(
@@ -236,18 +239,9 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
       }
     };
 
-    for (const candidate of route()) {
+    for (const candidate of candidates) {
       const opened = await tryOpen(candidate);
       if (opened) return opened;
-    }
-    // Every configured provider failed to open — ttsCandidates now yields the
-    // warned AAI-English last resort. Try it once before giving up.
-    if (failedProviders.size) {
-      const [lastResort] = route();
-      if (lastResort?.warning) {
-        const opened = await tryOpen(lastResort);
-        if (opened) return opened;
-      }
     }
     throw lastError instanceof Error ? lastError : new Error("No usable TTS provider");
   }

@@ -9,9 +9,8 @@ import { resolveCredsForNumber } from "../twilio/resolveCreds.js";
 import { resolveClientTwilioNumber, syncAgentNumberSources } from "../agents/numberSources.js";
 import { normalizeE164, type ValidationError } from "../validators/twilio.js";
 import { TTS_MODELS, defaultVoice, isAaiTtsLanguage, isTtsProvider, normalizeVoice, type TtsProvider } from "../voice/catalog.js";
-import { greetingLanguage, ttsLanguageFor, ttsVoiceFor } from "../voice/language.js";
+import { greetingLanguage, ttsLanguageFor } from "../voice/language.js";
 import { buildLlm, DEFAULT_GATEWAY_MODEL, providerFor } from "../voice/llm/resolve.js";
-import { ttsCandidates } from "../voice/tts/router.js";
 import { verifyTtsAccess } from "../voice/tts/verify.js";
 
 const FALLBACKS = new Set(["forward","agent_pool","queue","voicemail"]);
@@ -54,7 +53,7 @@ function aaiLanguageWarnings(provider: TtsProvider, codes: string[]): string[] {
   if (provider !== "assemblyai") return [];
   const unsupported = codes.filter((c) => !isAaiTtsLanguage(c));
   return unsupported.length
-    ? [`AssemblyAI TTS-1 supports en/es/de/fr/it/pt only; ${unsupported.join(", ")} will fall back to Gemini (if configured) or English.`]
+    ? [`AssemblyAI TTS-1 supports en/es/de/fr/it/pt only; ${unsupported.join(", ")} will use English.`]
     : [];
 }
 
@@ -522,29 +521,13 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     // language. Without this, a rejected provider only hangs up on a real call.
     const probeCode = greetingLanguage(agent.languageCodes);
     const modelId = agent.ttsConfig?.modelId ?? TTS_MODELS[provider][0];
+    // Probe selected only; allowCrossProviderFallback adds no extra probe here.
     const probes = [{
       provider,
       modelId,
       voice: voice ?? defaultVoice(provider, probeCode),
       language: ttsLanguageFor(provider, probeCode).language,
     }];
-    // The runtime opens ttsCandidates()[0], which can be a different provider
-    // (AAI config + Russian + Gemini key opens Gemini). Probe that route too —
-    // but not the optional fallbacks behind it.
-    const initial = ttsCandidates({
-      provider,
-      modelId,
-      language: probeCode,
-      geminiAvailable: Boolean(config.geminiPlatformApiKey),
-    })[0];
-    if (initial && initial.provider !== provider) {
-      probes.push({
-        provider: initial.provider,
-        modelId: initial.modelId,
-        voice: ttsVoiceFor(initial.provider, agent.voice, initial.language),
-        language: ttsLanguageFor(initial.provider, initial.language).language,
-      });
-    }
     try {
       // Gemini Enterprise (Vertex AI): service-account JSON -> no API key.
       const geminiJson = config.geminiPlatformApiKeyJson

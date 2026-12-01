@@ -641,7 +641,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     }
 
     type AgentWithVoice = NonNullable<Awaited<ReturnType<typeof prisma.agent.findUnique>>> & {
-      ttsConfig: { provider: string; modelId: string } | null;
+      ttsConfig: { provider: string; modelId: string; allowCrossProviderFallback?: boolean } | null;
       externalLlmModel: { baseUrl: string; modelId: string; apiKeyEnc: string } | null;
     };
 
@@ -665,6 +665,9 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
           languageCodes: agent.languageCodes,
           keyterms: agent.keyterms,
           maxDurationSeconds: agent.maxDurationSeconds,
+          ttsConfig: agent.ttsConfig
+            ? { allowCrossProviderFallback: agent.ttsConfig.allowCrossProviderFallback }
+            : null,
         },
         callId,
         log: app.log,

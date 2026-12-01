@@ -152,7 +152,7 @@ describe("POST /api/agents/:id/publish is local", () => {
     expect(JSON.stringify(snapshot)).not.toContain("test-key");
   });
 
-  it("also probes the runtime's initial Gemini route for an unsupported AAI language", async () => {
+  it("probes only the selected pipeline for an unsupported AAI language", async () => {
     const row = {
       ...agentRowForPublish(),
       ttsConfig: { provider: "assemblyai", modelId: "assemblyai-tts-1" },
@@ -171,9 +171,10 @@ describe("POST /api/agents/:id/publish is local", () => {
     });
     expect(res.statusCode).toBe(200);
     const probes = mockVerifyTts.mock.calls.map((c) => c[0] as Record<string, unknown>);
-    expect(probes).toEqual(expect.arrayContaining([
-      expect.objectContaining({ provider: "gemini", language: "Russian", voice: "Kore" }),
-    ]));
+    // Selected provider only: no extra cross-provider initial route is probed.
+    expect(probes).toHaveLength(1);
+    expect(probes[0]).toEqual(expect.objectContaining({ provider: "assemblyai", modelId: "assemblyai-tts-1" }));
+    expect(probes.some((p) => p.provider === "gemini")).toBe(false);
   });
 
   it("400s with the probe error when TTS is broken, without activating", async () => {

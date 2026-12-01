@@ -50,6 +50,11 @@ export function buildLlm(
   return null;
 }
 
+const KNOWN_PROVIDERS: readonly TtsProvider[] = ["assemblyai", "gemini", "grok", "cartesia"];
+
 export function providerFor(ttsConfig: { provider: string } | null | undefined): TtsProvider {
-  return ttsConfig?.provider === "gemini" ? "gemini" : "assemblyai";
+  if (ttsConfig == null) return "assemblyai"; // null = platform default (assemblyai-tts-1)
+  const p = ttsConfig.provider;
+  if ((KNOWN_PROVIDERS as readonly string[]).includes(p)) return p as TtsProvider;
+  throw new Error(`Unknown TTS provider: "${p}"`); // reject unknown, do not silently downgrade
 }

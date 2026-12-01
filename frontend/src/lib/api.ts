@@ -143,7 +143,7 @@ export const api = {
 };
 
 // ponytail: minimal types for stage2
-export type TtsProvider = "assemblyai" | "gemini";
+export type TtsProvider = "assemblyai" | "gemini" | "grok" | "cartesia";
 export type TtsConfig = {
   id: string;
   type: string; // default | custom

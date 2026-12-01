@@ -41,3 +41,25 @@ describe("buildLlm custom URL safety", () => {
     });
   });
 });
+
+
+import { providerFor } from "../src/voice/llm/resolve.js";
+
+describe("providerFor", () => {
+  it("maps null/undefined to assemblyai default", () => {
+    expect(providerFor(null)).toBe("assemblyai");
+    expect(providerFor(undefined)).toBe("assemblyai");
+  });
+
+  it("maps known providers incl. stubs", () => {
+    expect(providerFor({ provider: "assemblyai" })).toBe("assemblyai");
+    expect(providerFor({ provider: "gemini" })).toBe("gemini");
+    expect(providerFor({ provider: "grok" })).toBe("grok");
+    expect(providerFor({ provider: "cartesia" })).toBe("cartesia");
+  });
+
+  it("rejects unknown providers instead of silently downgrading", () => {
+    expect(() => providerFor({ provider: "openai" })).toThrow(/Unknown TTS provider/);
+    expect(() => providerFor({ provider: "" })).toThrow(/Unknown TTS provider/);
+  });
+});

@@ -45,6 +45,8 @@ export const assemblyaiTts1Adapter: TtsAdapter = {
       onAudio: opts.onAudio,
       onWords: opts.params.onWords as ((words: TtsWord[]) => void) | undefined,
       onError: opts.onError,
+      // preserve baseline: an unexpected close after ready is a TTS error, not silence
+      onClose: (code, reason) => opts.onError(new Error(`AssemblyAI TTS closed (${code}): ${reason}`)),
       WebSocketImpl: opts.params.WebSocketImpl as AaiTtsOpts["WebSocketImpl"] | undefined,
       wordBoundaries: p.wordBoundaries,
     };

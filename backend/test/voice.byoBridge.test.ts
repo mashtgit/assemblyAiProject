@@ -110,7 +110,7 @@ function baseDeps(overrides: Partial<BridgeDeps> = {}) {
       aaiSttMode: "balanced", aaiVoiceFocus: true, assemblyAiApiKey: "aai-key", geminiPlatformApiKey: "gemini-key",
     },
     llm: { base_url: "https://llm-gateway.assemblyai.com/v1", model: "gemini-3.6-flash", api_key: "key" },
-    ttsProvider: "assemblyai" as const, ttsModelId: "assemblyai-tts-1",
+    provider: "assemblyai" as const, modelId: "assemblyai-tts-1",
     onEnd: vi.fn((reason: string) => ttsCloses.push(`end:${reason}`)),
     openStt,
     openTts,
@@ -252,8 +252,8 @@ describe("createByoBridge", () => {
       speak: vi.fn(), whenIdle: () => Promise.resolve(), cancel: vi.fn(), close: vi.fn(),
     };
     const ctx = baseDeps({
-      ttsProvider: "gemini",
-      ttsModelId: "gemini-3.8-flash-tts",
+      provider: "gemini",
+      modelId: "gemini-3.8-flash-tts",
       agent: {
         name: "support", systemPrompt: "Sei utile.", greeting: "Ciao!",
         voice: null, languageCodes: ["it"], keyterms: [], maxDurationSeconds: 180,
@@ -1052,8 +1052,8 @@ describe("createByoBridge", () => {
 
   it("refuses a configured Gemini pipeline when the platform key is missing", async () => {
     const ctx = baseDeps({
-      ttsProvider: "gemini",
-      ttsModelId: "gemini-3.8-flash-tts",
+      provider: "gemini",
+      modelId: "gemini-3.8-flash-tts",
       config: {
         aaiStreamingHost: "streaming.assemblyai.com", aaiTtsHost: "tts.us.assemblyai.com",
         aaiSttMode: "balanced", aaiVoiceFocus: true, assemblyAiApiKey: "aai-key", geminiPlatformApiKey: "",
@@ -1079,8 +1079,8 @@ describe("createByoBridge", () => {
   it("does not end the call when Gemini TTS open/speak fails", async () => {
     let reportError: ((err: Error) => void) | undefined;
     const ctx = baseDeps({
-      ttsProvider: "gemini",
-      ttsModelId: "gemini-3.8-flash-tts",
+      provider: "gemini",
+      modelId: "gemini-3.8-flash-tts",
       openTts: vi.fn(async (opts: TtsOptions & { onError?: (err: Error) => void }) => {
         reportError = opts.onError;
         return {
@@ -1106,8 +1106,8 @@ describe("createByoBridge", () => {
     const sessions: Array<{ speak: ReturnType<typeof vi.fn>; close: ReturnType<typeof vi.fn> }> = [];
     let geminiError: ((err: Error) => void) | undefined;
     const ctx = baseDeps({
-      ttsProvider: "gemini",
-      ttsModelId: "gemini-3.8-flash-tts",
+      provider: "gemini",
+      modelId: "gemini-3.8-flash-tts",
       openTts: vi.fn(async (opts: TtsOptions & { onError?: (err: Error) => void }) => {
         opened.push(opts.provider);
         const session = {
@@ -1141,8 +1141,8 @@ describe("createByoBridge", () => {
     let geminiError: ((err: Error) => void) | undefined;
     const opened: Array<{ provider: string; language: string }> = [];
     const ctx = baseDeps({
-      ttsProvider: "gemini",
-      ttsModelId: "gemini-3.8-flash-tts",
+      provider: "gemini",
+      modelId: "gemini-3.8-flash-tts",
       agent: {
         name: "support", systemPrompt: "Ты полезный.", greeting: "Здравствуйте!",
         voice: null, languageCodes: ["ru"], keyterms: [], maxDurationSeconds: 180,
@@ -1237,5 +1237,48 @@ describe("createByoBridge", () => {
     ctx = baseDeps({ agent: { ...agent, ttsConfigId: "tts_missing" } });
     await startBridge(ctx);
     expect(ctx.openTts.mock.calls[0]?.[0]?.voice).toBe("aai-mary");
+  });
+});
+
+
+describe("Task 8: per-pipeline wiring", () => {
+  it("ttsFor passes `params`, `pipelineId`; per-pipeline voice `ttsVoices[pipelineId] ?? voice`", async () => {
+    const ctx = baseDeps({
+      params: { host: "tts.example.com", wordBoundaries: false }, // TtsConfig.params
+      pipelineId: "t1",
+      provider: "assemblyai",
+      modelId: "assemblyai-tts-1",
+      agent: { name: "s", systemPrompt: "p", greeting: "g", voice: "aai-mary", ttsVoices: { t1: "aai-eve" }, keyterms: [], languageCodes: ["en"], maxDurationSeconds: 180 },
+    });
+    await startBridge(ctx);
+    const opts = ctx.openTts.mock.calls[0]?.[0];
+    expect(opts?.params).toMatchObject({ host: "tts.example.com", wordBoundaries: false });
+    expect(opts?.pipelineId).toBe("t1");
+    expect(opts?.voice).toBe("aai-eve"); // ttsVoices[pipelineId] wins over legacy voice
+  });
+
+  it("`ttsVoices[pipelineId] ?? voice` falls back to legacy `voice`", async () => {
+    const ctx = baseDeps({
+      agent: { name: "s", systemPrompt: "p", greeting: "g", voice: "aai-mary", ttsVoices: { other: "aai-eve" }, keyterms: [], languageCodes: ["en"], maxDurationSeconds: 180 },
+    });
+    await startBridge(ctx);
+    expect(ctx.openTts.mock.calls[0]?.[0]?.voice).toBe("aai-mary");
+  });
+
+  it("appends resolved `fallbackPipeline` only when allowCrossProviderFallback", async () => {
+    const opened: string[] = [];
+    const session = { speak: vi.fn(), whenIdle: () => Promise.resolve(), cancel: vi.fn(), close: vi.fn() };
+    const ctx = baseDeps({
+      allowCrossProviderFallback: true,
+      fallbackPipelineId: "f1",
+      fallbackPipeline: { provider: "gemini", modelId: "gemini-3.8-flash-tts", params: {}, pipelineId: "f1", allowCrossProviderFallback: true, fallbackPipelineId: null },
+      openTts: vi.fn(async (opts: { provider: string }) => {
+        opened.push(opts.provider);
+        if (opts.provider === "assemblyai") throw new Error("AAI down");
+        return session;
+      }),
+    });
+    await startBridge(ctx);
+    expect(opened).toEqual(["assemblyai", "gemini"]); // explicit fallback pipeline
   });
 });

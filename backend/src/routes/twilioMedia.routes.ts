@@ -653,7 +653,14 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     }
 
     type AgentWithVoice = NonNullable<Awaited<ReturnType<typeof prisma.agent.findUnique>>> & {
-      ttsConfig: { provider: string; modelId: string; allowCrossProviderFallback?: boolean } | null;
+      ttsConfig: {
+        id?: string;
+        provider: string;
+        modelId: string;
+        params?: unknown;
+        allowCrossProviderFallback?: boolean;
+        fallbackPipelineId?: string | null;
+      } | null;
       externalLlmModel: { baseUrl: string; modelId: string; apiKeyEnc: string } | null;
     };
 
@@ -668,6 +675,41 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       const pendingAudio: string[] = [];
       let started = false;
 
+      // TTS pipeline wiring: selected pipeline, per-pipeline params + voice,
+      // cross-provider fallback resolution, platform keys.
+      const provider = providerFor(agent.ttsConfig);
+      const modelId = agent.ttsConfig?.modelId ?? "assemblyai-tts-1";
+      const params = (agent.ttsConfig?.params && typeof agent.ttsConfig.params === "object" && !Array.isArray(agent.ttsConfig.params)
+        ? agent.ttsConfig.params
+        : {}) as Record<string, unknown>;
+      const pipelineId = agent.ttsConfigId ?? "default";
+      const ttsVoices = ttsVoiceMap(agent.ttsVoices);
+      const voice = ttsVoices[pipelineId] ?? agent.voice ?? null; // resolved; byoBridge re-reads ttsVoices[pipelineId] ?? voice
+      const allowCrossProviderFallback = agent.ttsConfig?.allowCrossProviderFallback ?? false;
+      const fallbackPipelineId = allowCrossProviderFallback ? (agent.ttsConfig?.fallbackPipelineId ?? null) : null;
+      // `fallbackPipelineId` resolved -> fallback pipeline; only when allowCrossProviderFallback.
+      let fallbackPipeline: {
+        provider: ReturnType<typeof providerFor>;
+        modelId: string;
+        params: Record<string, unknown>;
+        pipelineId: string;
+        allowCrossProviderFallback: boolean;
+        fallbackPipelineId: string | null;
+      } | null = null;
+      if (fallbackPipelineId && fallbackPipelineId !== pipelineId) {
+        const fp = await prisma.ttsConfig.findUnique({ where: { id: fallbackPipelineId } });
+        if (fp) {
+          fallbackPipeline = {
+            provider: providerFor(fp),
+            modelId: fp.modelId,
+            params: (fp.params && typeof fp.params === "object" && !Array.isArray(fp.params) ? fp.params : {}) as Record<string, unknown>,
+            pipelineId: fp.id,
+            allowCrossProviderFallback,
+            fallbackPipelineId: null,
+          };
+        }
+      }
+
       const bridge = createByoBridge({
         agent: {
           name: agent.name,
@@ -677,10 +719,13 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
           languageCodes: agent.languageCodes,
           keyterms: agent.keyterms,
           maxDurationSeconds: agent.maxDurationSeconds,
-          ttsVoices: ttsVoiceMap(agent.ttsVoices),
+          ttsVoices,
           ttsConfigId: agent.ttsConfigId ?? null,
           ttsConfig: agent.ttsConfig
-            ? { allowCrossProviderFallback: agent.ttsConfig.allowCrossProviderFallback }
+            ? {
+                allowCrossProviderFallback,
+                fallbackPipelineId,
+              }
             : null,
         },
         callId,
@@ -710,8 +755,14 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
           geminiPlatformApiKeyJson: config.geminiPlatformApiKeyJson,
         },
         llm,
-        ttsProvider: providerFor(agent.ttsConfig),
-        ttsModelId: agent.ttsConfig?.modelId ?? "assemblyai-tts-1",
+        provider,
+        modelId,
+        params,
+        voice,
+        pipelineId,
+        allowCrossProviderFallback,
+        fallbackPipelineId,
+        fallbackPipeline,
         onEnd(reason) {
           void (async () => {
             try {

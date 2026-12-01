@@ -8,6 +8,8 @@ export type TtsCandidate = {
   warning?: string;
   // Optional explicit pipeline id; otherwise the agent's ttsConfigId is used.
   pipelineId?: PipelineId;
+  // Per-pipeline provider params from TtsConfig.params.
+  params?: Record<string, unknown>;
 };
 
 export type TtsRouteOptions = {
@@ -29,15 +31,17 @@ export function ttsCandidates(opts: TtsRouteOptions): TtsCandidate[] {
   return [selected];
 }
 
-// Pipeline id for per-pipeline voice: agent.ttsConfigId ?? "default".
+// Pipeline id for per-pipeline voice: candidate.pipelineId (explicit, e.g.
+// fallback pipeline) ?? selected pipeline ?? agent.ttsConfigId ?? "default".
 // Only known providers resolve to a real pipeline; anything else is "default".
 const KNOWN_PROVIDERS: readonly TtsProvider[] = ["assemblyai", "gemini", "grok", "cartesia"];
 
 export function pipelineIdFor(
   candidate: TtsCandidate,
   agent?: { ttsConfigId?: string | null },
+  selectedPipelineId?: PipelineId,
 ): PipelineId {
   const known = (KNOWN_PROVIDERS as readonly string[]).includes(candidate.provider);
   if (!known) return "default";
-  return agent?.ttsConfigId ?? candidate.pipelineId ?? "default";
+  return candidate.pipelineId ?? selectedPipelineId ?? agent?.ttsConfigId ?? "default";
 }

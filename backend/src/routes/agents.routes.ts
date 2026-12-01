@@ -9,10 +9,51 @@ import { resolveCredsForNumber } from "../twilio/resolveCreds.js";
 import { resolveClientTwilioNumber, syncAgentNumberSources } from "../agents/numberSources.js";
 import { normalizeE164, type ValidationError } from "../validators/twilio.js";
 import { TTS_MODELS, defaultVoice, isAaiTtsLanguage, isTtsProvider, normalizeVoice, type TtsProvider } from "../voice/catalog.js";
-import { greetingLanguage, ttsLanguageFor } from "../voice/language.js";
+import { greetingLanguage, resolvePipelineVoice, ttsLanguageFor } from "../voice/language.js";
 import { buildLlm, DEFAULT_GATEWAY_MODEL, providerFor } from "../voice/llm/resolve.js";
 import { verifyTtsAccess } from "../voice/tts/verify.js";
 import { getAdapter } from "../voice/tts/registry.js";
+import type { PipelineId } from "../voice/tts/shared/contract.js";
+
+// Per-pipeline voice map keyed by TtsConfig.id | "default".
+type TtsVoices = Record<PipelineId, string | null>;
+
+// `PipelineId = ttsConfig.id | "default"`. Null ttsConfigId -> "default" pipeline.
+function pipelineIdForTts(ttsConfigId: string | null | undefined): PipelineId {
+  return ttsConfigId ?? "default";
+}
+
+function readTtsVoices(raw: unknown): TtsVoices {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: TtsVoices = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (v === null) out[k] = null;
+    else if (typeof v === "string") out[k] = v;
+    else if (v === undefined) continue;
+  }
+  return out;
+}
+
+// `voice` for a pipeline: `ttsVoices[pipelineId] ?? legacy voice ?? null`.
+function voiceForPipeline(agent: { voice?: string | null; ttsVoices?: unknown }, pipelineId: PipelineId): string | null {
+  return resolvePipelineVoice({ voice: agent.voice ?? null, ttsVoices: readTtsVoices(agent.ttsVoices) }, pipelineId);
+}
+
+// Provider for a `ttsVoices` key: selected pipeline, "default" (no TtsConfig), or a TtsConfig row.
+async function providerForPipeline(
+  pipelineId: PipelineId,
+  selectedPipelineId: PipelineId,
+  selectedProvider: TtsProvider,
+): Promise<TtsProvider | null> {
+  if (pipelineId === selectedPipelineId) return selectedProvider;
+  if (pipelineId === "default") return "assemblyai";
+  try {
+    const row = await prisma.ttsConfig.findUnique({ where: { id: pipelineId } });
+    return row ? providerFor(row) : null;
+  } catch {
+    return null;
+  }
+}
 
 const FALLBACKS = new Set(["forward","agent_pool","queue","voicemail"]);
 const DIRECTIONS = new Set(["inbound","outbound"]);
@@ -139,10 +180,24 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     if (ttsConfigId && !ttsConfig) return reply.code(400).send({ error: "ttsConfig not found" });
     const provider = providerFor(ttsConfig);
     const adapter = getAdapter(provider);
-    const voice = voiceRaw === null ? null : normalizeVoice(adapter.capabilities.provider, voiceRaw);
-    if (voiceRaw !== null && voice === null) {
+    const pipelineId = pipelineIdForTts(ttsConfigId);
+    // read incoming per-pipeline voice map; per-pipeline `voice` writes into ttsVoices[pipelineId]
+    const ttsVoices = readTtsVoices(b.ttsVoices);
+    for (const [pid, pv] of Object.entries(ttsVoices)) {
+      if (pv === null) continue;
+      const pProvider = await providerForPipeline(pid, pipelineId, provider);
+      if (pProvider === null) return reply.code(400).send({ error: "ttsConfig not found" });
+      const norm = normalizeVoice(pProvider, pv);
+      if (norm === null) return reply.code(400).send({ error: `voice "${pv}" is not available for ${pProvider} TTS` });
+      ttsVoices[pid] = norm;
+    }
+    const voiceRawNorm = voiceRaw === null ? null : normalizeVoice(adapter.capabilities.provider, voiceRaw);
+    if (voiceRaw !== null && voiceRawNorm === null) {
       return reply.code(400).send({ error: `voice "${voiceRaw}" is not available for ${provider} TTS` });
     }
+    // per-pipeline `voice` writes into ttsVoices[pipelineId]; legacy `voice` synced (also set) + fallback
+    if (b.voice !== undefined) ttsVoices[pipelineId] = voiceRawNorm;
+    const voice = ttsVoices[pipelineId] ?? voiceRawNorm ?? null;
     const warnings = aaiLanguageWarnings(provider, langParse.codes);
     if (!FALLBACKS.has(fallbackStrategy)) return reply.code(400).send({ error: "fallbackStrategy invalid" });
     if (!DIRECTIONS.has(direction)) return reply.code(400).send({ error: "direction must be inbound or outbound" });
@@ -203,6 +258,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
         systemPrompt,
         greeting,
         voice,
+        ttsVoices: ttsVoices as never,
         llmMode,
         llmGatewayModelId: llmMode === "gateway" ? llmGatewayModelId : null,
         fallbackModelIds: fallbacksParse.ids,
@@ -267,14 +323,42 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
         targetProvider = "assemblyai";
       }
     }
+    // Selected pipeline for per-pipeline voice; switching pipeline keeps each pipeline's voice.
+    const selectedPipelineId = pipelineIdForTts(
+      updates.ttsConfigId !== undefined ? (updates.ttsConfigId as string | null) : (existing.ttsConfigId ?? null),
+    );
+    const currentTtsVoices = readTtsVoices((existing as { ttsVoices?: unknown }).ttsVoices);
+    // incoming full map (read + write); validated per pipeline; legacy voice stays synced + fallback
+    let ttsVoices: TtsVoices | null = null;
+    if (b.ttsVoices !== undefined) {
+      ttsVoices = { ...currentTtsVoices, ...readTtsVoices(b.ttsVoices) };
+      for (const [pid, pv] of Object.entries(ttsVoices)) {
+        if (pv === null) continue;
+        const pProvider = await providerForPipeline(pid, selectedPipelineId, targetProvider);
+        if (pProvider === null) return reply.code(400).send({ error: "ttsConfig not found" });
+        const norm = normalizeVoice(pProvider, pv);
+        if (norm === null) return reply.code(400).send({ error: `voice "${pv}" is not available for ${pProvider} TTS` });
+        ttsVoices[pid] = norm;
+      }
+    }
     if (b.voice !== undefined) {
       const raw = b.voice === null || String(b.voice).trim() === "" ? null : String(b.voice).trim();
       const v = raw === null ? null : normalizeVoice(getAdapter(targetProvider).capabilities.provider, raw);
       if (raw !== null && v === null) {
         return reply.code(400).send({ error: `voice "${raw}" is not available for ${targetProvider} TTS` });
       }
+      const base = ttsVoices ?? { ...currentTtsVoices };
+      // per-pipeline `voice` writes into ttsVoices[pipelineId]; legacy `voice` synced (also set)
+      updates.ttsVoices = { ...base, [selectedPipelineId]: v } as never;
       updates.voice = v;
+    } else if (ttsVoices !== null) {
+      updates.ttsVoices = ttsVoices as never;
+      // sync legacy `voice` to selected pipeline; explicit null -> Auto, keep existing otherwise
+      updates.voice = selectedPipelineId in ttsVoices
+        ? ttsVoices[selectedPipelineId]
+        : ((existing as { voice?: string | null }).voice ?? null);
     } else if (updates.ttsConfigId !== undefined) {
+      // switching pipeline doesn't clear per-pipeline voices; legacy `voice` re-synced + fallback
       const currentVoice = (existing as { voice?: string | null }).voice ?? null;
       if (currentVoice && !normalizeVoice(getAdapter(targetProvider).capabilities.provider, currentVoice)) {
         updates.voice = null;
@@ -493,9 +577,12 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       return reply.code(400).send({ error: "Stored TTS configuration is invalid", code: "invalid_tts_config" });
     }
     const provider = providerFor(agent.ttsConfig);
-    const voice = agent.voice ? normalizeVoice(provider, agent.voice) : null;
-    if (agent.voice && !voice) {
-      return reply.code(400).send({ error: `voice "${agent.voice}" is not available for ${provider} TTS` });
+    // Per-pipeline voice: `ttsVoices[pipelineId] ?? voice`; validated against the selected adapter.
+    const pipelineId = pipelineIdForTts(agent.ttsConfigId ?? null);
+    const rawVoice = voiceForPipeline(agent, pipelineId);
+    const voice = rawVoice ? normalizeVoice(provider, rawVoice) : null;
+    if (rawVoice && !voice) {
+      return reply.code(400).send({ error: `voice "${rawVoice}" is not available for ${provider} TTS` });
     }
 
     // "Active" must mean "will answer calls": the BYO cascade needs its platform keys.
@@ -523,6 +610,17 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
     // language. Without this, a rejected provider only hangs up on a real call.
     const probeCode = greetingLanguage(agent.languageCodes);
     const modelId = agent.ttsConfig?.modelId ?? TTS_MODELS[provider][0];
+    // `allowCrossProviderFallback`; `fallbackPipelineId` resolved -> fallback pipeline
+    // (only when allowCrossProviderFallback). Publish probes the selected pipeline only.
+    const allowCrossProviderFallback = agent.ttsConfig?.allowCrossProviderFallback ?? false;
+    let fallbackPipelineId: string | null = null;
+    if (allowCrossProviderFallback && agent.ttsConfig?.fallbackPipelineId) {
+      const fpId = agent.ttsConfig.fallbackPipelineId;
+      if (fpId !== pipelineId) {
+        const fp = await prisma.ttsConfig.findUnique({ where: { id: fpId } });
+        if (fp) fallbackPipelineId = fp.id;
+      }
+    }
     // Probe selected only; allowCrossProviderFallback adds no extra probe here.
     const probes = [{
       provider,
@@ -563,7 +661,16 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
       system_prompt: agent.systemPrompt,
       greeting: agent.greeting,
       voice,
-      tts: { provider, modelId: agent.ttsConfig?.modelId ?? "assemblyai-tts-1" },
+      ttsVoices: readTtsVoices(agent.ttsVoices),
+      tts: {
+        provider,
+        modelId,
+        pipelineId,
+        params: (agent.ttsConfig?.params ?? {}) as Record<string, unknown>,
+        voice,
+        allowCrossProviderFallback,
+        fallbackPipelineId,
+      },
       llm: {
         base_url: llm.base_url,
         model: llm.model,

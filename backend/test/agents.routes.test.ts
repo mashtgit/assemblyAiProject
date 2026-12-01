@@ -106,7 +106,7 @@ describe("POST /api/agents/:id/publish is local", () => {
         status: "active",
         publishedConfig: expect.objectContaining({
           voice: "aai-alba",
-          tts: { provider: "assemblyai", modelId: "assemblyai-tts-1" },
+          tts: expect.objectContaining({ provider: "assemblyai", modelId: "assemblyai-tts-1", pipelineId: "default", voice: "aai-alba" }),
           llm: expect.objectContaining({ model: "gemini-3.6-flash", mode: "gateway" }),
           languageCodes: [],
           keyterms: [],
@@ -786,3 +786,197 @@ function agentRowForPublish() {
     fallbackModelIds: [] as string[], circuitBreaker: false,
   };
 }
+
+
+
+describe("Task 8: per-pipeline ttsVoices + per-pipeline wiring", () => {
+  const base = { name: "A", systemPrompt: "p", greeting: "g" };
+
+  async function post(payload: Record<string, unknown>) {
+    const app = await buildApp();
+    apps.push(app);
+    return app.inject({ method: "POST", url: "/api/agents", headers: { cookie: `session=${token}` }, payload });
+  }
+
+  it("POST: `voice` writes into ttsVoices[pipelineId], legacy `voice` synced + fallback", async () => {
+    mockPrisma.ttsConfig.findUnique.mockResolvedValue({ id: "g1", provider: "gemini", modelId: "gemini-3.8-flash-tts" });
+    mockPrisma.agent.create.mockResolvedValue({ id: "a2" });
+    const res = await post({ ...base, ttsConfigId: "g1", voice: "Kore" });
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.agent.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        ttsConfigId: "g1",
+        voice: "Kore", // legacy synced
+        ttsVoices: { g1: "Kore" }, // per-pipeline keyed by pipelineId
+      }),
+    }));
+  });
+
+  it("POST: default pipeline keyed `default`", async () => {
+    mockPrisma.agent.create.mockResolvedValue({ id: "a2" });
+    const res = await post({ ...base, voice: "aai-eve" });
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.agent.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ voice: "aai-eve", ttsVoices: { default: "aai-eve" } }),
+    }));
+  });
+
+  it("POST: reads an incoming ttsVoices map; per-pipeline `voice` wins for its pipeline", async () => {
+    mockPrisma.agent.create.mockResolvedValue({ id: "a2" });
+    const res = await post({
+      ...base,
+      voice: "aai-eve",
+      ttsVoices: { default: "aai-mary" },
+    });
+    expect(res.statusCode).toBe(200);
+    const data = mockPrisma.agent.create.mock.calls[0][0].data as Record<string, unknown>;
+    expect(data.ttsVoices).toMatchObject({ default: "aai-eve" }); // per-pipeline `voice` wins
+  });
+
+  it("POST: 400 when a ttsVoices entry is invalid for its pipeline", async () => {
+    const res = await post({ ...base, ttsVoices: { default: "Kore" } }); // Gemini voice, AAI pipeline
+    expect(res.statusCode).toBe(400);
+    expect(mockPrisma.agent.create).not.toHaveBeenCalled();
+  });
+
+  it("PUT: per-pipeline `voice` writes into ttsVoices[pipelineId]; switching pipeline keeps both voices", async () => {
+    mockPrisma.agent.findFirst.mockResolvedValue({
+      id: "a1", voice: "aai-alba", ttsConfigId: null, ttsVoices: { default: "aai-alba" },
+      ttsConfig: null, callRecord: false, callTranscript: false,
+    });
+    mockPrisma.ttsConfig.findUnique.mockResolvedValue({ id: "g1", provider: "gemini", modelId: "gemini-3.8-flash-tts" });
+    mockPrisma.agent.update.mockResolvedValue({ id: "a1" });
+
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/agents/a1",
+      headers: { cookie: `session=${token}` }, payload: { ttsConfigId: "g1", voice: "Kore" },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.agent.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({
+        ttsConfigId: "g1",
+        voice: "Kore",
+        // default pipeline voice kept; gemini pipeline gets its own key
+        ttsVoices: { default: "aai-alba", g1: "Kore" },
+      }),
+    }));
+  });
+
+  it("PUT: reads + writes ttsVoices map", async () => {
+    mockPrisma.agent.findFirst.mockResolvedValue({
+      id: "a1", voice: null, ttsConfigId: null, ttsVoices: {},
+      ttsConfig: null, callRecord: false, callTranscript: false,
+    });
+    mockPrisma.agent.update.mockResolvedValue({ id: "a1" });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/agents/a1",
+      headers: { cookie: `session=${token}` }, payload: { ttsVoices: { default: "aai-eve" } },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.agent.update).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ ttsVoices: { default: "aai-eve" }, voice: "aai-eve" }),
+    }));
+  });
+
+  it("PUT: 400 when a ttsVoices entry is invalid for its pipeline", async () => {
+    mockPrisma.agent.findFirst.mockResolvedValue({
+      id: "a1", voice: null, ttsConfigId: null, ttsVoices: {},
+      ttsConfig: null, callRecord: false, callTranscript: false,
+    });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/agents/a1",
+      headers: { cookie: `session=${token}` }, payload: { ttsVoices: { default: "not-a-voice" } },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(mockPrisma.agent.update).not.toHaveBeenCalled();
+  });
+});
+
+describe("Task 8: publish per-pipeline + fallback", () => {
+  function publishRow(over: Record<string, unknown> = {}) {
+    return {
+      id: "a1", userId: "u1", name: "n", systemPrompt: "p", greeting: "g",
+      voice: null, ttsVoices: {}, ttsConfigId: null,
+      llmMode: "gateway", llmGatewayModelId: "gemini-3.6-flash", externalLlmModelId: null,
+      fallbackModelIds: [], circuitBreaker: false, ttsConfig: null,
+      languageCodes: [], keyterms: [], defaultNumber: null, reserveNumber: null,
+      maxConcurrentCalls: 1, fallbackStrategy: "forward", callRecord: false,
+      callTranscript: false, maxDurationSeconds: 180, ...over,
+    };
+  }
+
+  async function publish() {
+    const app = await buildApp();
+    apps.push(app);
+    return app.inject({ method: "POST", url: "/api/agents/a1/publish", headers: { cookie: `session=${token}` } });
+  }
+
+  it("snapshot includes pipeline id + voice + params + allowCrossProviderFallback", async () => {
+    mockPrisma.agent.findUnique.mockResolvedValue(publishRow({
+      ttsConfigId: "g1", voice: null, ttsVoices: { g1: "Kore" },
+      ttsConfig: { id: "g1", provider: "gemini", modelId: "gemini-3.8-flash-tts", params: { location: "us" }, allowCrossProviderFallback: false, fallbackPipelineId: null },
+    }));
+    mockPrisma.agent.update.mockResolvedValue({ id: "a1", status: "active" });
+    stubProbeOk();
+    const app = await buildApp({ geminiPlatformApiKey: "gemini-key" } as Partial<Config>);
+    apps.push(app);
+    const res = await app.inject({ method: "POST", url: "/api/agents/a1/publish", headers: { cookie: `session=${token}` } });
+    expect(res.statusCode).toBe(200);
+    const snapshot = (mockPrisma.agent.update.mock.calls[0][0] as { data: { publishedConfig: Record<string, unknown> } }).data.publishedConfig;
+    expect(snapshot.ttsVoices).toMatchObject({ g1: "Kore" });
+    expect(snapshot.tts).toMatchObject({
+      provider: "gemini", pipelineId: "g1", voice: "Kore", params: { location: "us" }, allowCrossProviderFallback: false, fallbackPipelineId: null,
+    });
+    expect(snapshot.voice).toBe("Kore");
+    // probes selected only
+    expect(mockVerifyTts).toHaveBeenCalledTimes(1);
+    expect(mockVerifyTts).toHaveBeenCalledWith(expect.objectContaining({ provider: "gemini", voice: "Kore", params: { location: "us" } }));
+  });
+
+  it("uses per-pipeline voice `ttsVoices[pipelineId] ?? voice`", async () => {
+    mockPrisma.agent.findUnique.mockResolvedValue(publishRow({ voice: "aai-alba", ttsVoices: { default: "aai-eve" } }));
+    mockPrisma.agent.update.mockResolvedValue({ id: "a1", status: "active" });
+    stubProbeOk();
+    const res = await publish();
+    expect(res.statusCode).toBe(200);
+    const snapshot = (mockPrisma.agent.update.mock.calls[0][0] as { data: { publishedConfig: Record<string, unknown> } }).data.publishedConfig;
+    expect(snapshot.voice).toBe("aai-eve"); // ttsVoices wins over legacy voice
+    expect(mockVerifyTts).toHaveBeenCalledWith(expect.objectContaining({ voice: "aai-eve" }));
+  });
+
+  it("`fallbackPipelineId` resolved -> fallback pipeline only when allowCrossProviderFallback", async () => {
+    const cfg = { id: "t1", provider: "assemblyai", modelId: "assemblyai-tts-1", params: null, allowCrossProviderFallback: true, fallbackPipelineId: "f1" };
+    mockPrisma.agent.findUnique.mockResolvedValue(publishRow({ ttsConfigId: "t1", ttsConfig: cfg }));
+    mockPrisma.ttsConfig.findUnique.mockResolvedValue({ id: "f1", provider: "gemini", modelId: "gemini-3.8-flash-tts", params: null });
+    mockPrisma.agent.update.mockResolvedValue({ id: "a1", status: "active" });
+    stubProbeOk();
+    const app = await buildApp({ geminiPlatformApiKey: "gemini-key" } as Partial<Config>);
+    apps.push(app);
+    const res = await app.inject({ method: "POST", url: "/api/agents/a1/publish", headers: { cookie: `session=${token}` } });
+    expect(res.statusCode).toBe(200);
+    const snapshot = (mockPrisma.agent.update.mock.calls[0][0] as { data: { publishedConfig: Record<string, unknown> } }).data.publishedConfig;
+    expect(snapshot.tts).toMatchObject({ allowCrossProviderFallback: true, fallbackPipelineId: "f1" });
+    expect(mockPrisma.ttsConfig.findUnique).toHaveBeenCalledWith({ where: { id: "f1" } });
+    expect(mockVerifyTts).toHaveBeenCalledTimes(1); // probes selected only
+  });
+
+  it("fallbackPipelineId NOT resolved when allowCrossProviderFallback=false", async () => {
+    mockPrisma.agent.findUnique.mockResolvedValue(publishRow({
+      ttsConfigId: "t1",
+      ttsConfig: { id: "t1", provider: "assemblyai", modelId: "assemblyai-tts-1", params: null, allowCrossProviderFallback: false, fallbackPipelineId: "f1" },
+    }));
+    mockPrisma.agent.update.mockResolvedValue({ id: "a1", status: "active" });
+    stubProbeOk();
+    const res = await publish();
+    expect(res.statusCode).toBe(200);
+    const snapshot = (mockPrisma.agent.update.mock.calls[0][0] as { data: { publishedConfig: Record<string, unknown> } }).data.publishedConfig;
+    expect(snapshot.tts).toMatchObject({ allowCrossProviderFallback: false, fallbackPipelineId: null });
+    expect(mockPrisma.ttsConfig.findUnique).not.toHaveBeenCalledWith({ where: { id: "f1" } });
+  });
+});

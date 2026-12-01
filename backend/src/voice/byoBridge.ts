@@ -3,11 +3,11 @@ import { MulawChunker } from "./audio.js";
 import { SentenceSplitter, sanitizeForSpeech } from "./sentence.js";
 import { chooseLanguage, detectScript, greetingLanguage, LANGUAGE_NAMES, resolvePipelineVoice, ttsLanguageFor, ttsVoiceFor } from "./language.js";
 import { connectStt, type SttSession, type SttTurn } from "./stt/aaiStt.js";
-import { openAaiTts, type AaiTts } from "./tts/aaiTts.js";
-import { openGeminiTts, type GeminiTts } from "./tts/geminiTts.js";
+import type { AaiTts } from "./tts/aaiTts.js";
+import type { GeminiTts } from "./tts/geminiTts.js";
 import { pipelineIdFor, ttsCandidates, type TtsCandidate } from "./tts/router.js";
 import { getAdapter } from "./tts/registry.js";
-import type { TtsVoiceMap } from "./tts/shared/contract.js";
+import type { PipelineId, TtsProviderParams, TtsVoiceMap } from "./tts/shared/contract.js";
 import { END_CALL_TOOL } from "./llm/tools.js";
 import { streamChat, type ChatMessage } from "./llm/chat.js";
 import { buildMessages } from "./llm/messages.js";
@@ -30,7 +30,11 @@ export type ByoAgent = {
   ttsVoices?: TtsVoiceMap | null;
   // Selected pipeline id; pipelineId = ttsConfigId ?? "default".
   ttsConfigId?: string | null;
-  ttsConfig?: { allowCrossProviderFallback?: boolean } | null;
+  ttsConfig?: {
+    allowCrossProviderFallback?: boolean;
+    fallbackPipelineId?: string | null;
+    params?: TtsProviderParams | null;
+  } | null;
 };
 
 export type BridgeSender = {
@@ -55,8 +59,17 @@ export type BridgeDeps = {
     geminiPlatformApiKeyJson?: string;
   };
   llm: ResolvedLlm;
-  ttsProvider: TtsProvider;
-  ttsModelId: string;
+  // Selected TTS pipeline. `provider` selects the adapter; `pipelineId` keys
+  // per-pipeline voice + `params`; `voice` is the resolved fallback (ttsVoices ?? voice).
+  provider: TtsProvider;
+  modelId: string;
+  params?: TtsProviderParams;
+  voice?: string | null;
+  pipelineId?: PipelineId;
+  allowCrossProviderFallback?: boolean;
+  fallbackPipelineId?: string | null;
+  // Fallback pipeline resolved from `fallbackPipelineId`; only used when allowCrossProviderFallback.
+  fallbackPipeline?: TtsPipeline | null;
   onEnd: (reason: string) => void;
   onSttBegin?: (sessionId: string) => void;
   openStt?: (opts: Parameters<typeof connectStt>[0]) => SttSession;
@@ -65,12 +78,24 @@ export type BridgeDeps = {
     modelId: string;
     language: string;
     voice: string;
+    params?: TtsProviderParams;
+    pipelineId?: PipelineId;
     onAudio: (base64Mulaw: string) => void;
     onError: (err: Error) => void;
     onRetry?: (attempt: number, status: number, delayMs: number) => void;
   }) => Promise<TtsLike>;
   chat?: typeof streamChat;
   now?: () => number;
+};
+
+// One TTS pipeline instance (TtsConfig or the implicit "default" AAI pipeline).
+export type TtsPipeline = {
+  provider: TtsProvider;
+  modelId: string;
+  params: TtsProviderParams;
+  pipelineId: PipelineId;
+  allowCrossProviderFallback: boolean;
+  fallbackPipelineId: string | null;
 };
 
 export type ByoBridge = {
@@ -128,7 +153,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
   let stt: SttSession | null = null;
   let currentLanguage = greetingLanguage(agent.languageCodes);
   let detectedCode: string | null = null;
-  let activeTtsProvider: TtsProvider = deps.ttsProvider;
+  let activeTtsProvider: TtsProvider = deps.provider;
   let activeTtsLanguage = currentLanguage;
   let agentSpeaking = false;
   let speechGeneration = 0;
@@ -185,15 +210,35 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     }
   }
 
-  async function ttsFor(language: string): Promise<TtsLike> {
-    // Selected pipeline only; no implicit cross-provider fallback. Explicit
-    // fallback stays null until fallbackPipelineId resolution lands (Task 8).
+  // Selected pipeline; allowCrossProviderFallback appends the resolved
+  // `fallbackPipeline` (from `fallbackPipelineId`), nothing else.
+  function selectedPipeline(): TtsPipeline {
+    return {
+      provider: deps.provider,
+      modelId: deps.modelId,
+      params: deps.params ?? agent.ttsConfig?.params ?? {},
+      pipelineId: deps.pipelineId ?? agent.ttsConfigId ?? "default",
+      allowCrossProviderFallback: deps.allowCrossProviderFallback ?? agent.ttsConfig?.allowCrossProviderFallback ?? false,
+      fallbackPipelineId: deps.fallbackPipelineId ?? agent.ttsConfig?.fallbackPipelineId ?? null,
+    };
+  }
+
+  async function ttsFor(language: string, pipeline: TtsPipeline = selectedPipeline()): Promise<TtsLike> {
     const candidates = ttsCandidates({
-      provider: deps.ttsProvider,
-      modelId: deps.ttsModelId,
+      provider: pipeline.provider,
+      modelId: pipeline.modelId,
       language,
-      allowCrossProviderFallback: agent.ttsConfig?.allowCrossProviderFallback ?? false,
-      fallback: null,
+      allowCrossProviderFallback: pipeline.allowCrossProviderFallback,
+      // `fallbackPipelineId` resolved to a fallback pipeline; only when allowCrossProviderFallback.
+      fallback: pipeline.allowCrossProviderFallback && (deps.fallbackPipeline ?? null)
+        ? {
+            provider: deps.fallbackPipeline!.provider,
+            modelId: deps.fallbackPipeline!.modelId,
+            language,
+            pipelineId: deps.fallbackPipeline!.pipelineId,
+            params: deps.fallbackPipeline!.params,
+          }
+        : null,
     });
     let lastError: unknown;
     const tryOpen = async (candidate: TtsCandidate): Promise<TtsLike | null> => {
@@ -211,8 +256,14 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
         ttsSessions.delete(oldKey);
       }
       const adapter = getAdapter(candidate.provider);
-      const pipelineId = pipelineIdFor(candidate, agent);
-      const voice = ttsVoiceFor(adapter, resolvePipelineVoice(agent, pipelineId), candidate.language);
+      const pipelineId = pipelineIdFor(candidate, agent, pipeline.pipelineId);
+      const voiceSource = resolvePipelineVoice(
+        { voice: deps.voice ?? agent.voice, ttsVoices: agent.ttsVoices },
+        pipelineId,
+      );
+      const voice = ttsVoiceFor(adapter, voiceSource, candidate.language);
+      // Per-pipeline provider params from TtsConfig.params; selected pipeline vs fallback.
+      const params: TtsProviderParams = candidate.params ?? pipeline.params ?? {};
       try {
         const session = deps.openTts
           ? await deps.openTts({
@@ -220,17 +271,19 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
               modelId: candidate.modelId,
               language: candidate.language,
               voice,
+              params,
+              pipelineId,
               onAudio: handleTtsAudio,
               onError: (err) => handleTtsError(candidate.provider, err),
               onRetry: handleTtsRetry,
             })
-          : await defaultOpenTts(deps, candidate, voice, handleTtsAudio,
+          : await defaultOpenTts(deps, candidate, params, voice, handleTtsAudio,
             (err) => handleTtsError(candidate.provider, err), handleTtsRetry);
         ttsSessions.set(key, session);
         activeTtsProvider = candidate.provider;
         activeTtsLanguage = candidate.language;
         log.info(
-          { callId: deps.callId, provider: candidate.provider, modelId: candidate.modelId, language: candidate.language, voice },
+          { callId: deps.callId, provider: candidate.provider, modelId: candidate.modelId, language: candidate.language, voice, pipelineId },
           "byo tts open",
         );
         return session;
@@ -512,7 +565,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
       greetingLanguage(agent.languageCodes),
       agent.languageCodes,
       text,
-      getAdapter(deps.ttsProvider),
+      getAdapter(deps.provider),
     );
     currentLanguage = decision.code;
     if (turn.languageCode && !(turn.languageCode in LANGUAGE_NAMES)) {
@@ -545,7 +598,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     async start() {
       try {
         if (!config.assemblyAiApiKey) throw new Error("ASSEMBLYAI_API_KEY missing");
-        if (deps.ttsProvider === "gemini" && !config.geminiPlatformApiKey) {
+        if (deps.provider === "gemini" && !hasGeminiKey(config, deps.params ?? {})) {
           throw new Error("GEMINI_PLATFORM_API missing");
         }
         if (!isAaiGateway(deps.llm.base_url)) await assertPublicHttpsUrl(deps.llm.base_url);
@@ -601,7 +654,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
           maxTimer = setTimeout(() => teardown("max-duration"), maxDur * 1000);
           maxTimer.unref?.();
         }
-        log.info({ callId: deps.callId, language: currentLanguage, ttsProvider: deps.ttsProvider }, "byo bridge started");
+        log.info({ callId: deps.callId, language: currentLanguage, ttsProvider: deps.provider, pipelineId: selectedPipeline().pipelineId }, "byo bridge started");
       } catch (err) {
         teardown("start-error");
         throw err;
@@ -623,46 +676,61 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
   };
 }
 
+
+
 // Real providers; tests inject `openTts` instead.
 async function defaultOpenTts(
   deps: BridgeDeps,
   candidate: TtsCandidate,
+  params: TtsProviderParams,
   voice: string,
   onAudio: (base64Mulaw: string) => void,
   onError: (err: Error) => void,
   onRetry: (attempt: number, status: number, delayMs: number) => void,
 ): Promise<TtsLike> {
-  if (candidate.provider === "gemini") {
-    // Use service account credentials from GEMINI_PLATFORM_API if available,
-    // otherwise fall back to bare API key for backward compatibility.
-    const credentials = deps.config.geminiPlatformApiKeyJson
-      ? JSON.parse(deps.config.geminiPlatformApiKeyJson)
-      : undefined;
-    return openGeminiTts({
-      credentials: credentials
-        ? {
-            client_email: credentials.client_email,
-            private_key: credentials.private_key,
-          }
-        : undefined,
-      projectId: credentials?.project_id,
-      // Bare API key fallback only when no service-account JSON was provided.
-      apiKey: credentials ? undefined : (deps.config.geminiPlatformApiKey || undefined),
-      model: candidate.modelId,
-      voice,
-      onAudio,
-      onError,
-      onRetry,
-    });
-  }
-  const { language: aaiLanguage } = ttsLanguageFor("assemblyai", candidate.language);
-  return openAaiTts({
-    host: deps.config.aaiTtsHost,
-    apiKey: deps.config.assemblyAiApiKey,
+  const adapter = getAdapter(candidate.provider);
+  const adapterParams = mergeProviderKeys(deps, candidate.provider, params);
+  const language = ttsLanguageFor(adapter, candidate.language).language;
+  const session = await adapter.open({
+    provider: candidate.provider,
+    modelId: candidate.modelId,
+    language,
     voice,
-    language: aaiLanguage,
+    params: adapterParams,
     onAudio,
     onError,
-    onClose: (code, reason) => onError(new Error(`AssemblyAI TTS closed (${code}): ${reason}`)),
+    onRetry,
   });
+  return session as TtsLike;
+}
+
+// Per-pipeline key isolation + `TtsConfig.params`: caller-supplied keys win;
+// platform keys (AssemblyAI key / GEMINI_PLATFORM_API / aaiTtsHost) fill gaps.
+// AssemblyAI keys never reach Gemini and vice versa.
+function mergeProviderKeys(
+  deps: BridgeDeps,
+  provider: TtsProvider,
+  params: TtsProviderParams,
+): TtsProviderParams {
+  const out: TtsProviderParams = { ...params };
+  if (provider === "assemblyai") {
+    if (out.apiKey === undefined && deps.config.assemblyAiApiKey) out.apiKey = deps.config.assemblyAiApiKey;
+    if (out.host === undefined && out.aaiTtsHost === undefined && deps.config.aaiTtsHost) out.host = deps.config.aaiTtsHost;
+  }
+  if (provider === "gemini") {
+    const hasKey = out.GEMINI_PLATFORM_API ?? out.geminiPlatformApiKeyJson ?? out.geminiPlatformApiKey ?? out.apiKey ?? out.credentials;
+    if (hasKey === undefined || hasKey === null || hasKey === "") {
+      if (deps.config.geminiPlatformApiKeyJson) out.GEMINI_PLATFORM_API = deps.config.geminiPlatformApiKeyJson;
+      else if (deps.config.geminiPlatformApiKey) out.geminiPlatformApiKey = deps.config.geminiPlatformApiKey;
+    }
+  }
+  return out;
+}
+
+function hasGeminiKey(
+  config: BridgeDeps["config"],
+  params: TtsProviderParams,
+): boolean {
+  if (config.geminiPlatformApiKey || config.geminiPlatformApiKeyJson) return true;
+  return Boolean(params.GEMINI_PLATFORM_API ?? params.geminiPlatformApiKeyJson ?? params.geminiPlatformApiKey ?? params.apiKey ?? params.credentials);
 }

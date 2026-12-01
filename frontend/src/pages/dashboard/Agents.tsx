@@ -44,7 +44,7 @@ export default function Agents() {
   const [models, setModels] = useState<{ id: string; name: string; modelId: string }[]>([]);
   const [gatewayModels, setGatewayModels] = useState<{ modelId: string; name: string }[]>([]);
   const [ttsConfigs, setTtsConfigs] = useState<TtsConfig[]>([]);
-  const [flavorVoices, setFlavorVoices] = useState<Record<TtsProvider, { id: string; name: string }[]>>({ assemblyai: [], gemini: [] });
+  const [flavorVoices, setFlavorVoices] = useState<Partial<Record<TtsProvider, { id: string; name: string }[]>>>({});
   const [aaiLanguages, setAaiLanguages] = useState<string[]>([]);
   const [err, setErr] = useState("");
   const [loading, setLoading] = useState(true);
@@ -56,7 +56,8 @@ export default function Agents() {
   const [name, setName] = useState("");
   const [greeting, setGreeting] = useState("");
   const [prompt, setPrompt] = useState("");
-  const [voice, setVoice] = useState(""); // "" = Auto
+  const [voice, setVoice] = useState(""); // legacy single voice (kept synced for back-compat); per-pipeline voice lives in ttsVoices
+  const [ttsVoices, setTtsVoices] = useState<Record<string, string>>({}); // per-pipeline voice keyed by TtsConfig.id | "default"
   const [ttsConfigId, setTtsConfigId] = useState("");
   const [languageCodes, setLanguageCodes] = useState<string[]>([]);
   const [keyterms, setKeyterms] = useState("");
@@ -135,6 +136,14 @@ export default function Agents() {
     setGreeting(a.greeting);
     setPrompt(a.systemPrompt);
     setVoice(a.voice ?? "");
+    // per-pipeline voice map; keep legacy `voice` readable too
+    const pv = a.ttsVoices ?? {};
+    const seed: Record<string, string> = {};
+    for (const [k, v] of Object.entries(pv)) if (typeof v === "string" && v) seed[k] = v;
+    // read legacy `voice` too; per-pipeline entry for the current pipeline wins
+    const pid = a.ttsConfigId || "default";
+    if (a.voice && !seed[pid]) seed[pid] = a.voice;
+    setTtsVoices(seed);
     setTtsConfigId(a.ttsConfigId ?? "");
     setLanguageCodes(a.languageCodes ?? []);
     setKeyterms((a.keyterms ?? []).join(", "));
@@ -160,7 +169,7 @@ export default function Agents() {
   function resetForm() {
     setName(""); setGreeting(""); setPrompt("");
     setDefaultNumberId(""); setTwilioNumber(""); setReserveNumberId("");
-    setVoice(""); setTtsConfigId(""); setLanguageCodes([]); setKeyterms(""); setLlmValue("");
+    setVoice(""); setTtsVoices({}); setTtsConfigId(""); setLanguageCodes([]); setKeyterms(""); setLlmValue("");
     setFallbackModelIds([]); setCircuitBreaker(false);
     setMaxConcurrent(1); setMaxDuration(180); setFallback("forward"); setCallRecord(false); setCallTranscript(false);
     setDirection("inbound"); setClientNumber(""); setScenario("your_twilio");
@@ -187,7 +196,10 @@ export default function Agents() {
         name: name.trim(),
         greeting: greeting.trim(),
         systemPrompt: prompt.trim(),
-        voice: voice || null,
+        voice: pipelineVoice || voice || null,
+        ttsVoices: Object.fromEntries(
+          Object.entries(ttsVoices).map(([k, v]) => [k, v || null]),
+        ),
         ttsConfigId: ttsConfigId || null,
         languageCodes,
         keyterms: keyterms.split(/[,\n]/).map((s) => s.trim()).filter(Boolean),
@@ -315,9 +327,14 @@ export default function Agents() {
   const forwardNumber = pool.find((n) => n.id === forwardPoolId)?.phoneNumber ?? editingAgent?.defaultNumber?.phoneNumber ?? "";
   const poolOptions = pool.filter((n) => n.status === "free" || n.mine);
   const pickedCarrier = carriers.find((c) => c.carrier === carrierPick) ?? null;
-  const tts = ttsConfigs.find((c) => c.id === ttsConfigId) ?? null;
+  // Stubs (grok/cartesia) are never listed/selectable; backend has no stub rows.
+  const selectableTtsConfigs = ttsConfigs.filter((c) => c.provider !== "grok" && c.provider !== "cartesia");
+  const tts = selectableTtsConfigs.find((c) => c.id === ttsConfigId) ?? null;
   const provider: TtsProvider = tts?.provider ?? "assemblyai";
   const providerVoices = flavorVoices[provider] ?? [];
+  // pipeline id keys per-pipeline voice; default pipeline keyed "default"
+  const voicePipelineId = ttsConfigId || "default";
+  const pipelineVoice = ttsVoices[voicePipelineId] ?? "";
   const unsupportedLanguages = provider === "assemblyai" && aaiLanguages.length > 0
     ? languageCodes.filter((c) => !aaiLanguages.includes(c))
     : [];
@@ -398,23 +415,29 @@ export default function Agents() {
             <label className="block text-sm font-medium mb-1">Voice pipeline</label>
             <select
               value={ttsConfigId}
-              onChange={(e) => { setTtsConfigId(e.target.value); setVoice(""); }}
+              onChange={(e) => setTtsConfigId(e.target.value)}
               className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm"
             >
-              {ttsConfigs.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.modelId})</option>)}
+              <option value="">Default (AssemblyAI TTS-1)</option>
+              {selectableTtsConfigs.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.modelId})</option>)}
             </select>
             <p className="text-xs text-slate-400 mt-1">
               {provider === "gemini"
                 ? "Gemini TTS speaks all languages, but the reply text is sent to Google for synthesis."
-                : "AssemblyAI TTS-1 speaks en/es/de/fr/it/pt only — no Russian or Arabic."}
+                : "AssemblyAI TTS-1 speaks en/es/de/fr/it/pt only - no Russian or Arabic."}
             </p>
           </div>
           <div className="min-w-[180px] flex-1">
             <label className="block text-sm font-medium mb-1">Voice</label>
-            <select value={voice} onChange={(e) => setVoice(e.target.value)} className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm">
-              <option value="">Auto — pick a native voice per language</option>
-              {voice && !providerVoices.some((v) => v.id === voice) && (
-                <option value={voice}>{voice} (unavailable for this pipeline)</option>
+            {/* per-pipeline voice; switching pipeline keeps each pipeline's own voice */}
+            <select
+              value={pipelineVoice}
+              onChange={(e) => { const v = e.target.value; setTtsVoices((m) => ({ ...m, [voicePipelineId]: v })); setVoice(v); }}
+              className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm"
+            >
+              <option value="">Auto - pick a native voice per language</option>
+              {pipelineVoice && !providerVoices.some((v) => v.id === pipelineVoice) && (
+                <option value={pipelineVoice}>{pipelineVoice} (unavailable for this pipeline)</option>
               )}
               {providerVoices.map((v) => <option key={v.id} value={v.id}>{v.name}</option>)}
             </select>

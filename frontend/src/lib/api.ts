@@ -150,14 +150,23 @@ export type TtsConfig = {
   name: string;
   provider: TtsProvider;
   modelId: string;
+  // provider-specific extras (Json); validated per adapter. Key material never exposed by /api/tts-configs reads.
+  params?: Record<string, unknown> | null;
+  allowCrossProviderFallback?: boolean;
+  fallbackPipelineId?: string | null;
 };
+
+// Pipeline id keying per-pipeline voice in Agent.ttsVoices: TtsConfig.id | "default".
+export type PipelineId = string;
+export type TtsVoices = Record<PipelineId, string | null>;
 
 export type Agent = {
   id: string;
   name: string;
   direction: string; // inbound | outbound
   clientNumber: string | null; // real number of the client ("Main" scenario)
-  voice: string | null; // null = Auto (language-native default)
+  voice: string | null; // legacy fallback; null = Auto (language-native default)
+  ttsVoices?: TtsVoices; // per-pipeline voice keyed by TtsConfig.id | "default"
   ttsConfigId: string | null;
   ttsConfig?: TtsConfig | null;
   languageCodes: string[];

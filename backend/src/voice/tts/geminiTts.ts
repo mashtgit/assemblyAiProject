@@ -62,7 +62,7 @@ export function geminiStreamError(evt: Record<string, unknown>): string | null {
   return String(error?.message ?? evt.message ?? error?.code ?? evt.code ?? evt.event_type ?? "Gemini TTS error");
 }
 
-type GeminiTtsOpts = {
+export type GeminiTtsOpts = {
   // Service account credentials from GEMINI_PLATFORM_API -> Gemini Enterprise (Vertex), no API key.
   credentials?: {
     client_email: string;

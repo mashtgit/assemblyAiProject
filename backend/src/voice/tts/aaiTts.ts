@@ -9,7 +9,7 @@ export type AaiTts = {
   close(): void;
 };
 
-type AaiTtsOpts = {
+export type AaiTtsOpts = {
   host: string;
   apiKey: string;
   voice: string;

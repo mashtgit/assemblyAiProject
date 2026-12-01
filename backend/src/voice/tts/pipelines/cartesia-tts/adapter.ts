@@ -24,5 +24,4 @@ export const cartesiaTtsAdapter: TtsAdapter = {
   },
 };
 
-// No re-exports — stub has no verify or real implementation
 export type { CartesiaTtsParams } from "./params.js";

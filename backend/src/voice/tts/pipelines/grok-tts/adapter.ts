@@ -24,5 +24,4 @@ export const grokTtsAdapter: TtsAdapter = {
   },
 };
 
-// No re-exports — stub has no verify or real implementation
 export type { GrokTtsParams } from "./params.js";

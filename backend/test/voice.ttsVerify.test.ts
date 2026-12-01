@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { verifyTtsAccess } from "../src/voice/tts/verify.js";
 
+vi.mock("google-auth-library", () => ({
+  GoogleAuth: class {
+    async getClient() {
+      return { async getAccessToken() { return { token: "test-token" }; } };
+    }
+  },
+}));
+
 type Handler = (...args: unknown[]) => void;
 
 class FakeWs {
@@ -76,6 +84,7 @@ describe("verifyTtsAccess", () => {
   });
   afterEach(() => {
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   it("throws an actionable error on Gemini 401, including modelId and status", async () => {
@@ -168,5 +177,76 @@ describe("verifyTtsAccess", () => {
     ws.emit("message", Buffer.from(JSON.stringify({ type: "Begin" })));
     await expect(promise).resolves.toBeUndefined();
     expect(JSON.parse(String(ws.sent.at(-1)))).toEqual({ type: "Terminate" });
+  });
+
+  it("probes Gemini Vertex (service account) generateContent and requires audio", async () => {
+    const encoder = new TextEncoder();
+    const sse = `data: ${JSON.stringify({
+      candidates: [{ content: { parts: [{ inlineData: { data: "AA==", mimeType: "audio/mulaw" } }] } }],
+    })}\n\n`;
+    const fetchMock = vi.fn(async () => new Response(
+      new ReadableStream({ start(c) { c.enqueue(encoder.encode(sse)); c.close(); } }),
+      { status: 200, headers: { "content-type": "text/event-stream" } },
+    ));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await expect(verifyTtsAccess({
+      provider: "gemini",
+      modelId: "gemini-3.8-flash-tts",
+      voice: "Kore",
+      language: "English",
+      aaiHost: "tts.us.assemblyai.com",
+      credentials: { client_email: "sa@example.iam.gserviceaccount.com", private_key: "key" },
+      projectId: "test-project",
+    })).resolves.toBeUndefined();
+
+    const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+    expect(url).toContain("projects/test-project");
+    expect(url).toContain(":streamGenerateContent");
+    expect((init.headers as Record<string, string>).authorization).toBe("Bearer test-token");
+    expect(JSON.parse(String(init.body))).toMatchObject({
+      generationConfig: { responseModalities: ["AUDIO"] },
+    });
+    // Vertex mode must not fall back to the direct Gemini API.
+    expect(fetchMock.mock.calls.some((c) => String(c[0]).includes("generativelanguage.googleapis.com"))).toBe(false);
+  });
+
+  it("throws not implemented for the grok stub, with no cross-provider probe", async () => {
+    const fetchImpl = vi.fn() as unknown as typeof fetch;
+    await expect(verifyTtsAccess({
+      provider: "grok", modelId: "grok-tts", voice: "", language: "en",
+      aaiHost: "tts.us.assemblyai.com", fetchImpl, WebSocketImpl: FakeWs as never,
+    })).rejects.toThrow(/not implemented/i);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(FakeWs.instances).toHaveLength(0);
+  });
+
+  it("throws not implemented for the cartesia stub, with no cross-provider probe", async () => {
+    const fetchImpl = vi.fn() as unknown as typeof fetch;
+    await expect(verifyTtsAccess({
+      provider: "cartesia", modelId: "cartesia", voice: "", language: "en",
+      aaiHost: "tts.us.assemblyai.com", fetchImpl, WebSocketImpl: FakeWs as never,
+    })).rejects.toThrow(/not implemented/i);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(FakeWs.instances).toHaveLength(0);
+  });
+
+  it("does not cross: assemblyai probe never touches Gemini and vice versa", async () => {
+    // AssemblyAI selected: no Gemini HTTP call is made.
+    const aaiFetch = vi.fn() as unknown as typeof fetch;
+    const promise = verifyTtsAccess({ ...AAI, fetchImpl: aaiFetch });
+    const ws = FakeWs.instances.at(-1)!;
+    ws.readyState = 1;
+    ws.emit("message", Buffer.from(JSON.stringify({ type: "Begin" })));
+    await expect(promise).resolves.toBeUndefined();
+    expect(aaiFetch).not.toHaveBeenCalled();
+
+    // Gemini selected: no AssemblyAI WebSocket is opened.
+    FakeWs.instances = [];
+    const fetchImpl = vi.fn(async () => new Response(sseStream([
+      JSON.stringify({ event_type: "step.delta", delta: { type: "audio", data: "AA==" } }),
+    ]))) as unknown as typeof fetch;
+    await expect(verifyTtsAccess({ ...GEMINI, fetchImpl })).resolves.toBeUndefined();
+    expect(FakeWs.instances).toHaveLength(0);
   });
 });

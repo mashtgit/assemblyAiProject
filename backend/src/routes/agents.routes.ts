@@ -549,6 +549,7 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
             ? { client_email: geminiJson.client_email, private_key: geminiJson.private_key }
             : undefined,
           projectId: target.provider === "gemini" ? geminiJson?.project_id : undefined,
+          params: (agent.ttsConfig?.params ?? {}) as Record<string, unknown>,
         });
       }
     } catch (err) {

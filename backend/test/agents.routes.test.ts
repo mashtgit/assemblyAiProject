@@ -177,6 +177,41 @@ describe("POST /api/agents/:id/publish is local", () => {
     expect(probes.some((p) => p.provider === "gemini")).toBe(false);
   });
 
+  it("passes TtsConfig.params to verifyTtsAccess, defaulting to {}", async () => {
+    const row = {
+      ...agentRowForPublish(),
+      ttsConfig: { provider: "assemblyai", modelId: "assemblyai-tts-1", params: { location: "us", style: "warm" } },
+    };
+    mockPrisma.agent.findUnique.mockResolvedValue(row);
+    mockPrisma.agent.update.mockImplementation(async ({ data }: never) => ({ ...row, ...(data as object) }));
+    stubProbeOk();
+
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/agents/a1/publish",
+      headers: { cookie: `session=${token}` },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(mockVerifyTts).toHaveBeenCalledWith(expect.objectContaining({ params: { location: "us", style: "warm" } }));
+  });
+
+  it("passes empty params to verifyTtsAccess when TtsConfig has none", async () => {
+    const row = { ...agentRowForPublish(), ttsConfig: { provider: "assemblyai", modelId: "assemblyai-tts-1" } };
+    mockPrisma.agent.findUnique.mockResolvedValue(row);
+    mockPrisma.agent.update.mockImplementation(async ({ data }: never) => ({ ...row, ...(data as object) }));
+    stubProbeOk();
+
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/agents/a1/publish",
+      headers: { cookie: `session=${token}` },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(mockVerifyTts).toHaveBeenCalledWith(expect.objectContaining({ params: {} }));
+  });
+
   it("400s with the probe error when TTS is broken, without activating", async () => {
     mockPrisma.agent.findUnique.mockResolvedValue(agentRow);
     stubProbeOk();

@@ -543,7 +543,8 @@ describe("createByoBridge", () => {
     const entry = log.mock.calls.find((c) => c[1] === "byo llm messages")?.[0];
     expect(entry).toMatchObject({ callId: "call-1", turnOrder: 1, languageCode: "ru" });
     expect(entry.systemMessage).toContain("If that language is unclear, reply in English.");
-    expect(entry.systemMessage).toMatch(/You can reply in any of the supported listed languages\.$/);
+    expect(entry.systemMessage).toContain("You can reply in any of the supported listed languages.");
+    expect(entry.systemMessage).toMatch(/Put the tag first, before any words\.$/);
     expect(entry.systemMessage.indexOf("Current UTC date/time:")).toBeLessThan(entry.systemMessage.indexOf("If that language is unclear, reply in English."));
     expect(typeof entry.historyMessages).toBe("number");
   });
@@ -1345,6 +1346,55 @@ describe("Task 9: answer-language -> adapter languageMode", () => {
     expect(ctx.ttsSpeaks.filter((s) => s.text.includes("Минск") || s.text.includes("столицей"))).toEqual([]);
     expect(ctx.ttsSpeaks.filter((s) => s.text === fallback)).toHaveLength(1);
     expect(ctx.openTts.mock.calls.every((c) => c[0]?.provider === "assemblyai")).toBe(true);
+  });
+
+  it("pipeline 1: leading language tag selects the pinned TTS session and is never spoken", async () => {
+    const ctx = baseDeps({
+      provider: "assemblyai",
+      modelId: "assemblyai-tts-1",
+      agent: { name: "s", systemPrompt: "p", greeting: "g", keyterms: [], languageCodes: [], maxDurationSeconds: 180 },
+    });
+    // STT mislabels German as Russian (confidence 1.0) but the model obeys the tag contract
+    ctx.llmEvents.push({ type: "text", text: "[de] " }, { type: "text", text: "Heute ist Mittwoch. " }, { type: "done" });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    emitTurn(stt, "Welcher Tag ist heute?", "ru");
+    await vi.waitFor(() => expect(ctx.openTts.mock.calls.some((c) => c[0]?.language === "de")).toBe(true));
+    await vi.waitFor(() => expect(ctx.ttsSpeaks.some((s) => s.language === "de" && s.text === "Heute ist Mittwoch.")).toBe(true));
+    expect(ctx.ttsSpeaks.some((s) => s.text.includes("[de]"))).toBe(false);
+    expect(ctx.chatMessages[0][0].content).toContain("Start your reply with the language tag");
+  });
+
+  it("pipeline 1: a tag split across streamed chunks is still recognized", async () => {
+    const ctx = baseDeps({
+      provider: "assemblyai",
+      modelId: "assemblyai-tts-1",
+      agent: { name: "s", systemPrompt: "p", greeting: "g", keyterms: [], languageCodes: [], maxDurationSeconds: 180 },
+    });
+    ctx.llmEvents.push({ type: "text", text: "[" }, { type: "text", text: "d" }, { type: "text", text: "e] Guten Tag. " }, { type: "done" });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    emitTurn(stt, "Hallo", "en");
+    await vi.waitFor(() => expect(ctx.ttsSpeaks.some((s) => s.language === "de" && s.text === "Guten Tag.")).toBe(true));
+    expect(ctx.ttsSpeaks.some((s) => s.text.includes("[d"))).toBe(false);
+  });
+
+  it("pipeline 1: invalid tag falls back to the speakability check", async () => {
+    const ctx = baseDeps({
+      provider: "assemblyai",
+      modelId: "assemblyai-tts-1",
+      agent: { name: "s", systemPrompt: "p", greeting: "g", keyterms: [], languageCodes: [], maxDurationSeconds: 180 },
+    });
+    ctx.llmEvents.push({ type: "text", text: "[ru] Привет. " }, { type: "done" });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    emitTurn(stt, "privet", "ru");
+    const fallback = "Sorry, I don't have a voice for that language yet — I can continue in English.";
+    await vi.waitFor(() => expect(ctx.ttsSpeaks.some((s) => s.text === fallback)).toBe(true));
+    expect(ctx.ttsSpeaks.some((s) => s.text.includes("[ru]"))).toBe(false);
   });
 
   it("pipeline-1 guard does not replace a valid English translation for a Russian caller", async () => {

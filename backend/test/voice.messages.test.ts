@@ -165,6 +165,15 @@ describe("buildMessages", () => {
     expect(content).not.toContain("Reply in the language the caller actually used");
   });
 
+  it("pipeline 1: asks the model to declare the reply language as a leading tag", () => {
+    const content = buildMessages("prompt", [], "ru", new Date("2026-12-02T11:08:00Z"), {
+      answerLanguages: ["en", "es", "de", "fr", "it", "pt"],
+      answerFallbackLanguage: "en",
+    })[0].content;
+    expect(content).toContain("Start your reply with the language tag for the language you use: [en], [es], [de], [fr], [it] or [pt].");
+    expect(content).toContain("Put the tag first, before any words.");
+  });
+
   it("pipeline 2 (Gemini): no answerLanguages -> instruction unchanged", () => {
     const content = buildMessages("prompt", [], "ru", new Date("2026-12-02T11:08:00Z"), {
       detectedCode: "ru",

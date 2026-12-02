@@ -65,6 +65,14 @@ export function buildMessages(
     answerMode
       ? "You can reply in any of the supported listed languages."
       : "Never claim you only speak one language; you can reply in any language.",
+    // pipeline 1: declare the actual reply language up front so the pinned TTS
+    // session can be opened on it before any text is spoken.
+    ...(answerMode
+      ? [
+          "Start your reply with the language tag for the language you use: [en], [es], [de], [fr], [it] or [pt].",
+          "Put the tag first, before any words.",
+        ]
+      : []),
   ];
   const instruction = sentences.join(" ");
   const clock = `Current UTC date/time: ${now.toISOString()}.`;

@@ -445,6 +445,8 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     // pipeline-1 guard: the pinned adapter cannot speak the answer language,
     // so raw text would be read as garbage; a fallback phrase is spoken instead.
     let answerNotSpeakable = false;
+    // pipeline 1: language declared by the model in the leading [xx] tag
+    let declaredLanguage: string | null = null;
     const TTS_MISMATCH_PHRASE =
       "Sorry, I don't have a voice for that language yet — I can continue in English.";
 
@@ -455,9 +457,15 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
       if (answerTracked) return false;
       answerTracked = true;
       const spoken = sanitizeForSpeech(sentence);
-      answerLang = answerLanguage(spoken, routeLanguage, agent.languageCodes, adapter);
-      const ttsInfo = ttsLanguageFor(adapter, answerLang);
-      ttsLang = ttsInfo.fellBack ? "en" : answerLang;
+      if (declaredLanguage && adapter.capabilities.canSpeak(declaredLanguage)) {
+        // The model's own declaration wins: it describes the text it actually wrote.
+        answerLang = declaredLanguage;
+        ttsLang = declaredLanguage;
+      } else {
+        answerLang = answerLanguage(spoken, routeLanguage, agent.languageCodes, adapter);
+        const ttsInfo = ttsLanguageFor(adapter, answerLang);
+        ttsLang = ttsInfo.fellBack ? "en" : answerLang;
+      }
       // Only a DECISIVE non-Latin script proves the model ignored the output
       // contract. Ambiguous Latin (English/Italian/...) keeps the route and must
       // NOT trigger the fallback — that would replace a valid translated reply.
@@ -515,6 +523,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
 
     try {
       const chat = deps.chat ?? streamChat;
+      const answerLanguages = answerSupportedLanguages(adapter, agent.languageCodes);
       const messages = buildMessages(
         systemPrompt,
         history,
@@ -524,7 +533,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
           detectedCode: hint,
           supportedCodes: agent.languageCodes,
           // pipeline-1 output contract: pinned adapter languages only (Gemini/auto -> none)
-          answerLanguages: answerSupportedLanguages(adapter, agent.languageCodes),
+          answerLanguages,
           answerFallbackLanguage: "en",
         },
       );
@@ -535,6 +544,8 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
         systemMessage: messages[0].content,
         historyMessages: messages.length - 1,
       }, "byo llm messages");
+      let tagBuffer = "";
+      let tagChecked = answerLanguages.length === 0;
       for await (const event of chat({
         llm: deps.llm,
         messages,
@@ -545,8 +556,28 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
       })) {
         if (firstTokenAt === 0) firstTokenAt = (deps.now ?? Date.now)();
         if (event.type === "text") {
-          answer += event.text;
-          for (const sentence of splitter.push(event.text)) {
+          let text = event.text;
+          // pipeline 1: the model declares the actual reply language as a leading
+          // [xx] tag; strip it before speech/history and use it for the pinned
+          // TTS session. A tag split across streamed chunks is buffered.
+          if (!tagChecked) {
+            tagBuffer += text;
+            const tag = tagBuffer.match(/^\[(en|es|de|fr|it|pt)\]/i);
+            if (tag) {
+              declaredLanguage = tag[1].toLowerCase();
+              tagChecked = true;
+              text = tagBuffer.slice(tag[0].length);
+              tagBuffer = "";
+            } else if (tagBuffer.length >= 4) {
+              tagChecked = true;
+              text = tagBuffer;
+              tagBuffer = "";
+            } else {
+              continue;
+            }
+          }
+          answer += text;
+          for (const sentence of splitter.push(text)) {
             await emitSentence(sentence);
           }
         } else if (event.type === "tool_call" && event.name === "end_call") {

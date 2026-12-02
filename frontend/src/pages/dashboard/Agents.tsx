@@ -135,14 +135,12 @@ export default function Agents() {
     setName(a.name);
     setGreeting(a.greeting);
     setPrompt(a.systemPrompt);
-    setVoice(a.voice ?? "");
+    setVoice("");
     // per-pipeline voice map; keep legacy `voice` readable too
     const pv = a.ttsVoices ?? {};
     const seed: Record<string, string> = {};
     for (const [k, v] of Object.entries(pv)) if (typeof v === "string" && v) seed[k] = v;
-    // read legacy `voice` too; per-pipeline entry for the current pipeline wins
-    const pid = a.ttsConfigId || "default";
-    if (a.voice && !seed[pid]) seed[pid] = a.voice;
+    // read per-pipeline voices (legacy `voice` column dropped; migration backfilled ttsVoices)
     setTtsVoices(seed);
     setTtsConfigId(a.ttsConfigId ?? "");
     setLanguageCodes(a.languageCodes ?? []);
@@ -283,7 +281,7 @@ export default function Agents() {
         name: full.name,
         system_prompt: full.systemPrompt,
         greeting: full.greeting,
-        voice: full.voice,
+        voice: full.ttsVoices?.[full.ttsConfigId || "default"] ?? null,
         tts: {
           provider: full.ttsConfig?.provider ?? "assemblyai",
           modelId: full.ttsConfig?.modelId ?? "assemblyai-tts-1",
@@ -328,7 +326,8 @@ export default function Agents() {
   const poolOptions = pool.filter((n) => n.status === "free" || n.mine);
   const pickedCarrier = carriers.find((c) => c.carrier === carrierPick) ?? null;
   // Stubs (grok/cartesia) are never listed/selectable; backend has no stub rows.
-  const selectableTtsConfigs = ttsConfigs.filter((c) => c.provider !== "grok" && c.provider !== "cartesia");
+  // hide the seeded "default" AAI row (duplicate of the built-in Default option); keep it visible only if an agent is already pointed at it
+  const selectableTtsConfigs = ttsConfigs.filter((c) => c.provider !== "grok" && c.provider !== "cartesia" && (c.type !== "default" || c.id === ttsConfigId));
   const tts = selectableTtsConfigs.find((c) => c.id === ttsConfigId) ?? null;
   const provider: TtsProvider = tts?.provider ?? "assemblyai";
   const providerVoices = flavorVoices[provider] ?? [];
@@ -372,7 +371,7 @@ export default function Agents() {
                   <tr key={a.id} className="border-t border-slate-100">
                     <td className="px-4 py-2 font-medium">{a.name}</td>
                     <td className="px-4 py-2"><span className={`inline-flex px-2 py-0.5 rounded-full text-xs ${a.direction === "outbound" ? "bg-amber-50 text-amber-700" : "bg-emerald-50 text-emerald-700"}`}>{a.direction ?? "inbound"}</span></td>
-                    <td className="px-4 py-2"><span className="inline-flex px-2 py-0.5 rounded bg-slate-100 text-xs">{a.voice ?? "Auto"}</span></td>
+                    <td className="px-4 py-2"><span className="inline-flex px-2 py-0.5 rounded bg-slate-100 text-xs">{a.ttsVoices?.[a.ttsConfigId || "default"] ?? "Auto"}</span></td>
                     <td className="px-4 py-2">
                       <span className={`inline-flex px-2 py-0.5 rounded-full text-xs ${a.status === "active" ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-600"}`}>{a.status}</span>
                     </td>

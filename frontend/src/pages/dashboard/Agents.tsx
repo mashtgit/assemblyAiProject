@@ -45,7 +45,6 @@ export default function Agents() {
   const [gatewayModels, setGatewayModels] = useState<{ modelId: string; name: string }[]>([]);
   const [ttsConfigs, setTtsConfigs] = useState<TtsConfig[]>([]);
   const [flavorVoices, setFlavorVoices] = useState<Partial<Record<TtsProvider, { id: string; name: string }[]>>>({});
-  const [aaiLanguages, setAaiLanguages] = useState<string[]>([]);
   const [err, setErr] = useState("");
   const [loading, setLoading] = useState(true);
   const [viewJson, setViewJson] = useState<{ name: string; json: unknown } | null>(null);
@@ -102,10 +101,7 @@ export default function Agents() {
       if (s.status === "fulfilled") setPool(s.value.pool);
       if (c.status === "fulfilled") setCarriers(c.value.carriers);
       if (t.status === "fulfilled") setTtsConfigs(t.value.configs);
-      if (v.status === "fulfilled") {
-        setFlavorVoices(v.value.voices);
-        setAaiLanguages(v.value.aaiLanguages);
-      }
+      if (v.status === "fulfilled") setFlavorVoices(v.value.voices);
     });
   }
 
@@ -334,9 +330,6 @@ export default function Agents() {
   // pipeline id keys per-pipeline voice; default pipeline keyed "default"
   const voicePipelineId = ttsConfigId || "default";
   const pipelineVoice = ttsVoices[voicePipelineId] ?? "";
-  const unsupportedLanguages = provider === "assemblyai" && aaiLanguages.length > 0
-    ? languageCodes.filter((c) => !aaiLanguages.includes(c))
-    : [];
 
   return (
     <div>
@@ -423,7 +416,7 @@ export default function Agents() {
             <p className="text-xs text-slate-400 mt-1">
               {provider === "gemini"
                 ? "Gemini TTS speaks all languages, but the reply text is sent to Google for synthesis."
-                : "AssemblyAI TTS-1 speaks en/es/de/fr/it/pt only - no Russian or Arabic."}
+                : "AssemblyAI TTS-1 speaks en, es, de, fr, it, pt only."}
             </p>
           </div>
           <div className="min-w-[180px] flex-1">
@@ -503,10 +496,7 @@ export default function Agents() {
                 );
               })}
             </div>
-            <p className="text-xs text-slate-400 mt-1">
-              Empty = all languages. Unsupported caller language → English reply. Unclear speech → agent asks to repeat.
-              {unsupportedLanguages.length > 0 && ` ${unsupportedLanguages.join(", ")} need the Gemini pipeline — AssemblyAI TTS-1 will fall back to English.`}
-            </p>
+            <p className="text-xs text-slate-400 mt-1">Empty = all languages.</p>
           </div>
           <div className="w-full">
             <label className="block text-sm font-medium mb-1">Keyterms (STT hints)</label>

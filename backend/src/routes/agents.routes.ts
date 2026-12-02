@@ -8,7 +8,7 @@ import { ensureRecordingConfig, resolveMediaFlags } from "../twilio/voiceConfigs
 import { resolveCredsForNumber } from "../twilio/resolveCreds.js";
 import { resolveClientTwilioNumber, syncAgentNumberSources } from "../agents/numberSources.js";
 import { normalizeE164, type ValidationError } from "../validators/twilio.js";
-import { TTS_MODELS, defaultVoice, isAaiTtsLanguage, isTtsProvider, normalizeVoice, type TtsProvider } from "../voice/catalog.js";
+import { TTS_MODELS, defaultVoice, isTtsProvider, normalizeVoice, type TtsProvider } from "../voice/catalog.js";
 import { greetingLanguage, resolvePipelineVoice, ttsLanguageFor } from "../voice/language.js";
 import { buildLlm, DEFAULT_GATEWAY_MODEL, providerFor } from "../voice/llm/resolve.js";
 import { verifyTtsAccess } from "../voice/tts/verify.js";
@@ -91,12 +91,9 @@ function parseFallbackModelIds(
   return { ids };
 }
 
-function aaiLanguageWarnings(provider: TtsProvider, codes: string[]): string[] {
-  if (provider !== "assemblyai") return [];
-  const unsupported = codes.filter((c) => !isAaiTtsLanguage(c));
-  return unsupported.length
-    ? [`AssemblyAI TTS-1 supports en/es/de/fr/it/pt only; ${unsupported.join(", ")} will use English.`]
-    : [];
+function aaiLanguageWarnings(provider: TtsProvider, _codes: string[]): string[] {
+  // pipeline 1 only: fixed supported-language notice, no per-languageCodes extras
+  return provider === "assemblyai" ? ["AssemblyAI TTS-1 speaks en, es, de, fr, it, pt only."] : [];
 }
 
 async function isGatewayModelAllowed(modelId: string): Promise<boolean> {

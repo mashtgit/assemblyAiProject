@@ -579,6 +579,34 @@ describe("TTS pipeline, voice and language validation", () => {
     expect(res.json().warnings.join(" ")).not.toContain("reset to Auto");
   });
 
+  it("aaiLanguageWarnings: pipeline 1 emits only the supported-languages notice; gemini emits none", async () => {
+    mockPrisma.agent.findFirst.mockResolvedValue({
+      id: "a1", ttsConfigId: null, ttsVoices: {}, ttsConfig: { provider: "assemblyai" },
+      callRecord: false, callTranscript: false,
+    });
+    mockPrisma.agent.update.mockResolvedValue({ id: "a1" });
+
+    const app = await buildApp();
+    apps.push(app);
+    // pipeline 1 (assemblyai), languageCodes with unsupported ru — no per-language extras
+    const aai = await app.inject({
+      method: "PUT", url: "/api/agents/a1",
+      headers: { cookie: `session=${token}` }, payload: { languageCodes: ["ru"] },
+    });
+    expect(aai.json().warnings).toEqual(["AssemblyAI TTS-1 speaks en, es, de, fr, it, pt only."]);
+
+    // pipeline 2 (gemini): none
+    mockPrisma.agent.findFirst.mockResolvedValue({
+      id: "a1", ttsConfigId: "tts_platform_gemini", ttsVoices: {}, ttsConfig: { provider: "gemini" },
+      callRecord: false, callTranscript: false,
+    });
+    const gem = await app.inject({
+      method: "PUT", url: "/api/agents/a1",
+      headers: { cookie: `session=${token}` }, payload: { languageCodes: ["ru"] },
+    });
+    expect(gem.json().warnings).toEqual([]);
+  });
+
   it("PUT: 400 when an explicit voice is invalid for the new pipeline", async () => {
     mockPrisma.agent.findFirst.mockResolvedValue({
       id: "a1", voice: null, ttsConfig: { provider: "assemblyai" },

@@ -149,4 +149,27 @@ describe("buildMessages", () => {
     expect(content).toContain("No speech-to-text language hint was available");
     expect(content).not.toContain("hint for the caller's last message is English");
   });
+
+  it("pipeline 1: restricts LLM output to the pinned adapter languages and translates to en", () => {
+    const content = buildMessages("prompt", [], "ru", new Date("2026-12-02T11:08:00Z"), {
+      detectedCode: "ru",
+      supportedCodes: [],
+      answerLanguages: ["en", "es", "de", "fr", "it", "pt"],
+      answerFallbackLanguage: "en",
+    })[0].content;
+    expect(content).toContain("Reply ONLY in one of: English, Spanish, German, French, Italian, Portuguese.");
+    expect(content).toContain("If the caller speaks anything else, reply in English in that language; translate their meaning");
+    expect(content).toContain("If that language is unclear, reply in English.");
+    expect(content).toContain("You can reply in any of the supported listed languages.");
+    expect(content).not.toContain("Never claim you only speak one language");
+    expect(content).not.toContain("Reply in the language the caller actually used");
+  });
+
+  it("pipeline 2 (Gemini): no answerLanguages -> instruction unchanged", () => {
+    const content = buildMessages("prompt", [], "ru", new Date("2026-12-02T11:08:00Z"), {
+      detectedCode: "ru",
+      supportedCodes: [],
+    })[0].content;
+    expect(content).toBe(`prompt\n\nCurrent UTC date/time: 2026-12-02T11:08:00.000Z.\n\n${instruction("Russian", "Russian")}`);
+  });
 });

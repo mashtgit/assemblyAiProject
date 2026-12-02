@@ -18,6 +18,11 @@ export function buildMessages(
   opts?: {
     detectedCode?: string | null;
     supportedCodes?: string[];
+    // Pipeline-1 output contract: reply languages the pinned TTS adapter can speak.
+    // Non-empty switches the instruction to translate-to-supported mode.
+    answerLanguages?: string[];
+    // Fallback reply language when the caller's language is unsupported (default en).
+    answerFallbackLanguage?: string;
   },
 ): ChatMessage[] {
   const selected: ChatMessage[] = [];
@@ -36,7 +41,10 @@ export function buildMessages(
     ? languageName(opts.detectedCode)
     : null;
   const target = languageName(languageCode);
-  const codes = (opts?.supportedCodes ?? []).map((code) => code.toLowerCase());
+  const fallbackName = languageName(opts?.answerFallbackLanguage ?? "en");
+  const answerLanguages = opts?.answerLanguages ?? [];
+  const answerMode = answerLanguages.length > 0;
+  const codes = (answerMode ? answerLanguages : opts?.supportedCodes ?? []).map((code) => code.toLowerCase());
   const supportedList = codes.length === 0
     ? "all languages detected by speech-to-text"
     : [...codes.map(languageName), ...(codes.includes("en") ? [] : ["English"])].join(", ");
@@ -44,13 +52,19 @@ export function buildMessages(
     detected
       ? `The speech-to-text hint for the caller's last message is ${detected}; it may be wrong. Trust the caller's actual words over the hint.`
       : "No speech-to-text language hint was available; judge the caller's language from their words.",
-    "Reply in the language the caller actually used in their last message.",
-    `If that language is unclear, reply in ${target}.`,
+    // Pipeline 1 (pinned TTS): the voice cannot speak the caller's language, so the
+    // model must translate into a supported one instead of mirroring the caller.
+    answerMode
+      ? `Reply ONLY in one of: ${supportedList}. If the caller speaks anything else, reply in ${fallbackName} in that language; translate their meaning instead of using their language.`
+      : "Reply in the language the caller actually used in their last message.",
+    `If that language is unclear, reply in ${answerMode ? fallbackName : target}.`,
     `Supported reply languages: ${supportedList}.`,
-    "If the caller's last message is clearly in a language outside the supported set, reply in English.",
+    `If the caller's last message is clearly in a language outside the supported set, reply in ${answerMode ? fallbackName : "English"}.`,
     "If the words look garbled or you cannot understand the meaning, ask the caller to repeat or clarify instead of guessing.",
     "Keep spoken replies concise — usually one or two sentences — and expand only when the caller asks for detail.",
-    "Never claim you only speak one language; you can reply in any language.",
+    answerMode
+      ? "You can reply in any of the supported listed languages."
+      : "Never claim you only speak one language; you can reply in any language.",
   ];
   const instruction = sentences.join(" ");
   const clock = `Current UTC date/time: ${now.toISOString()}.`;

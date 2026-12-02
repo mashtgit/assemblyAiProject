@@ -1,4 +1,4 @@
-import { AAI_LANGUAGE_NAMES, defaultVoice, isAaiTtsLanguage, isValidVoice, normalizeVoice, type TtsProvider } from "./catalog.js";
+import { AAI_LANGUAGE_NAMES, AAI_TTS_LANGUAGES, defaultVoice, isAaiTtsLanguage, isValidVoice, normalizeVoice, type TtsProvider } from "./catalog.js";
 import type { LanguageMode, TtsAdapter, TtsVoiceMap } from "./tts/shared/contract.js";
 
 // The 32 codes recognized by AssemblyAI-STT-3.7 plus common extra codes.
@@ -150,10 +150,15 @@ export function greetingLanguage(languageCodes: string[]): string {
 // `routeLanguage` itself is unchanged; this returns a separate answer code.
 // Unsupported (not speakable, or not in `supportedCodes`) -> English.
 // `supportedCodes` stays the shared agent.languageCodes set.
+// `adapter` (pipeline 1 guard): the answer must be speakable by the pinned
+// TTS adapter, not merely a language we can name — otherwise the voice reads
+// foreign text as garbage. No adapter / Gemini (`canSpeak` always true) keeps
+// today's behavior exactly.
 export function answerLanguage(
   firstSentence: string,
   routeLanguage: string,
   supportedCodes: string[] = [],
+  adapter?: TtsAdapter | null,
 ): string {
   const route = routeLanguage || "en";
   const script = detectScript(firstSentence);
@@ -164,7 +169,23 @@ export function answerLanguage(
   if (script && script !== "latin" && !SCRIPT_LANGUAGES[script].includes(route)) {
     detected = SCRIPT_DEFAULT[script] ?? null;
   }
-  return chooseLanguage(route, detected, route, supportedCodes, firstSentence).code;
+  const chosen = chooseLanguage(route, detected, route, supportedCodes, firstSentence).code;
+  if (adapter && !adapter.capabilities.canSpeak(chosen)) return "en";
+  return chosen;
+}
+
+// Reply languages the pinned TTS pipeline can actually speak (pipeline 1 only:
+// Gemini/auto returns []). Intersected with the agent's conversation languages;
+// an empty intersection degrades to English.
+export function answerSupportedLanguages(
+  adapter?: TtsAdapter | null,
+  agentLanguageCodes: string[] = [],
+): string[] {
+  if (!adapter || adapter.capabilities.languageMode !== "pinned") return [];
+  const speakableCodes = AAI_TTS_LANGUAGES.filter((code) => adapter.capabilities.canSpeak(code));
+  if (agentLanguageCodes.length === 0) return [...speakableCodes];
+  const both = speakableCodes.filter((code) => agentLanguageCodes.includes(code));
+  return both.length > 0 ? both : ["en"];
 }
 
 // Per-adapter language capability. `pinned` (AssemblyAI) fixes one language

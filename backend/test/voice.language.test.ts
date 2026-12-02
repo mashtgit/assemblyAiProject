@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { answerLanguage, chooseLanguage, detectScript, greetingLanguage, languageName, resolvePipelineVoice, scriptLanguage, ttsLanguageFor, ttsVoiceFor } from "../src/voice/language.js";
+import { answerLanguage, answerSupportedLanguages, chooseLanguage, detectScript, greetingLanguage, languageName, resolvePipelineVoice, scriptLanguage, ttsLanguageFor, ttsVoiceFor } from "../src/voice/language.js";
 import { getAdapter } from "../src/voice/tts/registry.js";
 
 describe("language", () => {
@@ -180,6 +180,30 @@ describe("language", () => {
     expect(answerLanguage("Я тебя не расслышал.", "en", ["en"])).toBe("en");
     expect(answerLanguage("Quanti anni hai?", "it", ["en"])).toBe("en");
     expect(answerLanguage("Quanti anni hai?", "it", ["en", "it"])).toBe("it");
+  });
+
+  it("pipeline 1: adapter-aware answerLanguage downgrades an unspeakable answer to en; others unchanged", () => {
+    const aai = getAdapter("assemblyai");
+    const gemini = getAdapter("gemini");
+    // cyrillic answer spoken by pinned AAI TTS-1 -> en; without adapter unchanged
+    expect(answerLanguage("Минск расположен в центре Беларуси.", "ru", [], aai)).toBe("en");
+    expect(answerLanguage("Я тебя не расслышал.", "en", [], aai)).toBe("en");
+    expect(answerLanguage("Минск расположен в центре Беларуси.", "ru")).toBe("ru");
+    // speakable languages unchanged
+    expect(answerLanguage("Heute ist Mittwoch.", "de", [], aai)).toBe("de");
+    expect(answerLanguage("Ho 29 anni.", "it", [], aai)).toBe("it");
+    // Gemini canSpeak is always true -> exact same result
+    expect(answerLanguage("Минск расположен в центре Беларуси.", "ru", [], gemini)).toBe("ru");
+  });
+
+  it("answerSupportedLanguages: pinned AAI six codes, agent intersection, Gemini none", () => {
+    const aai = getAdapter("assemblyai");
+    const gemini = getAdapter("gemini");
+    expect(answerSupportedLanguages(aai)).toEqual(["en", "es", "de", "fr", "it", "pt"]);
+    expect(answerSupportedLanguages(aai, ["de", "it"])).toEqual(["de", "it"]);
+    expect(answerSupportedLanguages(aai, ["ru"])).toEqual(["en"]);
+    expect(answerSupportedLanguages(gemini, ["ru"])).toEqual([]);
+    expect(answerSupportedLanguages(null)).toEqual([]);
   });
 
   it("chooseLanguage consults adapter canSpeak in addition to canSpeakLanguage without breaking outputs", () => {

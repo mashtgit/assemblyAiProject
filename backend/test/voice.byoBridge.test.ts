@@ -403,7 +403,7 @@ describe("createByoBridge", () => {
       type: "Turn", transcript: "привет", end_of_turn: true,
       language_code: "ru", language_confidence: 0.87, turn_order: 1,
     })));
-    await vi.waitFor(() => expect(ctx.chatMessages.at(-1)?.[0]?.content).toContain("If that language is unclear, reply in Russian."));
+    await vi.waitFor(() => expect(ctx.chatMessages.at(-1)?.[0]?.content).toContain("If that language is unclear, reply in English."));
   });
 
   it("switches to the caller's language even when confidence is low", async () => {
@@ -422,14 +422,14 @@ describe("createByoBridge", () => {
       language_code: "ru", language_confidence: 0.87, turn_order: 1,
     })));
     await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(1));
-    expect(ctx.chatMessages[0][0].content).toContain("If that language is unclear, reply in Russian.");
+    expect(ctx.chatMessages[0][0].content).toContain("If that language is unclear, reply in English.");
 
     stt.emit("message", Buffer.from(JSON.stringify({
       type: "Turn", transcript: "Welcher Tag ist heute?", end_of_turn: true,
       language_code: "de", language_confidence: 0.464, turn_order: 2,
     })));
     await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(2));
-    expect(ctx.chatMessages[1][0].content).toContain("If that language is unclear, reply in German.");
+    expect(ctx.chatMessages[1][0].content).toContain("If that language is unclear, reply in English.");
     expect(ctx.chatMessages[1][0].content).not.toContain("reply in Russian.");
   });
 
@@ -450,7 +450,7 @@ describe("createByoBridge", () => {
     })));
     await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(1));
     expect(ctx.chatMessages[0][0].content).toContain("If that language is unclear, reply in English.");
-    expect(ctx.chatMessages[0][0].content).toContain("Supported reply languages: English, Russian.");
+    expect(ctx.chatMessages[0][0].content).toContain("Supported reply languages: English.");
     await vi.waitFor(() => expect(ctx.ttsSpeaks).toContainEqual({ language: "en", text: "English reply." }));
     expect(ctx.deps.log.info).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -475,7 +475,7 @@ describe("createByoBridge", () => {
       language_code: "de", language_confidence: 0.493871, turn_order: 1,
     })));
     await vi.waitFor(() => expect(ctx.chatMessages).toHaveLength(1));
-    expect(ctx.chatMessages[0][0].content).toContain("If that language is unclear, reply in Russian.");
+    expect(ctx.chatMessages[0][0].content).toContain("If that language is unclear, reply in English.");
     expect(ctx.chatMessages[0][0].content).toContain("The speech-to-text hint for the caller's last message is German");
     expect(ctx.deps.log.info).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -542,9 +542,9 @@ describe("createByoBridge", () => {
     const log = ctx.deps.log.info as ReturnType<typeof vi.fn>;
     const entry = log.mock.calls.find((c) => c[1] === "byo llm messages")?.[0];
     expect(entry).toMatchObject({ callId: "call-1", turnOrder: 1, languageCode: "ru" });
-    expect(entry.systemMessage).toContain("If that language is unclear, reply in Russian.");
-    expect(entry.systemMessage).toMatch(/Never claim you only speak one language; you can reply in any language\.$/);
-    expect(entry.systemMessage.indexOf("Current UTC date/time:")).toBeLessThan(entry.systemMessage.indexOf("If that language is unclear, reply in Russian."));
+    expect(entry.systemMessage).toContain("If that language is unclear, reply in English.");
+    expect(entry.systemMessage).toMatch(/You can reply in any of the supported listed languages\.$/);
+    expect(entry.systemMessage.indexOf("Current UTC date/time:")).toBeLessThan(entry.systemMessage.indexOf("If that language is unclear, reply in English."));
     expect(typeof entry.historyMessages).toBe("number");
   });
 
@@ -1306,7 +1306,16 @@ describe("Task 9: answer-language -> adapter languageMode", () => {
     await vi.waitFor(() => expect(ctx.openTts.mock.calls.some((c) => c[0]?.language === "it")).toBe(true));
     // pinned mismatch reopened on `en`, after closing `it`
     await vi.waitFor(() => expect(ctx.ttsCloses).toContain("close:it"));
-    await vi.waitFor(() => expect(ctx.ttsSpeaks.some((s) => s.language === "en" && s.text === "Я тебя не расслышал.")).toBe(true));
+    // pipeline-1 guard: raw Russian text is NOT sent to the en voice;
+    // a short fallback phrase is spoken instead (once), log records the mismatch
+    const fallback = "Sorry, I don't have a voice for that language yet — I can continue in English.";
+    await vi.waitFor(() => expect(ctx.ttsSpeaks.some((s) => s.language === "en" && s.text === fallback)).toBe(true));
+    expect(ctx.ttsSpeaks.some((s) => s.text === "Я тебя не расслышал.")).toBe(false);
+    const info = ctx.deps.log.info as ReturnType<typeof vi.fn>;
+    expect(info).toHaveBeenCalledWith(
+      expect.objectContaining({ answerLanguage: "en", ttsLanguage: "en" }),
+      "tts-mismatch-fallback",
+    );
     // never sent mismatched text to the pinned `it` session
     expect(ctx.ttsSpeaks.some((s) => s.language === "it" && s.text === "Я тебя не расслышал.")).toBe(false);
     // no cross-pipeline effects: only selected pinned pipeline, no implicit cross-provider fallback
@@ -1314,6 +1323,61 @@ describe("Task 9: answer-language -> adapter languageMode", () => {
     // per-pipeline voice preserved across reopen
     const reopened = ctx.openTts.mock.calls.filter((c) => c[0]?.language === "en").map((c) => c[0]?.voice);
     expect(reopened.every((v) => v === "aai-mary")).toBe(true);
+  });
+
+  it("pipeline-1 guard: multi-sentence unspeakable answer speaks the fallback once, drops the rest", async () => {
+    const ctx = baseDeps({
+      provider: "assemblyai",
+      modelId: "assemblyai-tts-1",
+      agent: { name: "s", systemPrompt: "p", greeting: "g", keyterms: [], languageCodes: [], maxDurationSeconds: 180 },
+    });
+    ctx.llmEvents.push(
+      { type: "text", text: "Минск в Беларуси. " },
+      { type: "text", text: "Он является столицей. " },
+      { type: "done" },
+    );
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    emitTurn(stt, "Где Минск?", "ru");
+    const fallback = "Sorry, I don't have a voice for that language yet — I can continue in English.";
+    await vi.waitFor(() => expect(ctx.ttsSpeaks.some((s) => s.text === fallback)).toBe(true));
+    expect(ctx.ttsSpeaks.filter((s) => s.text.includes("Минск") || s.text.includes("столицей"))).toEqual([]);
+    expect(ctx.ttsSpeaks.filter((s) => s.text === fallback)).toHaveLength(1);
+    expect(ctx.openTts.mock.calls.every((c) => c[0]?.provider === "assemblyai")).toBe(true);
+  });
+
+  it("pipeline-1 guard does not replace a valid English translation for a Russian caller", async () => {
+    const ctx = baseDeps({
+      provider: "assemblyai",
+      modelId: "assemblyai-tts-1",
+      agent: { name: "s", systemPrompt: "p", greeting: "g", keyterms: [], languageCodes: [], maxDurationSeconds: 180 },
+    });
+    ctx.llmEvents.push({ type: "text", text: "Minsk is the capital of Belarus. " }, { type: "done" });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    emitTurn(stt, "Где Минск?", "ru");
+    await vi.waitFor(() => expect(ctx.ttsSpeaks.some((s) => s.text === "Minsk is the capital of Belarus.")).toBe(true));
+    expect(ctx.ttsSpeaks.some((s) => s.text.includes("don't have a voice"))).toBe(false);
+  });
+
+  it("pipeline-1 guard works even when the pinned session is already en (no reopen)", async () => {
+    const ctx = baseDeps({
+      provider: "assemblyai",
+      modelId: "assemblyai-tts-1",
+      agent: { name: "s", systemPrompt: "p", greeting: "g", keyterms: [], languageCodes: [], maxDurationSeconds: 180 },
+    });
+    ctx.llmEvents.push({ type: "text", text: "Минск в Беларуси. " }, { type: "done" });
+    const bridge = await startBridge(ctx);
+    await finishPlayback(ctx, bridge, "greeting");
+    const stt = ctx.openStt.mock.results[0].value._ws;
+    const closesBefore = ctx.ttsCloses.length;
+    emitTurn(stt, "hello", "en");
+    const fallback = "Sorry, I don't have a voice for that language yet — I can continue in English.";
+    await vi.waitFor(() => expect(ctx.ttsSpeaks.some((s) => s.text === fallback)).toBe(true));
+    expect(ctx.ttsSpeaks.some((s) => s.text.includes("Минск"))).toBe(false);
+    expect(ctx.ttsCloses.length).toBe(closesBefore);
   });
 
   it("auto (Gemini) logs only; no reopen", async () => {

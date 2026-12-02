@@ -1,7 +1,7 @@
 import type { FastifyBaseLogger } from "fastify";
 import { MulawChunker } from "./audio.js";
 import { SentenceSplitter, sanitizeForSpeech } from "./sentence.js";
-import { answerLanguage, chooseLanguage, detectScript, greetingLanguage, LANGUAGE_NAMES, resolvePipelineVoice, ttsLanguageFor, ttsVoiceFor } from "./language.js";
+import { answerLanguage, answerSupportedLanguages, chooseLanguage, detectScript, greetingLanguage, LANGUAGE_NAMES, resolvePipelineVoice, scriptLanguage, ttsLanguageFor, ttsVoiceFor } from "./language.js";
 import { connectStt, type SttSession, type SttTurn } from "./stt/aaiStt.js";
 import type { AaiTts } from "./tts/aaiTts.js";
 import type { GeminiTts } from "./tts/geminiTts.js";
@@ -442,6 +442,11 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     let answerTracked = false;
     let answerLang = routeLanguage;
     let ttsLang = activeTtsLanguage;
+    // pipeline-1 guard: the pinned adapter cannot speak the answer language,
+    // so raw text would be read as garbage; a fallback phrase is spoken instead.
+    let answerNotSpeakable = false;
+    const TTS_MISMATCH_PHRASE =
+      "Sorry, I don't have a voice for that language yet — I can continue in English.";
 
     // After the FIRST LLM sentence (not the full answer), derive answerLanguage
     // by script; ambiguous Latin keeps route; unsupported -> en. `routeLanguage`
@@ -449,9 +454,15 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     function trackFirstSentence(sentence: string): boolean {
       if (answerTracked) return false;
       answerTracked = true;
-      answerLang = answerLanguage(sanitizeForSpeech(sentence), routeLanguage, agent.languageCodes);
+      const spoken = sanitizeForSpeech(sentence);
+      answerLang = answerLanguage(spoken, routeLanguage, agent.languageCodes, adapter);
       const ttsInfo = ttsLanguageFor(adapter, answerLang);
       ttsLang = ttsInfo.fellBack ? "en" : answerLang;
+      // Only a DECISIVE non-Latin script proves the model ignored the output
+      // contract. Ambiguous Latin (English/Italian/...) keeps the route and must
+      // NOT trigger the fallback — that would replace a valid translated reply.
+      const rawScriptLang = scriptLanguage(spoken);
+      answerNotSpeakable = rawScriptLang !== null && !adapter.capabilities.canSpeak(rawScriptLang);
       log.info({
         callId: deps.callId,
         turnOrder,
@@ -466,8 +477,10 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     // Speak one sentence. `pinned` (AssemblyAI): on ttsLanguage mismatch, close
     // + reopen a pinned session with correct language + voice (reuse `ttsFor` /
     // `defaultOpenTts`, session reuse + MAX_TTS_SESSIONS + per-pipeline voice +
-    // params); never send mismatched text to a pinned session. `auto` (Gemini):
-    // log only, it code-switches. `param`: pass ttsLanguage to adapter (honest; not implemented).
+    // params). When the mismatch is an UNSPEAKABLE answer language (pipeline-1
+    // guard), never send raw foreign text — speak the fallback phrase and drop
+    // the rest. `auto` (Gemini): log only, it code-switches. `param`: pass
+    // ttsLanguage to adapter (honest; not implemented).
     async function emitSentence(sentence: string): Promise<void> {
       const justTracked = trackFirstSentence(sentence);
       if (justTracked && languageMode === "pinned" && ttsLang !== activeTtsLanguage) {
@@ -485,6 +498,18 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
           return;
         }
       }
+      // Any unspeakable answer (with or without a pinned-session reopen) is
+      // spoken once as a fallback phrase; the rest of the answer is dropped.
+      if (languageMode === "pinned" && answerNotSpeakable) {
+        if (justTracked) {
+          log.info(
+            { callId: deps.callId, turnOrder, answerLanguage: answerLang, ttsLanguage: ttsLang },
+            "tts-mismatch-fallback",
+          );
+          playbackGeneration = speakWith(tts, TTS_MISMATCH_PHRASE);
+        }
+        return;
+      }
       playbackGeneration = speakWith(tts, sentence);
     }
 
@@ -495,7 +520,13 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
         history,
         language,
         new Date(),
-        { detectedCode: hint, supportedCodes: agent.languageCodes },
+        {
+          detectedCode: hint,
+          supportedCodes: agent.languageCodes,
+          // pipeline-1 output contract: pinned adapter languages only (Gemini/auto -> none)
+          answerLanguages: answerSupportedLanguages(adapter, agent.languageCodes),
+          answerFallbackLanguage: "en",
+        },
       );
       log.info({
         callId: deps.callId,

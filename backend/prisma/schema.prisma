@@ -119,13 +119,14 @@ model GatewayLlmModel {
 }
 
 // Platform-owned TTS registry (CallMax pays; tenants only pick a row).
-// No key columns: the Gemini credential lives only in Railway GEMINI_PLATFORM_API
-// (Gemini Enterprise/Vertex AI service-account JSON; no API key in DB/API; nothing logged).
+// No key columns: credentials stay server-side (Gemini lives only in Railway GEMINI_PLATFORM_API).
+// Provider is extensible: assemblyai (default pipeline) or custom-TTS providers (gemini shipped;
+// grok/cartesia stub adapters exist; new providers = adapter + seeded TtsConfig row).
 model TtsConfig {
   id        String   @id @default(cuid())
   type      String   @default("custom") // default | custom
   name      String   @unique
-  provider  String // assemblyai | gemini
+  provider  String // assemblyai | gemini | grok | cartesia (stubs) | future custom TTS providers
   modelId   String // assemblyai-tts-1 | gemini-3.8-flash-tts | gemini-3.8-flash-lite-tts
   params    Json?
   allowCrossProviderFallback Boolean @default(false)

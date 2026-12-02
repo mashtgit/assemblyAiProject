@@ -2,10 +2,10 @@
 
 ## Идея
 Платформа для колл-центров и для малово бизнеса: подключаете свой Twilio-аккаунт → создаёте голосовых агентов → они принимают входящие звонки (outbound отложен). 
-Голосовой стек — два варианта:
-- 1. assemblyai-stt-3-7-realtime-agent + LLM Gateway + assemblyai-tts-1
-- 2. assemblyai-stt-3-7-realtime-agent + LLM Gateway + `custom TTS` (Gemini 3.8 Flash TTS).
-`custom TTS` (по умолчанию Gemini 3.8 Flash TTS) предоставляется приложением `CallMax`.
+Голосовой стек — два стабильных варианта, оба проверены живыми звонками (02.12.2026), различаются только финальным TTS:
+- 1. `assemblyai-stt-3-7-realtime-agent` → AssemblyAI LLM Gateway → `assemblyai-tts-1` (`Default`, en/es/de/fr/it/pt; язык ответа объявляется модельным тегом и задаёт TTS-сессию).
+- 2. `assemblyai-stt-3-7-realtime-agent` → AssemblyAI LLM Gateway → `custom TTS` CallMax (по умолчанию Gemini 3.8 Flash TTS на Vertex AI, любые языки).
+`custom TTS` предоставляется приложением `CallMax`; архитектура рассчитана на добавление других TTS-провайдеров через `TtsConfig` + адаптеры.
 
 ## Цель
 Дать бизнесу «колл-центр в коробке» без DevOps: сам Twilio, сам агент, своя аналитика. Мультиаренда — каждый клиент изолирован.
@@ -53,7 +53,7 @@ assemblyai/
 - **STT:** `assemblyai-stt-3-7-realtime-agent`, `pcm_mulaw`/8000, `mode=balanced`, `language_detection=true`.
 - **LLM:** LLM Gateway (`gemini-3.6-flash` по умолчанию) или custom OpenAI-compatible. `managed` удалён.
 - **TTS:** default `assemblyai-tts-1` (EN/ES/DE/FR/IT/PT); custom Gemini `gemini-3.8-flash-tts` (132 языков, `AUDIO_MULAW` 8k μ-law) на **Gemini Enterprise Agent Platform (Vertex AI)**, `generateContent`/`streamGenerateContent`, location `global`/`us`/`eu`, **без API-ключа**: OAuth2 сервисный аккаунт; `GEMINI_PLATFORM_API` в Railway содержит single-line **JSON сервисного аккаунта** (не `GCP_CREDENTIALS`, не API-ключ; bare key — legacy Gemini API), платформенная модель CallMax, в БД и в API его нет.
-- **Язык:** STT определяет любой язык реплики без стеринга; поддерживаемый язык = ответ на нём, неподдерживаемый → English, неясная речь → просьба повторить. `languageCodes` агента — это множество поддерживаемых языков ответа (пусто = все). Для AAI TTS — отдельная сессия на язык.
+- **Язык:** STT определяет язык реплики (`language_codes` отправляются только если заданы в агенте); кириллица/арабский и др. письменности исправляют ошибочный лейбл STT. Pipeline 1 (`assemblyai-tts-1`): модель отвечает только на en/es/de/fr/it/pt и ставит в начале ответа тег языка — по нему открывается TTS-сессия; язык вне шести → чистый английский ответ. Pipeline 2 (custom Gemini): Gemini говорит на языке текста, без фиксированного языка сессии. `languageCodes` агента — общее множество поддерживаемых языков/стеринг STT (пусто = все). Неясная/искажённая речь → просьба повторить.
 - **Activate:** только локально валидирует runtime/LLM/TTS и переводит агента в `active`; ничего не создаёт и не обновляет во внешнем API. Любое редактирование active-агента возвращает его в `draft` и требует повторного Activate.
 - **Media Stream auth:** TwiML передаёт подписанный ограниченный по времени call-token в `start.customParameters`; WebSocket не принимает аудио без валидного token + `callId` + `agentId`.
 - **Откат:** `git revert` + redeploy; отдельного legacy-движка и kill switch больше нет.

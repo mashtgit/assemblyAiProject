@@ -1,6 +1,6 @@
 # Voice runtime — implemented behavior
 
-> **Single source of truth for voice.** Closed plans in `docs/superpowers/plans/` are archive stubs; full historical text is in git. Read this file first — the plans are history, not current instructions.
+> **Single source of truth for voice.** The historical plans were removed from the repository; their full text remains in git history (`git log --all -- docs/superpowers/plans/`). Read this file first — it is the only current runtime reference.
 > **Status (2026-12-02):** the two production voice pipelines are stable and verified in live PSTN calls. No open owner gates, no pending fixes. Both pipelines use the same STT and LLM layers; they differ only in the final TTS stage.
 > **Scope:** BYO cascade only — the AssemblyAI Voice Agent API and the legacy engine are removed. Rollback = `git revert` + redeploy; DB rollback = restore a pre-migration backup before redeploying reverted code. Migration `20261125_drop_legacy_voice` is already applied in production.
 

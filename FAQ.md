@@ -40,6 +40,6 @@ Twilio- и LLM-ключи — AES-256-GCM в БД (`SESSION_SECRET`), наруж
 
 ## Ссылки
 
-- План: `docs/superpowers/plans/2026-11-18-voice-cascade-and-tts-config.md`
+- Актуальная справка: `docs/voice-runtime.md` (исторические планы удалены, полные тексты — в git history)
 - Стратегия: `docs/research/2026-11-18-voice-stack-migration-strategy.md`
 - AssemblyAI docs: https://www.assemblyai.com/docs

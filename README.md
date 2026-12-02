@@ -57,7 +57,7 @@ assemblyai/
 - **Activate:** только локально валидирует runtime/LLM/TTS и переводит агента в `active`; ничего не создаёт и не обновляет во внешнем API. Любое редактирование active-агента возвращает его в `draft` и требует повторного Activate.
 - **Media Stream auth:** TwiML передаёт подписанный ограниченный по времени call-token в `start.customParameters`; WebSocket не принимает аудио без валидного token + `callId` + `agentId`.
 - **Откат:** `git revert` + redeploy; отдельного legacy-движка и kill switch больше нет.
-- **Единственная актуальная справка:** `docs/voice-runtime.md` — runtime-механизмы, security boundaries и verification gate. Планы в `docs/superpowers/plans/` — короткие архивные справки; полные тексты в git.
+- **Единственная актуальная справка:** `docs/voice-runtime.md` — runtime-механизмы, security boundaries и verification gate. Архивные планы удалены из репозитория; их полные тексты остаются в истории git (`git log --all -- docs/superpowers/plans/`).
 
 ---
 
@@ -144,7 +144,7 @@ cd frontend; npm run dev               # :5173 (proxy /auth/* -> localhost:3000)
 ## Текущий статус (ноя 2026)
 - ✅ Google OAuth, Dashboard, Railway backend, Cloudflare Pages.
 - ✅ Twilio webhooks + номера + recording/transcript.
-- ✅ **BYO voice cascade** — единственный голосовой путь; voice-планы 18/22/25.11 закрыты, детали — `docs/voice-runtime.md`; откат — `git revert` + redeploy и восстановление БД из бэкапа.
+- ✅ **BYO voice cascade** — единственный голосовой путь; детали — `docs/voice-runtime.md`; откат — `git revert` + redeploy и восстановление БД из бэкапа.
 
 ---
 
@@ -185,4 +185,4 @@ cd frontend; npm run dev               # :5173 (proxy /auth/* -> localhost:3000)
 - **Cloudflare Pages**: проект `callmax` (аккаунт Mashtmsc@gmail.com)
 - **AssemblyAI voice (BYO)**: STT `wss://streaming.us.assemblyai.com/v3/ws`, TTS `wss://tts.us.assemblyai.com/v1/ws`, Gateway `https://llm-gateway.assemblyai.com/v1`
 - **Session memory**: `.opencode/session-memory.md` (краткая память решений)
-- **Voice runtime (актуально)**: `docs/voice-runtime.md`; архив планов — `docs/superpowers/plans/`
+- **Voice runtime (актуально)**: `docs/voice-runtime.md`; исторические планы удалены из репозитория (доступны в git history)

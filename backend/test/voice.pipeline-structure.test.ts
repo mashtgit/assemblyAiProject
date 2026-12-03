@@ -3,6 +3,7 @@ import { END_CALL_TOOL } from "../src/voice/shared/tools/index.js";
 import { sharedInstructions, stripLanguageDirectives } from "../src/voice/shared/instructions/index.js";
 import { aaiPipeline } from "../src/voice/pipelines/aai/index.js";
 import { geminiPipeline } from "../src/voice/pipelines/custom/gemini/index.js";
+import { grokPipeline } from "../src/voice/pipelines/custom/grok/index.js";
 
 describe("shared tools", () => {
   it("exports the end_call tool for the cascade LLM", () => {
@@ -88,5 +89,16 @@ describe("pipeline custom/gemini", () => {
     expect(specific.replyRule).toBe("Reply in the language the caller actually used in their last message.");
     expect(specific.capability).toBe("Never claim you only speak one language; you can reply in any language.");
     expect(specific.tags).toEqual([]);
+  });
+});
+
+describe("pipeline custom/grok stub", () => {
+  it("declares a planned descriptor with no instructions", () => {
+    expect(grokPipeline).toEqual({
+      id: "custom/grok",
+      provider: "grok",
+      languageMode: "auto",
+      status: "planned",
+    });
   });
 });

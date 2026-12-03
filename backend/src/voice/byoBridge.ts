@@ -8,7 +8,7 @@ import type { GeminiTts } from "./tts/geminiTts.js";
 import { pipelineIdFor, ttsCandidates, type TtsCandidate } from "./tts/router.js";
 import { getAdapter } from "./tts/registry.js";
 import type { PipelineId, TtsProviderParams, TtsVoiceMap } from "./tts/shared/contract.js";
-import { END_CALL_TOOL } from "./llm/tools.js";
+import { END_CALL_TOOL } from "./shared/tools/index.js";
 import { streamChat, type ChatMessage } from "./llm/chat.js";
 import { buildMessages } from "./llm/messages.js";
 import { isAaiGateway } from "./llm/verify.js";

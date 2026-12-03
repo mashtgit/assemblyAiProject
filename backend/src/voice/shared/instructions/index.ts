@@ -16,6 +16,12 @@ export type SharedInstructionOpts = {
   supportedList: string;
 };
 
+export type PipelineInstructions = {
+  replyRule: string;
+  capability: string;
+  tags: string[];
+};
+
 // Sentences shared by every pipeline. Kept as named slots because the pipeline
 // reply rule and capability text sit between them in the system message.
 export function sharedInstructions(opts: SharedInstructionOpts) {

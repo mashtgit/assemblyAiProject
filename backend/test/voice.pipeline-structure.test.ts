@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { END_CALL_TOOL } from "../src/voice/shared/tools/index.js";
 import { sharedInstructions, stripLanguageDirectives } from "../src/voice/shared/instructions/index.js";
+import { aaiPipeline } from "../src/voice/pipelines/aai/index.js";
 
 describe("shared tools", () => {
   it("exports the end_call tool for the cascade LLM", () => {
@@ -41,5 +42,29 @@ describe("shared instructions", () => {
     expect(pinned.hint).toBe("No speech-to-text language hint was available; judge the caller's language from their words.");
     expect(pinned.unclear).toBe("If that language is unclear, reply in English.");
     expect(pinned.supported).toBe("Supported reply languages: English, Spanish.");
+  });
+});
+
+describe("pipeline aai", () => {
+  it("declares the pinned AssemblyAI TTS contract", () => {
+    expect(aaiPipeline.id).toBe("aai");
+    expect(aaiPipeline.provider).toBe("assemblyai");
+    expect(aaiPipeline.languageMode).toBe("pinned");
+  });
+
+  it("emits the exact pipeline-1 reply rule, capability and leading tags", () => {
+    const specific = aaiPipeline.instructions({
+      detected: null,
+      answerMode: true,
+      fallbackName: "English",
+      target: "Russian",
+      supportedList: "English, Spanish, German, French, Italian, Portuguese",
+    });
+    expect(specific.replyRule).toBe("Reply ONLY in one of: English, Spanish, German, French, Italian, Portuguese. If the caller speaks anything else, reply in English in that language; translate their meaning instead of using their language.");
+    expect(specific.capability).toBe("You can reply in any of the supported listed languages.");
+    expect(specific.tags).toEqual([
+      "Start your reply with the language tag for the language you use: [en], [es], [de], [fr], [it] or [pt].",
+      "Put the tag first, before any words.",
+    ]);
   });
 });

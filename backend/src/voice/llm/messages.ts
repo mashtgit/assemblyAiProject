@@ -1,5 +1,7 @@
 import { LANGUAGE_NAMES, languageName } from "../language.js";
-import { stripLanguageDirectives } from "../shared/instructions/index.js";
+import { aaiPipeline } from "../pipelines/aai/index.js";
+import { geminiPipeline } from "../pipelines/custom/gemini/index.js";
+import { sharedInstructions, stripLanguageDirectives, type SharedInstructionOpts } from "../shared/instructions/index.js";
 import type { ChatMessage } from "./chat.js";
 
 const MAX_HISTORY_MESSAGES = 30;
@@ -43,31 +45,21 @@ export function buildMessages(
   const supportedList = codes.length === 0
     ? "all languages detected by speech-to-text"
     : [...codes.map(languageName), ...(codes.includes("en") ? [] : ["English"])].join(", ");
+  const instructionOpts: SharedInstructionOpts = { detected, answerMode, fallbackName, target, supportedList };
+  // Select by languageMode from the pipeline descriptors: pinned -> aai, auto -> gemini.
+  const pipeline = answerMode ? aaiPipeline : geminiPipeline;
+  const shared = sharedInstructions(instructionOpts);
+  const specific = pipeline.instructions(instructionOpts);
   const sentences = [
-    detected
-      ? `The speech-to-text hint for the caller's last message is ${detected}; it may be wrong. Trust the caller's actual words over the hint.`
-      : "No speech-to-text language hint was available; judge the caller's language from their words.",
-    // Pipeline 1 (pinned TTS): the voice cannot speak the caller's language, so the
-    // model must translate into a supported one instead of mirroring the caller.
-    answerMode
-      ? `Reply ONLY in one of: ${supportedList}. If the caller speaks anything else, reply in ${fallbackName} in that language; translate their meaning instead of using their language.`
-      : "Reply in the language the caller actually used in their last message.",
-    `If that language is unclear, reply in ${answerMode ? fallbackName : target}.`,
-    `Supported reply languages: ${supportedList}.`,
-    `If the caller's last message is clearly in a language outside the supported set, reply in ${answerMode ? fallbackName : "English"}.`,
-    "If the words look garbled or you cannot understand the meaning, ask the caller to repeat or clarify instead of guessing.",
-    "Keep spoken replies concise — usually one or two sentences — and expand only when the caller asks for detail.",
-    answerMode
-      ? "You can reply in any of the supported listed languages."
-      : "Never claim you only speak one language; you can reply in any language.",
-    // pipeline 1: declare the actual reply language up front so the pinned TTS
-    // session can be opened on it before any text is spoken.
-    ...(answerMode
-      ? [
-          "Start your reply with the language tag for the language you use: [en], [es], [de], [fr], [it] or [pt].",
-          "Put the tag first, before any words.",
-        ]
-      : []),
+    shared.hint,
+    specific.replyRule,
+    shared.unclear,
+    shared.supported,
+    shared.outside,
+    shared.garbled,
+    shared.concise,
+    specific.capability,
+    ...specific.tags,
   ];
   const instruction = sentences.join(" ");
   const clock = `Current UTC date/time: ${now.toISOString()}.`;

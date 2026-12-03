@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { END_CALL_TOOL } from "../src/voice/shared/tools/index.js";
 import { sharedInstructions, stripLanguageDirectives } from "../src/voice/shared/instructions/index.js";
 import { aaiPipeline } from "../src/voice/pipelines/aai/index.js";
+import { geminiPipeline } from "../src/voice/pipelines/custom/gemini/index.js";
 
 describe("shared tools", () => {
   it("exports the end_call tool for the cascade LLM", () => {
@@ -66,5 +67,26 @@ describe("pipeline aai", () => {
       "Start your reply with the language tag for the language you use: [en], [es], [de], [fr], [it] or [pt].",
       "Put the tag first, before any words.",
     ]);
+  });
+});
+
+describe("pipeline custom/gemini", () => {
+  it("declares the auto custom-TTS contract", () => {
+    expect(geminiPipeline.id).toBe("custom/gemini");
+    expect(geminiPipeline.provider).toBe("gemini");
+    expect(geminiPipeline.languageMode).toBe("auto");
+  });
+
+  it("emits the exact pipeline-2 reply rule and capability with no tags", () => {
+    const specific = geminiPipeline.instructions({
+      detected: null,
+      answerMode: false,
+      fallbackName: "English",
+      target: "Russian",
+      supportedList: "all languages detected by speech-to-text",
+    });
+    expect(specific.replyRule).toBe("Reply in the language the caller actually used in their last message.");
+    expect(specific.capability).toBe("Never claim you only speak one language; you can reply in any language.");
+    expect(specific.tags).toEqual([]);
   });
 });

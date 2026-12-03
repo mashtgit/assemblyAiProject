@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { GeminiTtsError, openGeminiTts } from "../src/voice/tts/geminiTts.js";
+import { GeminiTtsError, openGeminiTts } from "../src/voice/tts/pipelines/gemini-tts/geminiTts.js";
 
 const originalFetch = globalThis.fetch;
 

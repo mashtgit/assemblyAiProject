@@ -1,5 +1,5 @@
 import { describe, expect, it, beforeEach, vi } from "vitest";
-import { openAaiTts } from "../src/voice/tts/aaiTts.js";
+import { openAaiTts } from "../src/voice/tts/pipelines/assemblyai-tts-1/aaiTts.js";
 
 type Handler = (...args: unknown[]) => void;
 
@@ -158,5 +158,14 @@ describe("openAaiTts", () => {
     ws.emit("close", 3005, Buffer.from("server error"));
 
     expect(onClose).toHaveBeenCalledWith(3005, "server error");
+  });
+
+  it("honors wordBoundaries=false from the per-pipeline copy", async () => {
+    const promise = tts({ wordBoundaries: false });
+    const ws = last();
+    ws.readyState = 1;
+    expect(new URL(ws.url as string).searchParams.get("word_boundaries")).toBe("false");
+    ws.emit("message", Buffer.from(JSON.stringify({ type: "Begin", configuration: {} })));
+    await promise;
   });
 });

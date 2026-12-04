@@ -59,7 +59,7 @@ The **custom TTS layer is provider-agnostic by design**: `TtsConfig` rows are se
 
 ### LLM prompt and history
 
-- `buildMessages` emits one authoritative instruction block after the UTC clock: STT hint (may be wrong), reply-language rule, supported set, unclear/garbled → ask to repeat, concision, and the pipeline-1 tag contract when applicable. User-supplied duplicate language directives are stripped from the agent prompt.
+- `buildMessages` emits one authoritative instruction block after the UTC clock: reply-language rule, supported set, unclear/garbled → ask to repeat, concision, and the pipeline-1 tag contract when applicable. User-supplied duplicate language directives are stripped from the agent prompt.
 - History is capped at 30 messages / 8000 chars. An interrupted answer is marked `(answer interrupted)` in history only — never spoken.
 
 ## TTS routing and failures

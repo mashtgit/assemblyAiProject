@@ -1,4 +1,4 @@
-import { LANGUAGE_NAMES, languageName } from "../language.js";
+import { languageName } from "../language.js";
 import { aaiPipeline } from "../pipelines/aai/index.js";
 import { geminiPipeline } from "../pipelines/custom/gemini/index.js";
 import { sharedInstructions, stripLanguageDirectives, type SharedInstructionOpts } from "../shared/instructions/index.js";
@@ -13,7 +13,6 @@ export function buildMessages(
   languageCode: string,
   now: Date = new Date(),
   opts?: {
-    detectedCode?: string | null;
     supportedCodes?: string[];
     // Pipeline-1 output contract: reply languages the pinned TTS adapter can speak.
     // Non-empty switches the instruction to translate-to-supported mode.
@@ -33,10 +32,6 @@ export function buildMessages(
     remaining -= content.length;
   }
   const cleanPrompt = stripLanguageDirectives(systemPrompt);
-  // A label outside the known set (e.g. "xx") must not be reported as English.
-  const detected = opts?.detectedCode && opts.detectedCode in LANGUAGE_NAMES
-    ? languageName(opts.detectedCode)
-    : null;
   const target = languageName(languageCode);
   const fallbackName = languageName(opts?.answerFallbackLanguage ?? "en");
   const answerLanguages = opts?.answerLanguages ?? [];
@@ -45,13 +40,12 @@ export function buildMessages(
   const supportedList = codes.length === 0
     ? "all languages detected by speech-to-text"
     : [...codes.map(languageName), ...(codes.includes("en") ? [] : ["English"])].join(", ");
-  const instructionOpts: SharedInstructionOpts = { detected, answerMode, fallbackName, target, supportedList };
+  const instructionOpts: SharedInstructionOpts = { answerMode, fallbackName, target, supportedList };
   // Select by languageMode from the pipeline descriptors: pinned -> aai, auto -> gemini.
   const pipeline = answerMode ? aaiPipeline : geminiPipeline;
   const shared = sharedInstructions(instructionOpts);
   const specific = pipeline.instructions(instructionOpts);
   const sentences = [
-    shared.hint,
     specific.replyRule,
     shared.unclear,
     shared.supported,

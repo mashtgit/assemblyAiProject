@@ -9,7 +9,6 @@ export function stripLanguageDirectives(systemPrompt: string): string {
 }
 
 export type SharedInstructionOpts = {
-  detected: string | null;
   answerMode: boolean;
   fallbackName: string;
   target: string;
@@ -26,9 +25,6 @@ export type PipelineInstructions = {
 // reply rule and capability text sit between them in the system message.
 export function sharedInstructions(opts: SharedInstructionOpts) {
   return {
-    hint: opts.detected
-      ? `The speech-to-text hint for the caller's last message is ${opts.detected}; it may be wrong. Trust the caller's actual words over the hint.`
-      : "No speech-to-text language hint was available; judge the caller's language from their words.",
     unclear: `If that language is unclear, reply in ${opts.answerMode ? opts.fallbackName : opts.target}.`,
     supported: `Supported reply languages: ${opts.supportedList}.`,
     outside: `If the caller's last message is clearly in a language outside the supported set, reply in ${opts.answerMode ? opts.fallbackName : "English"}.`,

@@ -150,7 +150,6 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
   const failedProviders = new Set<TtsProvider>();
   let stt: SttSession | null = null;
   let currentLanguage = greetingLanguage(agent.languageCodes);
-  let detectedCode: string | null = null;
   let activeTtsProvider: TtsProvider = deps.provider;
   let activeTtsLanguage = currentLanguage;
   let agentSpeaking = false;
@@ -404,7 +403,6 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     turnOrder: number,
     eotAt: number,
   ) {
-    const hint = detectedCode;
     const controller = new AbortController();
     llmAbort = controller;
     const startedAt = (deps.now ?? Date.now)();
@@ -530,7 +528,6 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
         language,
         new Date(),
         {
-          detectedCode: hint,
           supportedCodes: agent.languageCodes,
           // pipeline-1 output contract: pinned adapter languages only (Gemini/auto -> none)
           answerLanguages,
@@ -673,7 +670,6 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     if (!text) return;
     // Backchannels ("mm-hm") while the agent speaks must not start a reply.
     if (agentSpeaking && text.replace(/[^\p{L}\p{N}]/gu, "").length < 3) return;
-    detectedCode = turn.languageCode;
     const decision = chooseLanguage(
       currentLanguage,
       turn.languageCode,
@@ -721,7 +717,6 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
           host: config.aaiStreamingHost,
           apiKey: config.assemblyAiApiKey,
           mode: config.aaiSttMode,
-          languageCodes: [],
           keyterms: agent.keyterms,
           voiceFocus: config.aaiVoiceFocus,
           agentContext: agent.greeting,

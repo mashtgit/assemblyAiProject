@@ -21,13 +21,11 @@ describe("shared instructions", () => {
 
   it("emits the exact shared sentences for both language modes", () => {
     const auto = sharedInstructions({
-      detected: "Russian",
       answerMode: false,
       fallbackName: "English",
       target: "Russian",
       supportedList: "all languages detected by speech-to-text",
     });
-    expect(auto.hint).toBe("The speech-to-text hint for the caller's last message is Russian; it may be wrong. Trust the caller's actual words over the hint.");
     expect(auto.unclear).toBe("If that language is unclear, reply in Russian.");
     expect(auto.supported).toBe("Supported reply languages: all languages detected by speech-to-text.");
     expect(auto.outside).toBe("If the caller's last message is clearly in a language outside the supported set, reply in English.");
@@ -35,13 +33,11 @@ describe("shared instructions", () => {
     expect(auto.concise).toBe("Keep spoken replies concise — usually one or two sentences — and expand only when the caller asks for detail.");
 
     const pinned = sharedInstructions({
-      detected: null,
       answerMode: true,
       fallbackName: "English",
       target: "Russian",
       supportedList: "English, Spanish",
     });
-    expect(pinned.hint).toBe("No speech-to-text language hint was available; judge the caller's language from their words.");
     expect(pinned.unclear).toBe("If that language is unclear, reply in English.");
     expect(pinned.supported).toBe("Supported reply languages: English, Spanish.");
   });
@@ -56,7 +52,6 @@ describe("pipeline aai", () => {
 
   it("emits the exact pipeline-1 reply rule, capability and leading tags", () => {
     const specific = aaiPipeline.instructions({
-      detected: null,
       answerMode: true,
       fallbackName: "English",
       target: "Russian",
@@ -80,7 +75,6 @@ describe("pipeline custom/gemini", () => {
 
   it("emits the exact pipeline-2 reply rule and capability with no tags", () => {
     const specific = geminiPipeline.instructions({
-      detected: null,
       answerMode: false,
       fallbackName: "English",
       target: "Russian",

@@ -42,7 +42,6 @@ function session(overrides: Record<string, unknown> = {}) {
     host: "streaming.assemblyai.com",
     apiKey: "key",
     mode: "balanced",
-    languageCodes: ["it"],
     keyterms: ["CallMax"],
     voiceFocus: true,
     agentContext: "Buongiorno!",
@@ -61,7 +60,7 @@ describe("connectStt", () => {
     expect(url.searchParams.get("sample_rate")).toBe("8000");
     expect(url.searchParams.get("mode")).toBe("balanced");
     expect(url.searchParams.get("language_detection")).toBe("true");
-    expect(url.searchParams.get("language_codes")).toBe('["it"]');
+    expect(url.searchParams.get("language_codes")).toBeNull();
     expect(url.searchParams.get("keyterms_prompt")).toBe('["CallMax"]');
     expect(url.searchParams.get("agent_context")).toBe("Buongiorno!");
     expect(url.searchParams.get("voice_focus")).toBe("near-field");

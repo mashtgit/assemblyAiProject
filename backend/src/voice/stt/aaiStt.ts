@@ -10,7 +10,7 @@ export type SttTurn = {
 
 export type SttSession = {
   sendAudio(buf: Buffer): void;
-  update(opts: { agentContext?: string; keyterms?: string[]; languageCodes?: string[]; prompt?: string }): void;
+  update(opts: { agentContext?: string; keyterms?: string[]; prompt?: string }): void;
   terminate(): void;
 };
 
@@ -18,7 +18,6 @@ type SttOpts = {
   host: string;
   apiKey: string;
   mode: string;
-  languageCodes: string[];
   keyterms: string[];
   voiceFocus: boolean;
   /** The agent's opening greeting, so the model knows what the caller answers. */
@@ -45,7 +44,6 @@ export function connectStt(opts: SttOpts): SttSession {
     // Carrying one prior turn biases STT toward an already-heard language.
     previous_context_n_turns: "1",
   });
-  if (opts.languageCodes.length) params.set("language_codes", JSON.stringify(opts.languageCodes));
   if (opts.keyterms.length) params.set("keyterms_prompt", JSON.stringify(opts.keyterms));
   if (opts.agentContext) params.set("agent_context", opts.agentContext);
   if (opts.prompt) params.set("prompt", opts.prompt);
@@ -117,7 +115,6 @@ export function connectStt(opts: SttOpts): SttSession {
       const frame: Record<string, unknown> = { type: "UpdateConfiguration" };
       if (update.agentContext !== undefined) frame.agent_context = update.agentContext;
       if (update.keyterms !== undefined) frame.keyterms_prompt = update.keyterms;
-      if (update.languageCodes !== undefined) frame.language_codes = update.languageCodes;
       if (update.prompt !== undefined) frame.prompt = update.prompt;
       ws.send(JSON.stringify(frame));
     },

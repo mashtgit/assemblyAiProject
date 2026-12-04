@@ -1,11 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { buildMessages } from "../src/voice/llm/messages.js";
 
-const instruction = (target: string, detected: string | null = null) =>
+const instruction = (target: string) =>
   [
-    detected
-      ? `The speech-to-text hint for the caller's last message is ${detected}; it may be wrong. Trust the caller's actual words over the hint.`
-      : "No speech-to-text language hint was available; judge the caller's language from their words.",
     "Reply in the language the caller actually used in their last message.",
     `If that language is unclear, reply in ${target}.`,
     "Supported reply languages: all languages detected by speech-to-text.",
@@ -116,23 +113,19 @@ describe("buildMessages", () => {
 
   it("uses a generic language instruction with variables", () => {
     const content = buildMessages("prompt", [], "ru", new Date("2026-11-27T12:00:00Z"), {
-      detectedCode: "it", supportedCodes: ["en", "ru"],
+      supportedCodes: ["en", "ru"],
     })[0].content;
-    expect(content).toContain("The speech-to-text hint for the caller's last message is Italian; it may be wrong.");
-    expect(content).toContain("Trust the caller's actual words over the hint.");
     expect(content).toContain("If that language is unclear, reply in Russian.");
     expect(content).toContain("Supported reply languages: English, Russian.");
     expect(content).toContain("If the caller's last message is clearly in a language outside the supported set, reply in English.");
   });
 
-  it("keeps the reply target independent from a mixed-language caller hint", () => {
+  it("keeps the reply target from the requested language with a supported set", () => {
     const content = buildMessages("prompt", [], "it", new Date("2026-11-27T12:00:00Z"), {
-      detectedCode: "ru", supportedCodes: ["en", "it"],
+      supportedCodes: ["en", "it"],
     })[0].content;
-    expect(content).toContain("The speech-to-text hint for the caller's last message is Russian");
     expect(content).toContain("If that language is unclear, reply in Italian.");
     expect(content).not.toContain("The caller is speaking");
-    expect(content.match(/Russian/g)).toHaveLength(1); // only the variable-driven hint, never hardcoded
   });
 
   it("normalizes uppercase supported codes before the English dedup", () => {
@@ -142,17 +135,8 @@ describe("buildMessages", () => {
     expect(content).toContain("Supported reply languages: English, Russian.");
   });
 
-  it("omits the hint when the detected code is unknown", () => {
-    const content = buildMessages("prompt", [], "en", new Date("2026-11-27T12:00:00Z"), {
-      detectedCode: "zz",
-    })[0].content;
-    expect(content).toContain("No speech-to-text language hint was available");
-    expect(content).not.toContain("hint for the caller's last message is English");
-  });
-
   it("pipeline 1: restricts LLM output to the pinned adapter languages and translates to en", () => {
     const content = buildMessages("prompt", [], "ru", new Date("2026-12-02T11:08:00Z"), {
-      detectedCode: "ru",
       supportedCodes: [],
       answerLanguages: ["en", "es", "de", "fr", "it", "pt"],
       answerFallbackLanguage: "en",
@@ -176,9 +160,8 @@ describe("buildMessages", () => {
 
   it("pipeline 2 (Gemini): no answerLanguages -> instruction unchanged", () => {
     const content = buildMessages("prompt", [], "ru", new Date("2026-12-02T11:08:00Z"), {
-      detectedCode: "ru",
       supportedCodes: [],
     })[0].content;
-    expect(content).toBe(`prompt\n\nCurrent UTC date/time: 2026-12-02T11:08:00.000Z.\n\n${instruction("Russian", "Russian")}`);
+    expect(content).toBe(`prompt\n\nCurrent UTC date/time: 2026-12-02T11:08:00.000Z.\n\n${instruction("Russian")}`);
   });
 });

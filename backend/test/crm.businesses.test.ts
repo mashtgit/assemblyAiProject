@@ -1,0 +1,154 @@
+import cookie from "@fastify/cookie";
+import Fastify, { type FastifyInstance } from "fastify";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { signSession } from "../src/auth/session.js";
+import type { Config } from "../src/config.js";
+import { crmRoutes } from "../src/crm/index.js";
+
+const SECRET = "test-secret";
+const cfg = { sessionSecret: SECRET } as unknown as Config;
+
+const { mockPrisma } = vi.hoisted(() => {
+  const businessMember = { findFirst: vi.fn(), create: vi.fn() };
+  const business = { findMany: vi.fn(), create: vi.fn(), update: vi.fn() };
+  const agent = { findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn() };
+  return { mockPrisma: { businessMember, business, agent } };
+});
+vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
+
+async function buildApp(configOverride?: Partial<Config>): Promise<FastifyInstance> {
+  const app = Fastify();
+  await app.register(cookie);
+  await app.register(crmRoutes, { config: { ...cfg, ...configOverride } });
+  return app;
+}
+
+const apps: FastifyInstance[] = [];
+const token = signSession({ userId: "u1" }, SECRET, 3600);
+
+beforeEach(() => {
+  for (const model of Object.values(mockPrisma)) {
+    for (const fn of Object.values(model)) (fn as { mockReset: () => void }).mockReset();
+  }
+});
+afterEach(async () => {
+  while (apps.length) await apps.pop()?.close();
+});
+
+describe("GET /api/businesses", () => {
+  it("requires a session", async () => {
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({ method: "GET", url: "/api/businesses" });
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toEqual({ error: "unauthorized" });
+  });
+
+  it("lists only businesses the user is a member of", async () => {
+    const rows = [{ id: "b1", name: "My salon" }];
+    mockPrisma.business.findMany.mockResolvedValue(rows);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "GET", url: "/api/businesses", headers: { cookie: `session=${token}` },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ businesses: rows });
+    expect(mockPrisma.business.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { members: { some: { userId: "u1" } } },
+      orderBy: { createdAt: "asc" },
+    }));
+  });
+});
+
+describe("POST /api/businesses", () => {
+  it("creates the business and an owner membership with the industry template config", async () => {
+    mockPrisma.business.create.mockResolvedValue({ id: "b1", name: "My salon" });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/businesses", headers: { cookie: `session=${token}` },
+      payload: { name: "My salon", industry: "beauty_salon", timezone: "Europe/Kyiv" },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.business.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ industry: "beauty_salon" }),
+    }));
+    const data = mockPrisma.business.create.mock.calls[0][0].data as Record<string, unknown>;
+    expect(data.config).toMatchObject({ timezone: "Europe/Kyiv", statuses: expect.any(Array) });
+    expect((data.config as { statuses: unknown[] }).statuses).toHaveLength(3);
+    expect(mockPrisma.businessMember.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ role: "owner", userId: "u1", businessId: "b1" }),
+    }));
+  });
+
+  it("400s on an unknown industry", async () => {
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/businesses", headers: { cookie: `session=${token}` },
+      payload: { name: "My restaurant", industry: "restaurant" },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().code).toBe("invalid_industry");
+    expect(mockPrisma.business.create).not.toHaveBeenCalled();
+  });
+
+  it("400s on an invalid timezone", async () => {
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/businesses", headers: { cookie: `session=${token}` },
+      payload: { name: "My salon", industry: "beauty_salon", timezone: "Mars/Olympus" },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().code).toBe("invalid_timezone");
+    expect(mockPrisma.business.create).not.toHaveBeenCalled();
+  });
+});
+
+describe("PUT /api/businesses/:businessId", () => {
+  it("404s when the user is not a member", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue(null);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/businesses/b1", headers: { cookie: `session=${token}` },
+      payload: { name: "New name" },
+    });
+    expect(res.statusCode).toBe(404);
+    expect(mockPrisma.business.update).not.toHaveBeenCalled();
+  });
+
+  it("updates the business for a member", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue({
+      businessId: "b1", userId: "u1", role: "owner", business: { id: "b1" },
+    });
+    mockPrisma.business.update.mockResolvedValue({ id: "b1", name: "New name" });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/businesses/b1", headers: { cookie: `session=${token}` },
+      payload: { name: "New name" },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.business.update).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: "b1" }, data: expect.objectContaining({ name: "New name" }),
+    }));
+  });
+
+  it("400s on an empty update", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue({
+      businessId: "b1", userId: "u1", role: "owner", business: { id: "b1" },
+    });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/businesses/b1", headers: { cookie: `session=${token}` },
+      payload: {},
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().code).toBe("empty_update");
+    expect(mockPrisma.business.update).not.toHaveBeenCalled();
+  });
+});

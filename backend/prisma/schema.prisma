@@ -21,6 +21,8 @@ model User {
   externalLlmModels ExternalLlmModel[]
   agents            Agent[]
   calls             Call[]
+  businesses        Business[]
+  businessMembers   BusinessMember[]
 }
 
 model TwilioAccount {
@@ -139,6 +141,7 @@ model TtsConfig {
 model Agent {
   id                 String            @id @default(cuid())
   userId             String
+  businessId         String?
   name               String
   direction          String            @default("inbound") // inbound | outbound
   clientNumber       String? // user's real number, "Main" scenario (info-only)
@@ -168,6 +171,7 @@ model Agent {
   createdAt          DateTime          @default(now())
   updatedAt          DateTime          @updatedAt
   user               User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  business           Business?         @relation(fields: [businessId], references: [id], onDelete: Restrict)
   externalLlmModel   ExternalLlmModel? @relation(fields: [externalLlmModelId], references: [id], onDelete: SetNull)
   ttsConfig          TtsConfig?        @relation(fields: [ttsConfigId], references: [id], onDelete: SetNull)
   defaultNumber      PhoneNumber?      @relation("AgentDefaultNumber", fields: [defaultNumberId], references: [id], onDelete: SetNull)
@@ -177,6 +181,7 @@ model Agent {
   @@index([userId])
   @@index([status])
   @@index([ttsConfigId])
+  @@index([businessId])
 }
 
 model Call {
@@ -211,4 +216,121 @@ model Call {
   @@index([status])
   @@index([createdAt])
   @@index([twilioRecordingSid])
+}
+
+model Business {
+  id           String        @id @default(cuid())
+  userId       String // создатель; источник истины — membership
+  name         String
+  industry     String // beauty_salon | auto_service
+  config       Json // BusinessConfig (см. src/crm/templates)
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  members      BusinessMember[]
+  contacts     Contact[]
+  employees    Employee[]
+  services     Service[]
+  vehicles     Vehicle[]
+  appointments Appointment[]
+  agents       Agent[]
+
+  @@index([userId])
+}
+
+model BusinessMember {
+  id         String   @id @default(cuid())
+  businessId String
+  userId     String
+  role       String   @default("owner") // v1: только owner
+  createdAt  DateTime @default(now())
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, userId])
+  @@index([userId])
+}
+
+model Contact {
+  id           String        @id @default(cuid())
+  businessId   String
+  name         String
+  phone        String // E.164
+  note         String?       @db.Text
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  business     Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  vehicles     Vehicle[]
+  appointments Appointment[]
+
+  @@unique([businessId, phone])
+  @@index([businessId])
+}
+
+model Employee {
+  id              String        @id @default(cuid())
+  businessId      String
+  name            String
+  specialization  String?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  business        Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  appointments    Appointment[]
+
+  @@index([businessId])
+}
+
+model Service {
+  id              String        @id @default(cuid())
+  businessId      String
+  name            String
+  durationMinutes Int           @default(60)
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+  business        Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  appointments    Appointment[]
+
+  @@index([businessId])
+}
+
+model Vehicle {
+  id           String        @id @default(cuid())
+  businessId   String
+  contactId    String // владелец = контакт
+  make         String
+  model        String
+  plate        String?
+  createdAt    DateTime      @default(now())
+  updatedAt    DateTime      @updatedAt
+  business     Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  contact      Contact       @relation(fields: [contactId], references: [id], onDelete: Restrict)
+  appointments Appointment[]
+
+  @@index([businessId])
+  @@index([contactId])
+}
+
+model Appointment {
+  id         String    @id @default(cuid())
+  businessId String
+  contactId  String
+  employeeId String?
+  serviceId  String?
+  vehicleId  String?
+  status     String
+  startsAt   DateTime
+  endsAt     DateTime
+  source     String    @default("manual") // manual | agent (фаза 2)
+  note       String?   @db.Text
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  business   Business  @relation(fields: [businessId], references: [id], onDelete: Restrict)
+  contact    Contact   @relation(fields: [contactId], references: [id], onDelete: Restrict)
+  employee   Employee? @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  service    Service?  @relation(fields: [serviceId], references: [id], onDelete: Restrict)
+  vehicle    Vehicle?  @relation(fields: [vehicleId], references: [id], onDelete: Restrict)
+
+  @@index([businessId, startsAt])
+  @@index([businessId, employeeId, status])
+  @@index([contactId])
 }

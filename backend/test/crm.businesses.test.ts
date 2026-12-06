@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { signSession } from "../src/auth/session.js";
 import type { Config } from "../src/config.js";
 import { crmRoutes } from "../src/crm/index.js";
+import { templateConfig, type BusinessConfig } from "../src/crm/templates/index.js";
 
 const SECRET = "test-secret";
 const cfg = { sessionSecret: SECRET } as unknown as Config;
@@ -12,7 +13,8 @@ const { mockPrisma } = vi.hoisted(() => {
   const businessMember = { findFirst: vi.fn(), create: vi.fn() };
   const business = { findMany: vi.fn(), create: vi.fn(), update: vi.fn() };
   const agent = { findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn() };
-  return { mockPrisma: { businessMember, business, agent } };
+  const appointment = { count: vi.fn() };
+  return { mockPrisma: { businessMember, business, agent, appointment } };
 });
 vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
 
@@ -149,6 +151,133 @@ describe("PUT /api/businesses/:businessId", () => {
     });
     expect(res.statusCode).toBe(400);
     expect(res.json().code).toBe("empty_update");
+    expect(mockPrisma.business.update).not.toHaveBeenCalled();
+  });
+});
+
+describe("PUT /api/businesses/:businessId/config", () => {
+  const validConfig = (): BusinessConfig => templateConfig("beauty_salon", "Europe/Kyiv");
+  const membership = (config: BusinessConfig) => ({
+    businessId: "b1", userId: "u1", role: "owner",
+    business: { id: "b1", name: "My salon", industry: "beauty_salon", config },
+  });
+  const put = (app: FastifyInstance, config: unknown) =>
+    app.inject({
+      method: "PUT", url: "/api/businesses/b1/config", headers: { cookie: `session=${token}` },
+      payload: { config },
+    });
+
+  it("404s for a non-member before any write or count", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue(null);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await put(app, validConfig());
+    expect(res.statusCode).toBe(404);
+    expect(mockPrisma.appointment.count).not.toHaveBeenCalled();
+    expect(mockPrisma.business.update).not.toHaveBeenCalled();
+  });
+
+  it("saves a valid config", async () => {
+    const config = validConfig();
+    mockPrisma.businessMember.findFirst.mockResolvedValue(membership(config));
+    mockPrisma.business.update.mockResolvedValue({ id: "b1", config });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await put(app, config);
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.business.update).toHaveBeenCalledWith({
+      where: { id: "b1" }, data: { config },
+    });
+  });
+
+  it("400s on an invalid status kind", async () => {
+    const config = validConfig();
+    (config.statuses[0] as { kind: string }).kind = "super";
+    mockPrisma.businessMember.findFirst.mockResolvedValue(membership(config));
+    const app = await buildApp();
+    apps.push(app);
+    const res = await put(app, config);
+    expect(res.statusCode).toBe(400);
+    expect(res.json().code).toBe("invalid_status_kind");
+    expect(mockPrisma.business.update).not.toHaveBeenCalled();
+  });
+
+  it("400s on empty statuses", async () => {
+    const config = validConfig();
+    config.statuses = [];
+    mockPrisma.businessMember.findFirst.mockResolvedValue(membership(config));
+    const app = await buildApp();
+    apps.push(app);
+    const res = await put(app, config);
+    expect(res.statusCode).toBe(400);
+    expect(res.json().code).toBe("empty_statuses");
+    expect(mockPrisma.business.update).not.toHaveBeenCalled();
+  });
+
+  it("400s on a duplicate status key", async () => {
+    const config = validConfig();
+    config.statuses[1].key = "booked";
+    mockPrisma.businessMember.findFirst.mockResolvedValue(membership(config));
+    const app = await buildApp();
+    apps.push(app);
+    const res = await put(app, config);
+    expect(res.statusCode).toBe(400);
+    expect(res.json().code).toBe("duplicate_status_key");
+    expect(mockPrisma.business.update).not.toHaveBeenCalled();
+  });
+
+  it("400s on an invalid timezone", async () => {
+    const config = validConfig();
+    config.timezone = "Mars/Olympus";
+    mockPrisma.businessMember.findFirst.mockResolvedValue(membership(config));
+    const app = await buildApp();
+    apps.push(app);
+    const res = await put(app, config);
+    expect(res.statusCode).toBe(400);
+    expect(res.json().code).toBe("invalid_timezone");
+    expect(mockPrisma.business.update).not.toHaveBeenCalled();
+  });
+
+  it("409s when a removed status still has appointments", async () => {
+    const config = validConfig();
+    mockPrisma.businessMember.findFirst.mockResolvedValue(membership(config));
+    mockPrisma.appointment.count.mockResolvedValue(1);
+    const next = { ...config, statuses: config.statuses.filter((s) => s.key !== "done") };
+    const app = await buildApp();
+    apps.push(app);
+    const res = await put(app, next);
+    expect(res.statusCode).toBe(409);
+    expect(res.json().code).toBe("status_in_use");
+    expect(mockPrisma.appointment.count).toHaveBeenCalledWith({
+      where: { businessId: "b1", status: "done" },
+    });
+    expect(mockPrisma.business.update).not.toHaveBeenCalled();
+  });
+
+  it("allows removing a status with no appointments", async () => {
+    const config = validConfig();
+    mockPrisma.businessMember.findFirst.mockResolvedValue(membership(config));
+    mockPrisma.appointment.count.mockResolvedValue(0);
+    mockPrisma.business.update.mockResolvedValue({ id: "b1" });
+    const next = { ...config, statuses: config.statuses.filter((s) => s.key !== "done") };
+    const app = await buildApp();
+    apps.push(app);
+    const res = await put(app, next);
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.appointment.count).toHaveBeenCalledWith({
+      where: { businessId: "b1", status: "done" },
+    });
+  });
+
+  it("400s on invalid working hours", async () => {
+    const config = validConfig();
+    config.workingHours.mon = [{ start: "12:00", end: "09:00" }];
+    mockPrisma.businessMember.findFirst.mockResolvedValue(membership(config));
+    const app = await buildApp();
+    apps.push(app);
+    const res = await put(app, config);
+    expect(res.statusCode).toBe(400);
+    expect(res.json().code).toBe("invalid_working_hours");
     expect(mockPrisma.business.update).not.toHaveBeenCalled();
   });
 });

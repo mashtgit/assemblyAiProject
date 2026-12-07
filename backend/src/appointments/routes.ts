@@ -145,4 +145,160 @@ export const appointmentsRoutes: FastifyPluginAsync<{ config: Config }> = async 
     });
     return { slots };
   });
+
+  app.get("/api/businesses/:businessId/appointments", { preHandler: guard }, async (req, reply) => {
+    const { businessId } = req.params as { businessId: string };
+    const membership = await requireMembership(businessId, req.userId!);
+    if (!membership) {
+      return reply.code(404).send({ error: "business not found" });
+    }
+
+    const query = req.query as Record<string, unknown>;
+    const from = parseDate(query.from);
+    const to = parseDate(query.to);
+    const employeeId = optionalId(query.employeeId);
+    const contactId = optionalId(query.contactId);
+    const status = typeof query.status === "string" ? query.status.trim() : "";
+    const appointments = await prisma.appointment.findMany({
+      where: {
+        businessId,
+        ...((from || to) && { startsAt: { ...(from && { gte: from }), ...(to && { lte: to }) } }),
+        ...(employeeId && { employeeId }),
+        ...(contactId && { contactId }),
+        ...(status && { status }),
+      },
+      orderBy: { startsAt: "asc" },
+      take: 500,
+    });
+    return { appointments };
+  });
+
+  app.put("/api/businesses/:businessId/appointments/:id", { preHandler: guard }, async (req, reply) => {
+    const { businessId, id } = req.params as { businessId: string; id: string };
+    const membership = await requireMembership(businessId, req.userId!);
+    if (!membership) {
+      return reply.code(404).send({ error: "business not found" });
+    }
+
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const current = await prisma.appointment.findUnique({ where: { id, businessId } });
+    if (!current) {
+      return reply.code(404).send({ error: "appointment not found" });
+    }
+
+    const data: {
+      contactId?: string; employeeId?: string | null; serviceId?: string | null;
+      vehicleId?: string | null; status?: string; startsAt?: Date; endsAt?: Date;
+      note?: string | null;
+    } = {};
+    if ("contactId" in body) {
+      const contactId = typeof body.contactId === "string" ? body.contactId.trim() : "";
+      if (!contactId) {
+        return reply.code(400).send({ error: "contactId is required", field: "contactId" });
+      }
+      if (!await prisma.contact.findFirst({ where: { id: contactId, businessId } })) {
+        return reply.code(404).send({ error: "contact not found", code: "contact_not_found", field: "contactId" });
+      }
+      data.contactId = contactId;
+    }
+    if ("employeeId" in body) {
+      // empty string means unassigned: findConflict(null) skips the count instead of counting all employees
+      const employeeId = optionalId(body.employeeId);
+      if (employeeId === undefined) {
+        data.employeeId = null;
+      } else if (employeeId && !await prisma.employee.findFirst({ where: { id: employeeId, businessId } })) {
+        return reply.code(404).send({ error: "employee not found", code: "employee_not_found", field: "employeeId" });
+      } else {
+        data.employeeId = employeeId;
+      }
+    }
+    if ("serviceId" in body) {
+      const serviceId = optionalId(body.serviceId);
+      if (serviceId === undefined) {
+        data.serviceId = null;
+      } else if (serviceId && !await prisma.service.findFirst({ where: { id: serviceId, businessId } })) {
+        return reply.code(404).send({ error: "service not found", code: "service_not_found", field: "serviceId" });
+      } else {
+        data.serviceId = serviceId;
+      }
+    }
+    if ("vehicleId" in body) {
+      const vehicleId = optionalId(body.vehicleId);
+      if (vehicleId === undefined) {
+        data.vehicleId = null;
+      } else if (vehicleId && !await prisma.vehicle.findFirst({ where: { id: vehicleId, businessId } })) {
+        return reply.code(404).send({ error: "vehicle not found", code: "vehicle_not_found", field: "vehicleId" });
+      } else {
+        data.vehicleId = vehicleId;
+      }
+    }
+    if ("status" in body) {
+      const statuses = (membership.business.config as { statuses?: { key?: unknown }[] } | null)?.statuses;
+      const status = typeof body.status === "string" ? body.status : "";
+      if (!Array.isArray(statuses) || !statuses.some((s) => s && typeof s.key === "string" && s.key === status)) {
+        return reply.code(400).send({ error: "invalid status", code: "invalid_status", field: "status" });
+      }
+      data.status = status;
+    }
+    if ("startsAt" in body) {
+      const startsAt = parseDate(body.startsAt);
+      if (!startsAt) {
+        return reply.code(400).send({ error: "invalid range", code: "invalid_range", field: "startsAt" });
+      }
+      data.startsAt = startsAt;
+    }
+    if ("endsAt" in body) {
+      const endsAt = parseDate(body.endsAt);
+      if (!endsAt) {
+        return reply.code(400).send({ error: "invalid range", code: "invalid_range", field: "endsAt" });
+      }
+      data.endsAt = endsAt;
+    }
+    const startsAt = data.startsAt ?? current.startsAt;
+    const endsAt = data.endsAt ?? current.endsAt;
+    if (endsAt <= startsAt) {
+      return reply.code(400).send({ error: "invalid range", code: "invalid_range", field: "startsAt" });
+    }
+    if (data.startsAt !== undefined || data.endsAt !== undefined || data.employeeId !== undefined) {
+      const employeeId = data.employeeId !== undefined ? data.employeeId : current.employeeId;
+      if (await findConflict({ businessId, employeeId, startsAt, endsAt, excludeId: id })) {
+        return reply.code(409).send({ error: "slot taken", code: "slot_taken", field: "startsAt" });
+      }
+    }
+    if ("note" in body) {
+      data.note = typeof body.note === "string" ? body.note.trim() || null : null;
+    }
+
+    try {
+      const appointment = await prisma.appointment.update({ where: { id, businessId }, data });
+      return { appointment };
+    } catch (e) {
+      if ((e as { code?: string }).code === "P2025") {
+        return reply.code(404).send({ error: "appointment not found" });
+      }
+      throw e;
+    }
+  });
+
+  app.delete("/api/businesses/:businessId/appointments/:id", { preHandler: guard }, async (req, reply) => {
+    const { businessId, id } = req.params as { businessId: string; id: string };
+    const membership = await requireMembership(businessId, req.userId!);
+    if (!membership) {
+      return reply.code(404).send({ error: "business not found" });
+    }
+
+    const appointment = await prisma.appointment.findUnique({ where: { id, businessId } });
+    if (!appointment) {
+      return reply.code(404).send({ error: "appointment not found" });
+    }
+    try {
+      await prisma.appointment.delete({ where: { id, businessId } });
+      return { ok: true };
+    } catch (e) {
+      if ((e as { code?: string }).code === "P2025") {
+        return reply.code(404).send({ error: "appointment not found" });
+      }
+      throw e;
+    }
+  });
 };

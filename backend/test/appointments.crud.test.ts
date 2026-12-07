@@ -1,0 +1,296 @@
+import cookie from "@fastify/cookie";
+import Fastify, { type FastifyInstance } from "fastify";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { signSession } from "../src/auth/session.js";
+import type { Config } from "../src/config.js";
+import { crmRoutes } from "../src/crm/index.js";
+import { templateConfig, type BusinessConfig } from "../src/crm/templates/index.js";
+
+const SECRET = "test-secret";
+const cfg = { sessionSecret: SECRET } as unknown as Config;
+
+const { mockPrisma } = vi.hoisted(() => ({
+  mockPrisma: {
+    businessMember: { findFirst: vi.fn() },
+    contact: { findFirst: vi.fn() },
+    employee: { findFirst: vi.fn() },
+    service: { findFirst: vi.fn() },
+    vehicle: { findFirst: vi.fn() },
+    appointment: {
+      count: vi.fn(), create: vi.fn(), findMany: vi.fn(),
+      findUnique: vi.fn(), update: vi.fn(), delete: vi.fn(),
+    },
+  },
+}));
+vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
+
+async function buildApp(): Promise<FastifyInstance> {
+  const app = Fastify();
+  await app.register(cookie);
+  await app.register(crmRoutes, { config: cfg });
+  return app;
+}
+
+const apps: FastifyInstance[] = [];
+const headers = { cookie: `session=${signSession({ userId: "u1" }, SECRET, 3600)}` };
+const startsAt = "2026-12-10T10:00:00.000Z";
+const endsAt = "2026-12-10T11:00:00.000Z";
+const movedStartsAt = "2026-12-10T12:00:00.000Z";
+const movedEndsAt = "2026-12-10T13:00:00.000Z";
+
+function membership(config: BusinessConfig = templateConfig("beauty_salon", "Europe/Kyiv")) {
+  return {
+    businessId: "b1", userId: "u1", role: "owner",
+    business: { id: "b1", name: "My salon", industry: "beauty_salon", config },
+  };
+}
+
+function existing(overrides: Record<string, unknown> = {}) {
+  return {
+    id: "ap1", businessId: "b1", contactId: "c1", employeeId: "e1",
+    serviceId: null, vehicleId: null, status: "booked",
+    startsAt: new Date(startsAt), endsAt: new Date(endsAt), note: null,
+    ...overrides,
+  };
+}
+
+function stubMember() {
+  mockPrisma.businessMember.findFirst.mockResolvedValue(membership());
+  mockPrisma.appointment.findUnique.mockResolvedValue(existing());
+  mockPrisma.appointment.count.mockResolvedValue(0);
+  mockPrisma.appointment.update.mockImplementation(async ({ data }: { data: unknown }) => ({ id: "ap1", ...(data as object) }));
+  mockPrisma.appointment.delete.mockResolvedValue({ id: "ap1" });
+  mockPrisma.appointment.findMany.mockResolvedValue([existing()]);
+}
+
+function list(app: FastifyInstance, query = "", auth = true) {
+  return app.inject({
+    method: "GET", url: `/api/businesses/b1/appointments${query ? `?${query}` : ""}`,
+    headers: auth ? headers : {},
+  });
+}
+
+function update(app: FastifyInstance, id = "ap1", payload: Record<string, unknown> = {}, auth = true) {
+  return app.inject({
+    method: "PUT", url: `/api/businesses/b1/appointments/${id}`,
+    headers: auth ? headers : {}, payload,
+  });
+}
+
+function remove(app: FastifyInstance, id = "ap1", auth = true) {
+  return app.inject({
+    method: "DELETE", url: `/api/businesses/b1/appointments/${id}`,
+    headers: auth ? headers : {},
+  });
+}
+
+beforeEach(() => {
+  for (const model of Object.values(mockPrisma)) {
+    for (const fn of Object.values(model)) (fn as { mockReset: () => void }).mockReset();
+  }
+});
+afterEach(async () => {
+  while (apps.length) await apps.pop()?.close();
+});
+
+describe("appointments CRUD — membership and auth", () => {
+  it("404s for a non-member on all three routes before touching appointment data", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue(null);
+    const app = await buildApp();
+    apps.push(app);
+    for (const res of [
+      await list(app),
+      await update(app, "ap1", { status: "done" }),
+      await remove(app),
+    ]) {
+      expect(res.statusCode).toBe(404);
+      expect(res.json()).toEqual({ error: "business not found" });
+    }
+    expect(mockPrisma.appointment.findMany).not.toHaveBeenCalled();
+    expect(mockPrisma.appointment.findUnique).not.toHaveBeenCalled();
+    expect(mockPrisma.appointment.count).not.toHaveBeenCalled();
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+    expect(mockPrisma.appointment.delete).not.toHaveBeenCalled();
+  });
+
+  it("401s without a session", async () => {
+    const app = await buildApp();
+    apps.push(app);
+    const res = await list(app, "", false);
+    expect(res.statusCode).toBe(401);
+    expect(mockPrisma.businessMember.findFirst).not.toHaveBeenCalled();
+  });
+});
+
+describe("GET /api/businesses/:businessId/appointments", () => {
+  it("returns appointments ordered by startsAt and limited to 500", async () => {
+    stubMember();
+    const app = await buildApp();
+    apps.push(app);
+    const res = await list(app);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ appointments: [expect.objectContaining({ id: "ap1" })] });
+    expect(mockPrisma.appointment.findMany).toHaveBeenCalledWith({
+      where: { businessId: "b1" },
+      orderBy: { startsAt: "asc" },
+      take: 500,
+    });
+  });
+
+  it("maps from/to into a startsAt range and applies optional filters", async () => {
+    stubMember();
+    const app = await buildApp();
+    apps.push(app);
+    const from = "2026-12-10T00:00:00.000Z";
+    const to = "2026-12-10T23:59:59.000Z";
+    const res = await list(app, `from=${from}&to=${to}&employeeId=e1&contactId=c1&status=booked`);
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.appointment.findMany).toHaveBeenCalledWith({
+      where: {
+        businessId: "b1",
+        startsAt: { gte: new Date(from), lte: new Date(to) },
+        employeeId: "e1",
+        contactId: "c1",
+        status: "booked",
+      },
+      orderBy: { startsAt: "asc" },
+      take: 500,
+    });
+  });
+});
+
+describe("PUT /api/businesses/:businessId/appointments/:id", () => {
+  it("409s with slot_taken when the moved slot is occupied by another appointment", async () => {
+    stubMember();
+    mockPrisma.appointment.count.mockResolvedValueOnce(1);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { startsAt: movedStartsAt, endsAt: movedEndsAt });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toEqual({ error: expect.any(String), code: "slot_taken", field: "startsAt" });
+    expect(mockPrisma.appointment.count).toHaveBeenCalledWith({
+      where: {
+        businessId: "b1", employeeId: "e1", status: { in: ["booked"] },
+        startsAt: { lt: new Date(movedEndsAt) }, endsAt: { gt: new Date(movedStartsAt) },
+        id: { not: "ap1" },
+      },
+    });
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+  });
+
+  it("updates a free slot and excludes the appointment itself from the conflict count", async () => {
+    stubMember();
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { startsAt: movedStartsAt, endsAt: movedEndsAt });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ appointment: expect.objectContaining({ id: "ap1" }) });
+    expect(mockPrisma.appointment.count).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ id: { not: "ap1" } }),
+    }));
+    expect(mockPrisma.appointment.update).toHaveBeenCalledWith({
+      where: { id: "ap1", businessId: "b1" },
+      data: { startsAt: new Date(movedStartsAt), endsAt: new Date(movedEndsAt) },
+    });
+  });
+
+  it("400s on a status that is not a key in the business config", async () => {
+    stubMember();
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { status: "bogus" });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({ error: expect.any(String), code: "invalid_status", field: "status" });
+    expect(mockPrisma.appointment.count).not.toHaveBeenCalled();
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+  });
+
+  it("404s when a referenced employee belongs to another business", async () => {
+    stubMember();
+    mockPrisma.employee.findFirst.mockResolvedValue(null);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { employeeId: "foreign" });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toMatchObject({ code: "employee_not_found", field: "employeeId" });
+    expect(mockPrisma.employee.findFirst).toHaveBeenCalledWith({ where: { id: "foreign", businessId: "b1" } });
+    expect(mockPrisma.appointment.count).not.toHaveBeenCalled();
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+  });
+
+  it("treats an empty employeeId as unassigned without a false slot conflict", async () => {
+    stubMember();
+    mockPrisma.appointment.count.mockResolvedValue(1);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { employeeId: "" });
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.appointment.count).not.toHaveBeenCalled();
+    expect(mockPrisma.appointment.update).toHaveBeenCalledWith({
+      where: { id: "ap1", businessId: "b1" },
+      data: { employeeId: null },
+    });
+  });
+
+  it("404s when the appointment is missing or belongs to another business", async () => {
+    stubMember();
+    mockPrisma.appointment.findUnique.mockResolvedValue(null);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "foreign", { status: "done" });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: "appointment not found" });
+    expect(mockPrisma.appointment.findUnique).toHaveBeenCalledWith({ where: { id: "foreign", businessId: "b1" } });
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+  });
+
+  it("404s only on a P2025 update error and rethrows other errors", async () => {
+    stubMember();
+    mockPrisma.appointment.update.mockRejectedValueOnce(Object.assign(new Error("Record not found"), { code: "P2025" }));
+    mockPrisma.appointment.update.mockRejectedValueOnce(new Error("database unavailable"));
+    const app = await buildApp();
+    apps.push(app);
+    const missing = await update(app, "ap1", { status: "done" });
+    expect(missing.statusCode).toBe(404);
+    expect(missing.json()).toEqual({ error: "appointment not found" });
+    const broken = await update(app, "ap1", { status: "done" });
+    expect(broken.statusCode).toBe(500);
+  });
+});
+
+describe("DELETE /api/businesses/:businessId/appointments/:id", () => {
+  it("404s for a foreign or missing appointment without deleting", async () => {
+    stubMember();
+    mockPrisma.appointment.findUnique.mockResolvedValue(null);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await remove(app, "foreign");
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: "appointment not found" });
+    expect(mockPrisma.appointment.findUnique).toHaveBeenCalledWith({ where: { id: "foreign", businessId: "b1" } });
+    expect(mockPrisma.appointment.delete).not.toHaveBeenCalled();
+  });
+
+  it("deletes an owned appointment and returns { ok: true }", async () => {
+    stubMember();
+    const app = await buildApp();
+    apps.push(app);
+    const res = await remove(app);
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ ok: true });
+    expect(mockPrisma.appointment.delete).toHaveBeenCalledWith({ where: { id: "ap1", businessId: "b1" } });
+  });
+
+  it("404s only on a P2025 delete error and rethrows other errors", async () => {
+    stubMember();
+    mockPrisma.appointment.delete.mockRejectedValueOnce(Object.assign(new Error("Record not found"), { code: "P2025" }));
+    mockPrisma.appointment.delete.mockRejectedValueOnce(new Error("database unavailable"));
+    const app = await buildApp();
+    apps.push(app);
+    const missing = await remove(app);
+    expect(missing.statusCode).toBe(404);
+    expect(missing.json()).toEqual({ error: "appointment not found" });
+    const broken = await remove(app);
+    expect(broken.statusCode).toBe(500);
+  });
+});

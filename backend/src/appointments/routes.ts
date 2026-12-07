@@ -1,9 +1,16 @@
 import type { FastifyPluginAsync } from "fastify";
 import { authGuard } from "../auth/middleware.js";
 import type { Config } from "../config.js";
+import { activeStatusKeys, type BusinessConfig, type Weekday } from "../crm/templates/index.js";
 import { requireMembership } from "../crm/services/membership.js";
 import { prisma } from "../db/client.js";
+import { addDays, computeFreeSlots, zonedWallToUtc } from "./slots.js";
 import { findConflict } from "./service.js";
+
+const weekdayByLabel: Record<string, Weekday> = {
+  Sun: "sun", Mon: "mon", Tue: "tue", Wed: "wed",
+  Thu: "thu", Fri: "fri", Sat: "sat",
+};
 
 function optionalId(raw: unknown): string | null | undefined {
   if (raw === undefined || raw === null) return null;
@@ -82,5 +89,60 @@ export const appointmentsRoutes: FastifyPluginAsync<{ config: Config }> = async 
       },
     });
     return { appointment };
+  });
+
+  app.get("/api/businesses/:businessId/slots", { preHandler: guard }, async (req, reply) => {
+    const { businessId } = req.params as { businessId: string };
+    const membership = await requireMembership(businessId, req.userId!);
+    if (!membership) {
+      return reply.code(404).send({ error: "business not found" });
+    }
+
+    const query = req.query as Record<string, unknown>;
+    const day = typeof query.day === "string" ? query.day : "";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(`${day}T00:00:00Z`))) {
+      return reply.code(400).send({ error: "invalid day", code: "invalid_day", field: "day" });
+    }
+    const employeeId = typeof query.employeeId === "string" ? query.employeeId.trim() : "";
+    if (!employeeId) {
+      return reply.code(400).send({ error: "employeeId is required", code: "employee_required", field: "employeeId" });
+    }
+
+    const config = membership.business.config as BusinessConfig;
+    const serviceId = optionalId(query.serviceId);
+    if (serviceId === undefined) {
+      return reply.code(400).send({ error: "invalid serviceId", field: "serviceId" });
+    }
+    let durationMinutes = 30;
+    if (serviceId) {
+      const service = await prisma.service.findFirst({ where: { id: serviceId, businessId } });
+      if (!service) {
+        return reply.code(404).send({ error: "service not found", code: "service_not_found", field: "serviceId" });
+      }
+      durationMinutes = service.durationMinutes;
+    }
+
+    const localNoon = zonedWallToUtc(day, "12:00", config.timezone);
+    const label = new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: config.timezone }).format(localNoon);
+    const weekday = weekdayByLabel[label] ?? "mon";
+
+    const busy = await prisma.appointment.findMany({
+      where: {
+        businessId, employeeId,
+        status: { in: activeStatusKeys(config) },
+        startsAt: {
+          gte: zonedWallToUtc(day, "00:00", config.timezone),
+          lt: zonedWallToUtc(addDays(day, 1), "00:00", config.timezone),
+        },
+      },
+    });
+    const slots = computeFreeSlots({
+      day,
+      workingHours: config.workingHours[weekday] ?? [],
+      busy,
+      durationMinutes,
+      timeZone: config.timezone,
+    });
+    return { slots };
   });
 };

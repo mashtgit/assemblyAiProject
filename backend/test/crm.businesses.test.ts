@@ -12,7 +12,7 @@ const cfg = { sessionSecret: SECRET } as unknown as Config;
 const { mockPrisma } = vi.hoisted(() => {
   const businessMember = { findFirst: vi.fn(), create: vi.fn() };
   const business = { findMany: vi.fn(), create: vi.fn(), update: vi.fn() };
-  const agent = { findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn() };
+  const agent = { findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn(), count: vi.fn() };
   const appointment = { count: vi.fn() };
   return { mockPrisma: { businessMember, business, agent, appointment } };
 });
@@ -279,5 +279,130 @@ describe("PUT /api/businesses/:businessId/config", () => {
     expect(res.statusCode).toBe(400);
     expect(res.json().code).toBe("invalid_working_hours");
     expect(mockPrisma.business.update).not.toHaveBeenCalled();
+  });
+});
+
+describe("GET /api/businesses/:businessId/agents", () => {
+  const membership = () => ({
+    businessId: "b1", userId: "u1", role: "owner", business: { id: "b1" },
+  });
+
+  it("404s for a non-member before reading agents", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue(null);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "GET", url: "/api/businesses/b1/agents", headers: { cookie: `session=${token}` },
+    });
+    expect(res.statusCode).toBe(404);
+    expect(mockPrisma.agent.findMany).not.toHaveBeenCalled();
+    expect(mockPrisma.agent.count).not.toHaveBeenCalled();
+  });
+
+  it("returns business agents and this user's unassigned count", async () => {
+    const agents = [{ id: "a1", businessId: "b1" }];
+    mockPrisma.businessMember.findFirst.mockResolvedValue(membership());
+    mockPrisma.agent.findMany.mockResolvedValue(agents);
+    mockPrisma.agent.count.mockResolvedValue(2);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "GET", url: "/api/businesses/b1/agents", headers: { cookie: `session=${token}` },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ agents, unassignedCount: 2 });
+    expect(mockPrisma.agent.findMany).toHaveBeenCalledWith({ where: { businessId: "b1" } });
+    expect(mockPrisma.agent.count).toHaveBeenCalledWith({ where: { businessId: null, userId: "u1" } });
+  });
+});
+
+describe("POST /api/businesses/:businessId/agents/:agentId/assign", () => {
+  const membership = () => ({
+    businessId: "b1", userId: "u1", role: "owner", business: { id: "b1" },
+  });
+  const assign = (app: FastifyInstance, payload: unknown) =>
+    app.inject({
+      method: "POST", url: "/api/businesses/b1/agents/a1/assign",
+      headers: { cookie: `session=${token}` }, payload,
+    });
+
+  it("404s for a non-member before touching the agent", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue(null);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await assign(app, { assign: true });
+    expect(res.statusCode).toBe(404);
+    expect(mockPrisma.agent.findFirst).not.toHaveBeenCalled();
+    expect(mockPrisma.agent.update).not.toHaveBeenCalled();
+  });
+
+  it("404s when the agent belongs to another user", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue(membership());
+    mockPrisma.agent.findFirst.mockResolvedValue(null);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await assign(app, { assign: true });
+    expect(res.statusCode).toBe(404);
+    expect(mockPrisma.agent.findFirst).toHaveBeenCalledWith({ where: { id: "a1", userId: "u1" } });
+    expect(mockPrisma.agent.update).not.toHaveBeenCalled();
+  });
+
+  it("assigns an owned agent to the business", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue(membership());
+    mockPrisma.agent.findFirst.mockResolvedValue({ id: "a1", userId: "u1" });
+    mockPrisma.agent.update.mockResolvedValue({ id: "a1", businessId: "b1" });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await assign(app, { assign: true });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ ok: true });
+    expect(mockPrisma.agent.update).toHaveBeenCalledWith({
+      where: { id: "a1" }, data: { businessId: "b1" },
+    });
+  });
+
+  it("unassigns an owned agent when assign is false", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue(membership());
+    mockPrisma.agent.findFirst.mockResolvedValue({ id: "a1", userId: "u1" });
+    mockPrisma.agent.update.mockResolvedValue({ id: "a1", businessId: null });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await assign(app, { assign: false });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ ok: true });
+    expect(mockPrisma.agent.update).toHaveBeenCalledWith({
+      where: { id: "a1" }, data: { businessId: null },
+    });
+  });
+
+  it("400s when assign is not a boolean", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue(membership());
+    const app = await buildApp();
+    apps.push(app);
+    const res = await assign(app, { assign: "yes" });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ field: "assign" });
+    expect(mockPrisma.agent.update).not.toHaveBeenCalled();
+  });
+
+  it("404s when the update matches no row", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue(membership());
+    mockPrisma.agent.findFirst.mockResolvedValue({ id: "a1", userId: "u1" });
+    mockPrisma.agent.update.mockRejectedValue(Object.assign(new Error("Record not found"), { code: "P2025" }));
+    const app = await buildApp();
+    apps.push(app);
+    const res = await assign(app, { assign: true });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: "agent not found" });
+  });
+
+  it("rethrows non-P2025 update errors", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue(membership());
+    mockPrisma.agent.findFirst.mockResolvedValue({ id: "a1", userId: "u1" });
+    mockPrisma.agent.update.mockRejectedValue(new Error("database unavailable"));
+    const app = await buildApp();
+    apps.push(app);
+    const res = await assign(app, { assign: true });
+    expect(res.statusCode).toBe(500);
   });
 });

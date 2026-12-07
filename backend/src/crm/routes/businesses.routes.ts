@@ -173,4 +173,42 @@ export const businessesRoutes: FastifyPluginAsync<{ config: Config }> = async (a
     const business = await prisma.business.update({ where: { id: businessId }, data: { config } });
     return { business };
   });
+
+  app.get("/api/businesses/:businessId/agents", { preHandler: guard }, async (req, reply) => {
+    const { businessId } = req.params as { businessId: string };
+    const membership = await requireMembership(businessId, req.userId!);
+    if (!membership) {
+      return reply.code(404).send({ error: "business not found" });
+    }
+    const agents = await prisma.agent.findMany({ where: { businessId } });
+    const unassignedCount = await prisma.agent.count({ where: { businessId: null, userId: req.userId! } });
+    return { agents, unassignedCount };
+  });
+
+  app.post("/api/businesses/:businessId/agents/:agentId/assign", { preHandler: guard }, async (req, reply) => {
+    const { businessId, agentId } = req.params as { businessId: string; agentId: string };
+    const membership = await requireMembership(businessId, req.userId!);
+    if (!membership) {
+      return reply.code(404).send({ error: "business not found" });
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    if (typeof body.assign !== "boolean") {
+      return reply.code(400).send({ error: "assign must be a boolean", field: "assign" });
+    }
+    const agent = await prisma.agent.findFirst({ where: { id: agentId, userId: req.userId! } });
+    if (!agent) {
+      return reply.code(404).send({ error: "agent not found" });
+    }
+    try {
+      await prisma.agent.update({
+        where: { id: agentId }, data: { businessId: body.assign ? businessId : null },
+      });
+      return { ok: true };
+    } catch (e) {
+      if ((e as { code?: string }).code === "P2025") {
+        return reply.code(404).send({ error: "agent not found" });
+      }
+      throw e;
+    }
+  });
 };

@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { Button } from "../../../theme";
 import { crmApi } from "../../api";
+import { validateConfig } from "../../config";
 import type { Business, BusinessConfig, BusinessStatus, DayRange, StatusKind, Weekday } from "../../types";
 
 const WEEKDAYS: { key: Weekday; label: string }[] = [
@@ -55,6 +56,12 @@ export default function ParamsTab({ business, onUpdated }: {
 
   async function save(e: FormEvent) {
     e.preventDefault();
+    const validationErrors = validateConfig(config);
+    if (validationErrors.length > 0) {
+      setError(validationErrors.map(({ field, message }) => `${field}: ${message}`).join(" · "));
+      setSaved(false);
+      return;
+    }
     setSaving(true);
     setError("");
     setSaved(false);

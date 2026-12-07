@@ -4,8 +4,11 @@ import { useParams } from "react-router-dom";
 import { api, type Agent } from "../../lib/api";
 import { Button } from "../../theme";
 import { crmApi, industryLabel } from "../api";
+import AppointmentsTab from "../components/tabs/AppointmentsTab";
+import ContactsTab from "../components/tabs/ContactsTab";
 import JournalTab from "../components/tabs/JournalTab";
 import ParamsTab from "../components/tabs/ParamsTab";
+import StaffTab from "../components/tabs/StaffTab";
 import type { Business, CrmAgent } from "../types";
 
 const TABS = [
@@ -16,14 +19,6 @@ const TABS = [
   { id: "params", label: "Params", icon: Settings },
 ] as const;
 type TabId = (typeof TABS)[number]["id"];
-
-function PlaceholderTab({ title }: { title: string }) {
-  return (
-    <p className="rounded-xl border border-slate-200 bg-white p-6 text-center text-sm text-slate-400">
-      {title} will be available in the next step
-    </p>
-  );
-}
 
 export default function CrmBusiness() {
   const { businessId } = useParams();
@@ -208,9 +203,9 @@ export default function CrmBusiness() {
 
       <main>
         {activeTab === "journal" && <JournalTab business={business} />}
-        {activeTab === "contacts" && <PlaceholderTab title="Contacts" />}
-        {activeTab === "staff" && <PlaceholderTab title="Staff" />}
-        {activeTab === "appointments" && <PlaceholderTab title="Appointments" />}
+        {activeTab === "contacts" && <ContactsTab key={business.id} business={business} />}
+        {activeTab === "staff" && <StaffTab key={business.id} business={business} />}
+        {activeTab === "appointments" && <AppointmentsTab key={business.id} business={business} />}
         {activeTab === "params" && <ParamsTab business={business} onUpdated={setBusiness} />}
       </main>
     </div>

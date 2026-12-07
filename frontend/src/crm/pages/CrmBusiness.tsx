@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { BookOpen, Bot, CalendarDays, Settings, UserCog, Users } from "lucide-react";
 import { useParams } from "react-router-dom";
 import { api, type Agent } from "../../lib/api";
@@ -37,6 +37,10 @@ export default function CrmBusiness() {
   const [agentsLoading, setAgentsLoading] = useState(true);
   const [agentsError, setAgentsError] = useState("");
   const [agentBusy, setAgentBusy] = useState<string | null>(null);
+  const [agentsBusinessId, setAgentsBusinessId] = useState<string | null>(null);
+  const agentsRequestId = useRef(0);
+  const currentBusinessId = useRef(businessId);
+  currentBusinessId.current = businessId;
 
   useEffect(() => {
     if (!businessId) return;
@@ -62,7 +66,13 @@ export default function CrmBusiness() {
   }, [businessId]);
 
   const loadAgents = useCallback(async () => {
-    if (!businessId) return;
+    if (!businessId || currentBusinessId.current !== businessId) return;
+    const requestId = ++agentsRequestId.current;
+    const isStale = () => requestId !== agentsRequestId.current || currentBusinessId.current !== businessId;
+    setAgents([]);
+    setUnassignedCount(0);
+    setAgentsBusinessId(null);
+    setAgentBusy(null);
     setAgentsLoading(true);
     setAgentsError("");
     try {
@@ -70,6 +80,7 @@ export default function CrmBusiness() {
         api.getAgents(),
         crmApi.listBusinessAgents(businessId),
       ]);
+      if (isStale()) return;
       const unassigned = all.agents.filter((agent) =>
         (agent as Agent & { businessId: string | null }).businessId === null
       ).map((agent): CrmAgent => ({
@@ -81,28 +92,41 @@ export default function CrmBusiness() {
       }));
       setAgents([...assigned.agents, ...unassigned]);
       setUnassignedCount(assigned.unassignedCount);
+      setAgentsBusinessId(businessId);
     } catch (e) {
-      setAgentsError(String((e as Error).message));
+      if (!isStale()) setAgentsError(String((e as Error).message));
     } finally {
-      setAgentsLoading(false);
+      if (!isStale()) setAgentsLoading(false);
     }
   }, [businessId]);
 
-  useEffect(() => { void loadAgents(); }, [loadAgents]);
+  useEffect(() => {
+    setAgents([]);
+    setUnassignedCount(0);
+    setAgentsBusinessId(null);
+    setAgentBusy(null);
+    setAgentsError("");
+    void loadAgents();
+    return () => { agentsRequestId.current += 1; };
+  }, [loadAgents]);
 
   async function setAssignment(agentId: string, assign: boolean) {
     if (!businessId) return;
+    const operationId = agentsRequestId.current;
+    const isStale = () => operationId !== agentsRequestId.current || currentBusinessId.current !== businessId;
     setAgentBusy(agentId);
     setAgentsError("");
     try {
       await crmApi.assignAgent(businessId, agentId, assign);
-      await loadAgents();
+      if (!isStale()) await loadAgents();
     } catch (e) {
-      setAgentsError(String((e as Error).message));
+      if (!isStale()) setAgentsError(String((e as Error).message));
     } finally {
-      setAgentBusy(null);
+      if (!isStale()) setAgentBusy(null);
     }
   }
+
+  const agentsVisible = agentsBusinessId === businessId && !agentsLoading;
 
   if (loading) return <p className="text-sm text-slate-400">Loading business...</p>;
   if (error || !business) return <div className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error || "Business not found"}</div>;
@@ -119,24 +143,24 @@ export default function CrmBusiness() {
           <h2 id="business-agents-title" className="flex items-center gap-2 font-semibold">
             <Bot className="h-5 w-5 text-slate-500" aria-hidden="true" /> Agents
           </h2>
-          {businessCount > 1 && (
+          {agentsVisible && businessCount > 1 && (
             <span className="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-medium text-amber-800">
               {unassignedCount} unassigned
             </span>
           )}
         </div>
-        {businessCount > 1 && unassignedCount > 0 && (
+        {agentsVisible && businessCount > 1 && unassignedCount > 0 && (
           <p className="mb-3 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
             Unassigned agents are excluded from this journal while you have multiple businesses.
           </p>
         )}
         {agentsLoading && <p className="text-sm text-slate-400">Loading agents...</p>}
         {agentsError && <div className="mb-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{agentsError}</div>}
-        {!agentsLoading && !agentsError && agents.length === 0 && (
+        {agentsVisible && !agentsError && agents.length === 0 && (
           <p className="text-sm text-slate-400">No agents available</p>
         )}
         <div className="grid gap-2 md:grid-cols-2">
-          {agents.map((agent) => {
+          {agentsVisible && agents.map((agent) => {
             const unassigned = agent.businessId === null;
             return (
               <div

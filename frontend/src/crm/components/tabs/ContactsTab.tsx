@@ -121,6 +121,7 @@ export default function ContactsTab({ business }: { business: Business }) {
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [search, setSearch] = useState("");
   const [query, setQuery] = useState("");
+  const [refresh, setRefresh] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -143,7 +144,7 @@ export default function ContactsTab({ business }: { business: Business }) {
       .catch((e) => { if (active) setError(String((e as Error).message)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [business.id, query]);
+  }, [business.id, query, refresh]);
 
   function edit(contact: Contact) {
     setEditing(contact);
@@ -163,13 +164,10 @@ export default function ContactsTab({ business }: { business: Business }) {
     setFormError("");
     const data = { name: draft.name.trim(), phone: draft.phone.trim(), note: draft.note.trim() || null };
     try {
-      const result = editing
-        ? await crmApi.updateContact(business.id, editing.id, data)
-        : await crmApi.createContact(business.id, data);
-      setContacts((current) => editing
-        ? current.map((contact) => contact.id === editing.id ? result.contact : contact)
-        : [result.contact, ...current]);
+      if (editing) await crmApi.updateContact(business.id, editing.id, data);
+      else await crmApi.createContact(business.id, data);
       reset();
+      setRefresh((value) => value + 1);
     } catch (e) {
       setFormError(String((e as Error).message));
     } finally {
@@ -205,7 +203,7 @@ export default function ContactsTab({ business }: { business: Business }) {
             {editing && <Button type="button" size="sm" variant="secondary" onClick={reset}>Cancel</Button>}
           </div>
         </form>
-        {editing && business.config.modules.vehicles && <VehiclesSection businessId={business.id} contactId={editing.id} />}
+        {editing && business.config.modules.vehicles && <VehiclesSection key={editing.id} businessId={business.id} contactId={editing.id} />}
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white p-5">

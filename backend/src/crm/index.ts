@@ -1,4 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
+import { appointmentsRoutes } from "../appointments/routes.js";
 import type { Config } from "../config.js";
 import { businessesRoutes } from "./routes/businesses.routes.js";
 import { contactsRoutes } from "./routes/contacts.routes.js";
@@ -12,4 +13,5 @@ export const crmRoutes: FastifyPluginAsync<{ config: Config }> = async (app, { c
   await app.register(employeesRoutes, { config });
   await app.register(servicesRoutes, { config });
   await app.register(vehiclesRoutes, { config });
+  await app.register(appointmentsRoutes, { config });
 };

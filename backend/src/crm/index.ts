@@ -4,10 +4,12 @@ import { businessesRoutes } from "./routes/businesses.routes.js";
 import { contactsRoutes } from "./routes/contacts.routes.js";
 import { employeesRoutes } from "./routes/employees.routes.js";
 import { servicesRoutes } from "./routes/services.routes.js";
+import { vehiclesRoutes } from "./routes/vehicles.routes.js";
 
 export const crmRoutes: FastifyPluginAsync<{ config: Config }> = async (app, { config }) => {
   await app.register(businessesRoutes, { config });
   await app.register(contactsRoutes, { config });
   await app.register(employeesRoutes, { config });
   await app.register(servicesRoutes, { config });
+  await app.register(vehiclesRoutes, { config });
 };

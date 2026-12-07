@@ -1,5 +1,6 @@
 import {
   BarChart3,
+  Contact,
   Cpu,
   Headset,
   Home,
@@ -16,6 +17,7 @@ const NAV = [
   { to: "/dashboard/numbers", label: "Numbers", icon: Phone },
   { to: "/dashboard/models", label: "Models", icon: Cpu },
   { to: "/dashboard/agents", label: "Agents", icon: PhoneIncoming },
+  { to: "/dashboard/crm", label: "CRM", icon: Contact },
   { to: "/dashboard/analytics", label: "Analytics", icon: BarChart3 },
   { to: "/dashboard/settings", label: "Settings", icon: Settings },
 ];

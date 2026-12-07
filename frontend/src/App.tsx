@@ -14,6 +14,7 @@ import Models from "./pages/dashboard/Models";
 import Agents from "./pages/dashboard/Agents";
 import Analytics from "./pages/dashboard/Analytics";
 import Settings from "./pages/dashboard/Settings";
+import CrmRoutes from "./crm/pages/CrmRoutes";
 
 export default function App() {
   return (
@@ -38,6 +39,7 @@ export default function App() {
             <Route path="/dashboard/numbers" element={<Numbers />} />
             <Route path="/dashboard/models" element={<Models />} />
             <Route path="/dashboard/agents" element={<Agents />} />
+            <Route path="/dashboard/crm/*" element={<CrmRoutes />} />
             {/* старые адреса — на Agents */}
             <Route path="/dashboard/inbound" element={<Navigate to="/dashboard/agents" replace />} />
             <Route path="/dashboard/campaigns" element={<Navigate to="/dashboard/agents" replace />} />

@@ -1,0 +1,380 @@
+import cookie from "@fastify/cookie";
+import Fastify, { type FastifyInstance } from "fastify";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { signSession } from "../src/auth/session.js";
+import type { Config } from "../src/config.js";
+import { crmRoutes } from "../src/crm/index.js";
+
+const SECRET = "test-secret";
+const cfg = { sessionSecret: SECRET } as unknown as Config;
+
+const { mockPrisma } = vi.hoisted(() => {
+  const businessMember = { findFirst: vi.fn() };
+  const employee = { findMany: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() };
+  const service = { findMany: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() };
+  const appointment = { count: vi.fn() };
+  return { mockPrisma: { businessMember, employee, service, appointment } };
+});
+vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
+
+async function buildApp(): Promise<FastifyInstance> {
+  const app = Fastify();
+  await app.register(cookie);
+  await app.register(crmRoutes, { config: cfg });
+  return app;
+}
+
+const apps: FastifyInstance[] = [];
+const token = signSession({ userId: "u1" }, SECRET, 3600);
+const headers = { cookie: `session=${token}` };
+const membership = {
+  businessId: "b1", userId: "u1", role: "owner",
+  business: { id: "b1", name: "My salon", industry: "beauty_salon", config: {} },
+};
+
+beforeEach(() => {
+  for (const model of Object.values(mockPrisma)) {
+    for (const fn of Object.values(model)) (fn as { mockReset: () => void }).mockReset();
+  }
+  mockPrisma.businessMember.findFirst.mockResolvedValue(membership);
+});
+afterEach(async () => {
+  while (apps.length) await apps.pop()?.close();
+});
+
+describe("employees isolation", () => {
+  it("404s on GET for a non-member without reading employees", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue(null);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({ method: "GET", url: "/api/businesses/b1/employees", headers });
+    expect(res.statusCode).toBe(404);
+    expect(mockPrisma.employee.findMany).not.toHaveBeenCalled();
+  });
+
+  it("404s on POST for a non-member without writing employees", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue(null);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/businesses/b1/employees", headers,
+      payload: { name: "Ann" },
+    });
+    expect(res.statusCode).toBe(404);
+    expect(mockPrisma.employee.create).not.toHaveBeenCalled();
+  });
+
+  it("404s on PUT for a non-member without writing employees", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue(null);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/businesses/b1/employees/e1", headers, payload: { name: "Ann" },
+    });
+    expect(res.statusCode).toBe(404);
+    expect(mockPrisma.employee.update).not.toHaveBeenCalled();
+  });
+
+  it("404s on DELETE for a non-member without count or delete", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue(null);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({ method: "DELETE", url: "/api/businesses/b1/employees/e1", headers });
+    expect(res.statusCode).toBe(404);
+    expect(mockPrisma.appointment.count).not.toHaveBeenCalled();
+    expect(mockPrisma.employee.delete).not.toHaveBeenCalled();
+  });
+});
+
+describe("services isolation", () => {
+  it("404s on GET for a non-member without reading services", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue(null);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({ method: "GET", url: "/api/businesses/b1/services", headers });
+    expect(res.statusCode).toBe(404);
+    expect(mockPrisma.service.findMany).not.toHaveBeenCalled();
+  });
+
+  it("404s on POST for a non-member without writing services", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue(null);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/businesses/b1/services", headers,
+      payload: { name: "Cut", durationMinutes: 30 },
+    });
+    expect(res.statusCode).toBe(404);
+    expect(mockPrisma.service.create).not.toHaveBeenCalled();
+  });
+
+  it("404s on PUT for a non-member without writing services", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue(null);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/businesses/b1/services/s1", headers,
+      payload: { durationMinutes: 30 },
+    });
+    expect(res.statusCode).toBe(404);
+    expect(mockPrisma.service.update).not.toHaveBeenCalled();
+  });
+
+  it("404s on DELETE for a non-member without count or delete", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue(null);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({ method: "DELETE", url: "/api/businesses/b1/services/s1", headers });
+    expect(res.statusCode).toBe(404);
+    expect(mockPrisma.appointment.count).not.toHaveBeenCalled();
+    expect(mockPrisma.service.delete).not.toHaveBeenCalled();
+  });
+});
+
+describe("employees routes", () => {
+  it("requires a session", async () => {
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({ method: "GET", url: "/api/businesses/b1/employees" });
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toEqual({ error: "unauthorized" });
+  });
+
+  it("creates an employee with a trimmed name and specialization", async () => {
+    const created = { id: "e1", businessId: "b1", name: "Ann", specialization: "Master" };
+    mockPrisma.employee.create.mockResolvedValue(created);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/businesses/b1/employees", headers,
+      payload: { name: "  Ann  ", specialization: "  Master  " },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ employee: created });
+    expect(mockPrisma.employee.create).toHaveBeenCalledWith({
+      data: { businessId: "b1", name: "Ann", specialization: "Master" },
+    });
+  });
+
+  it("400s on a blank name", async () => {
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/businesses/b1/employees", headers,
+      payload: { name: "   " },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ field: "name" });
+    expect(mockPrisma.employee.create).not.toHaveBeenCalled();
+  });
+
+  it("lists employees scoped to the business", async () => {
+    const rows = [{ id: "e1", name: "Ann" }];
+    mockPrisma.employee.findMany.mockResolvedValue(rows);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({ method: "GET", url: "/api/businesses/b1/employees", headers });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ employees: rows });
+    expect(mockPrisma.employee.findMany).toHaveBeenCalledWith({
+      where: { businessId: "b1" },
+      take: 100,
+      orderBy: { createdAt: "desc" },
+    });
+  });
+
+  it("updates an employee scoped by id and businessId", async () => {
+    const updated = { id: "e1", businessId: "b1", name: "Anna", specialization: "Senior" };
+    mockPrisma.employee.update.mockResolvedValue(updated);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/businesses/b1/employees/e1", headers,
+      payload: { name: " Anna ", specialization: " Senior " },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ employee: updated });
+    expect(mockPrisma.employee.update).toHaveBeenCalledWith({
+      where: { id: "e1", businessId: "b1" },
+      data: { name: "Anna", specialization: "Senior" },
+    });
+  });
+
+  it("400s on an empty employee update", async () => {
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/businesses/b1/employees/e1", headers, payload: {},
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().code).toBe("empty_update");
+    expect(mockPrisma.employee.update).not.toHaveBeenCalled();
+  });
+
+  it("409s with in_use when appointments reference the employee", async () => {
+    mockPrisma.appointment.count.mockResolvedValue(1);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({ method: "DELETE", url: "/api/businesses/b1/employees/e1", headers });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().code).toBe("in_use");
+    expect(mockPrisma.appointment.count).toHaveBeenCalledWith({
+      where: { businessId: "b1", employeeId: "e1" },
+    });
+    expect(mockPrisma.employee.delete).not.toHaveBeenCalled();
+  });
+
+  it("deletes an employee with no appointments", async () => {
+    mockPrisma.appointment.count.mockResolvedValue(0);
+    mockPrisma.employee.delete.mockResolvedValue({ id: "e1" });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({ method: "DELETE", url: "/api/businesses/b1/employees/e1", headers });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ ok: true });
+    expect(mockPrisma.employee.delete).toHaveBeenCalledWith({
+      where: { id: "e1", businessId: "b1" },
+    });
+  });
+});
+
+describe("services routes", () => {
+  it("requires a session", async () => {
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({ method: "GET", url: "/api/businesses/b1/services" });
+    expect(res.statusCode).toBe(401);
+    expect(res.json()).toEqual({ error: "unauthorized" });
+  });
+
+  it("creates a service with durationMinutes 30", async () => {
+    const created = { id: "s1", businessId: "b1", name: "Cut", durationMinutes: 30 };
+    mockPrisma.service.create.mockResolvedValue(created);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/businesses/b1/services", headers,
+      payload: { name: "  Cut  ", durationMinutes: 30 },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ service: created });
+    const data = mockPrisma.service.create.mock.calls[0][0].data as Record<string, unknown>;
+    expect(data).toMatchObject({ businessId: "b1", name: "Cut", durationMinutes: 30 });
+  });
+
+  it.each([3, 601, 5.5, "30", null])("400s with invalid_duration on durationMinutes %s", async (durationMinutes) => {
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/businesses/b1/services", headers,
+      payload: { name: "Cut", durationMinutes },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "invalid_duration", field: "durationMinutes" });
+    expect(mockPrisma.service.create).not.toHaveBeenCalled();
+  });
+
+  it.each([5, 600])("accepts boundary durationMinutes %s", async (durationMinutes) => {
+    mockPrisma.service.create.mockResolvedValue({ id: "s1", durationMinutes });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/businesses/b1/services", headers,
+      payload: { name: "Cut", durationMinutes },
+    });
+    expect(res.statusCode).toBe(200);
+  });
+
+  it("400s on a blank service name", async () => {
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/businesses/b1/services", headers,
+      payload: { name: " ", durationMinutes: 30 },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ field: "name" });
+    expect(mockPrisma.service.create).not.toHaveBeenCalled();
+  });
+
+  it("lists services scoped to the business", async () => {
+    const rows = [{ id: "s1", name: "Cut" }];
+    mockPrisma.service.findMany.mockResolvedValue(rows);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({ method: "GET", url: "/api/businesses/b1/services", headers });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ services: rows });
+    expect(mockPrisma.service.findMany).toHaveBeenCalledWith({
+      where: { businessId: "b1" },
+      take: 100,
+      orderBy: { createdAt: "desc" },
+    });
+  });
+
+  it("updates a service scoped by id and businessId", async () => {
+    const updated = { id: "s1", businessId: "b1", name: "Cut", durationMinutes: 45 };
+    mockPrisma.service.update.mockResolvedValue(updated);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/businesses/b1/services/s1", headers,
+      payload: { name: " Cut ", durationMinutes: 45 },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ service: updated });
+    expect(mockPrisma.service.update).toHaveBeenCalledWith({
+      where: { id: "s1", businessId: "b1" },
+      data: { name: "Cut", durationMinutes: 45 },
+    });
+  });
+
+  it("400s with invalid_duration on a bad PUT duration", async () => {
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/businesses/b1/services/s1", headers,
+      payload: { durationMinutes: 4 },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().code).toBe("invalid_duration");
+    expect(mockPrisma.service.update).not.toHaveBeenCalled();
+  });
+
+  it("400s on an empty service update", async () => {
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/businesses/b1/services/s1", headers, payload: {},
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json().code).toBe("empty_update");
+    expect(mockPrisma.service.update).not.toHaveBeenCalled();
+  });
+
+  it("409s with in_use when appointments reference the service", async () => {
+    mockPrisma.appointment.count.mockResolvedValue(1);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({ method: "DELETE", url: "/api/businesses/b1/services/s1", headers });
+    expect(res.statusCode).toBe(409);
+    expect(res.json().code).toBe("in_use");
+    expect(mockPrisma.appointment.count).toHaveBeenCalledWith({
+      where: { businessId: "b1", serviceId: "s1" },
+    });
+    expect(mockPrisma.service.delete).not.toHaveBeenCalled();
+  });
+
+  it("deletes a service with no appointments", async () => {
+    mockPrisma.appointment.count.mockResolvedValue(0);
+    mockPrisma.service.delete.mockResolvedValue({ id: "s1" });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({ method: "DELETE", url: "/api/businesses/b1/services/s1", headers });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ ok: true });
+    expect(mockPrisma.service.delete).toHaveBeenCalledWith({
+      where: { id: "s1", businessId: "b1" },
+    });
+  });
+});

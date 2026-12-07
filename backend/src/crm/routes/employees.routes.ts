@@ -72,8 +72,15 @@ export const employeesRoutes: FastifyPluginAsync<{ config: Config }> = async (ap
       return reply.code(400).send({ error: "no fields to update", code: "empty_update" });
     }
 
-    const employee = await prisma.employee.update({ where: { id, businessId }, data });
-    return { employee };
+    try {
+      const employee = await prisma.employee.update({ where: { id, businessId }, data });
+      return { employee };
+    } catch (e) {
+      if ((e as { code?: string }).code === "P2025") {
+        return reply.code(404).send({ error: "employee not found" });
+      }
+      throw e;
+    }
   });
 
   app.delete("/api/businesses/:businessId/employees/:id", { preHandler: guard }, async (req, reply) => {
@@ -87,7 +94,14 @@ export const employeesRoutes: FastifyPluginAsync<{ config: Config }> = async (ap
     if (count > 0) {
       return reply.code(409).send({ error: "employee in use", code: "in_use" });
     }
-    await prisma.employee.delete({ where: { id, businessId } });
-    return { ok: true };
+    try {
+      await prisma.employee.delete({ where: { id, businessId } });
+      return { ok: true };
+    } catch (e) {
+      if ((e as { code?: string }).code === "P2025") {
+        return reply.code(404).send({ error: "employee not found" });
+      }
+      throw e;
+    }
   });
 };

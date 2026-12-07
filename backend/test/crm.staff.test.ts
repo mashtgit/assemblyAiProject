@@ -200,6 +200,17 @@ describe("employees routes", () => {
     });
   });
 
+  it("404s when the employee update matches no row", async () => {
+    mockPrisma.employee.update.mockRejectedValue(Object.assign(new Error("Record not found"), { code: "P2025" }));
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/businesses/b1/employees/e1", headers, payload: { name: "Ann" },
+    });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: "employee not found" });
+  });
+
   it("400s on an empty employee update", async () => {
     const app = await buildApp();
     apps.push(app);
@@ -222,6 +233,16 @@ describe("employees routes", () => {
       where: { businessId: "b1", employeeId: "e1" },
     });
     expect(mockPrisma.employee.delete).not.toHaveBeenCalled();
+  });
+
+  it("404s when the employee delete matches no row", async () => {
+    mockPrisma.appointment.count.mockResolvedValue(0);
+    mockPrisma.employee.delete.mockRejectedValue(Object.assign(new Error("Record not found"), { code: "P2025" }));
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({ method: "DELETE", url: "/api/businesses/b1/employees/e1", headers });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: "employee not found" });
   });
 
   it("deletes an employee with no appointments", async () => {
@@ -329,6 +350,17 @@ describe("services routes", () => {
     });
   });
 
+  it("404s when the service update matches no row", async () => {
+    mockPrisma.service.update.mockRejectedValue(Object.assign(new Error("Record not found"), { code: "P2025" }));
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/businesses/b1/services/s1", headers, payload: { durationMinutes: 30 },
+    });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: "service not found" });
+  });
+
   it("400s with invalid_duration on a bad PUT duration", async () => {
     const app = await buildApp();
     apps.push(app);
@@ -363,6 +395,16 @@ describe("services routes", () => {
       where: { businessId: "b1", serviceId: "s1" },
     });
     expect(mockPrisma.service.delete).not.toHaveBeenCalled();
+  });
+
+  it("404s when the service delete matches no row", async () => {
+    mockPrisma.appointment.count.mockResolvedValue(0);
+    mockPrisma.service.delete.mockRejectedValue(Object.assign(new Error("Record not found"), { code: "P2025" }));
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({ method: "DELETE", url: "/api/businesses/b1/services/s1", headers });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: "service not found" });
   });
 
   it("deletes a service with no appointments", async () => {

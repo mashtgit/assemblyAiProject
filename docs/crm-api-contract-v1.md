@@ -1,0 +1,50 @@
+# CRM API contract v1 (snapshot, 09.12.2026)
+
+Baseline for every CRM route change during the `crm-modernization-v2` program.
+Machine-checked by `frontend/src/crm/api.contract.test.ts`: the JSON block below
+is parsed by the test, so **edit it only together with an intentional,
+recorded contract delta** (and note the delta in this file).
+
+- 28 `crmApi` methods ↔ 28 backend paths (1:1; backend routes are registered
+  under `/api/businesses…` in `backend/src/crm/routes/*`).
+- Paths are the exact strings the contract test produces with fixed fixtures
+  (`businessId=b1`, `agentId=a1`, `contactId=c1/ct1`, `employeeId=e1`,
+  `serviceId=s1`, `vehicleId=v1`, `appointmentId=ap1`).
+
+```json
+{
+  "listBusinesses": "GET /api/businesses",
+  "createBusiness": "POST /api/businesses",
+  "updateBusiness": "PUT /api/businesses/b1",
+  "updateConfig": "PUT /api/businesses/b1/config",
+  "listBusinessAgents": "GET /api/businesses/b1/agents",
+  "assignAgent": "POST /api/businesses/b1/agents/a1/assign",
+  "listContacts": "GET /api/businesses/b1/contacts?q=q",
+  "createContact": "POST /api/businesses/b1/contacts",
+  "updateContact": "PUT /api/businesses/b1/contacts/c1",
+  "deleteContact": "DELETE /api/businesses/b1/contacts/c1",
+  "listEmployees": "GET /api/businesses/b1/employees",
+  "createEmployee": "POST /api/businesses/b1/employees",
+  "updateEmployee": "PUT /api/businesses/b1/employees/e1",
+  "deleteEmployee": "DELETE /api/businesses/b1/employees/e1",
+  "listServices": "GET /api/businesses/b1/services",
+  "createService": "POST /api/businesses/b1/services",
+  "updateService": "PUT /api/businesses/b1/services/s1",
+  "deleteService": "DELETE /api/businesses/b1/services/s1",
+  "listVehicles": "GET /api/businesses/b1/vehicles?contactId=ct1",
+  "createVehicle": "POST /api/businesses/b1/vehicles",
+  "updateVehicle": "PUT /api/businesses/b1/vehicles/v1",
+  "deleteVehicle": "DELETE /api/businesses/b1/vehicles/v1",
+  "listAppointments": "GET /api/businesses/b1/appointments?status=booked",
+  "createAppointment": "POST /api/businesses/b1/appointments",
+  "updateAppointment": "PUT /api/businesses/b1/appointments/ap1",
+  "deleteAppointment": "DELETE /api/businesses/b1/appointments/ap1",
+  "listSlots": "GET /api/businesses/b1/slots?day=2026-12-09&employeeId=e1",
+  "getJournal": "GET /api/businesses/b1/journal?days=7"
+}
+```
+
+## Recorded deltas (append, never rewrite history)
+
+- *(none yet)* — planned: `GET /api/businesses/:businessId/modules` (Task 5, 29th path);
+  admin routes `/api/admin/*` (Task 6) are outside this contract.

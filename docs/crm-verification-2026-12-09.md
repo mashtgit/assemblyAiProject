@@ -69,6 +69,53 @@ service container (`callmax_test`).
 
 Проверено 09.12.2026: это **разные базы одного инстанса**. `migrate dev` применяет изменения **только к `callmax_dev`**; до prod доходит только `migrate deploy` на деплое. Противоречие устранено правкой `README.md` и `AGENTS.md` в этом же коммите; правило аддитивности и порядок отката сохранены.
 
+## Task 3 — core schema expand (migration `20261209155638_crm_core_expand`): **PASS**
+
+### SQL (generated, reviewed, then applied)
+
+Generated with `prisma migrate diff --from-migrations prisma/migrations --to-schema-datamodel
+prisma/schema.prisma --shadow-database-url <shadow db> --script` (G8 — no `migrate dev` against an
+unconfirmed DB). The generated script contains **only** `CREATE TABLE`, `ADD COLUMN`, `CREATE INDEX`,
+`CREATE UNIQUE INDEX`, `ADD CONSTRAINT` — **no `DROP`, no `RENAME`, no data `UPDATE`**.
+
+Additive changes:
+
+- `Call.businessId TEXT NULL` + FK → `Business(id)` `ON DELETE SET NULL` (a call survives business
+  deletion) + index.
+- New tables `ServiceCategory`, `Specialization`, `StaffSpecialization`, `AppointmentStatus` — each
+  tenant-owned (`businessId`), `@@unique([businessId,id])` as the composite-FK target,
+  `AppointmentStatus` additionally `@@unique([businessId,key])` with
+  `kind ∈ active|completed|cancelled`, `isFinal Boolean`, `sortOrder Int`.
+- `StaffSpecialization` uses **same-business composite FKs** → `Employee(businessId,id)` and
+  `Specialization(businessId,id)` (requires the new `Employee_businessId_id_key` unique index).
+- `Employee` gained only the unique index `Employee(businessId,id)` — no column or data change.
+
+### Rehearsal on the isolated DB (fresh apply from empty)
+
+`callmax_crm_test` was dropped and recreated empty; `prisma migrate deploy` then applied the whole
+chain (19 migrations) from scratch. `backend/test/integration/crm.migration-integrity.test.ts`
+asserts: all 17 original tables present with their original columns, the 4 new tables present,
+`Call.businessId` nullable (`is_nullable = YES`), and **0 rows** in every old CRM table after the
+fresh apply.
+
+### Applied to prod (via deploy)
+
+Commit `3949861` → `git push origin crm-modernization-v2:main` → Railway deployment `09f4a812`
+(**SUCCESS**); the service pre-deploy command `npx prisma migrate deploy` applied migration 19 to
+prod.
+
+| БД | tables | migrations | `Call.businessId` | CRM rows (Business/BusinessMember/Contact/Employee/Service/Vehicle/Appointment) |
+|---|---|---|---|---|
+| prod `railway` (после) | 22 | **19** | есть | **2 / 2 / 1 / 2 / 3 / 0 / 1 — совпадает с G1** |
+| dev `callmax_dev` (после) | 22 | 19 | есть | 0 (dev пуст) |
+| test `callmax_crm_test` | 22 | 19 | есть | 0 (свежий apply) |
+
+Rollback point: `C:\Users\gel\Documents\callmax-db-backups\callmax-railway-2026-12-09-pre-task3.sql`
+(54 KB, снят непосредственно перед деплоем; байт-в-байт совпадает с дампом G2 — прод не менялся).
+
+Smoke test after deploy: `GET /healthz` → **200 `{"ok":true}`**; `GET /auth/me` → 401 (ожидаемо без
+сессии) — сервис жив, схема совместима.
+
 ## Baseline (Task 0 Step 3): **GREEN**
 
 | Пакет | Тесты | Сборка |
@@ -77,6 +124,14 @@ service container (`callmax_test`).
 | frontend | **8 файлов / 40 тестов — passed** | `npm run build` OK (367 kB) |
 
 (План ожидал ~596 backend-тестов — фактически 640; расхождение в большую сторону, записано.)
+
+## Baseline (Task 3): **GREEN**
+
+| Пакет | Тесты | Сборка |
+|---|---|---|
+| backend | **59 файлов / 666 тестов — passed** | `npm run build` exit 0 |
+| backend integration | **2 файла / 12 тестов — passed** (гард 7 + целостность миграции 5) | — |
+| frontend | **10 файлов / 51 тест — passed** | `npm run build` OK, хэши бандла не изменились |
 
 ## Gate status
 
@@ -89,4 +144,4 @@ service container (`callmax_test`).
 | G5 | открыт — Task 4 (решение по `Employee.specialization` → `Specialization`) |
 | G6 | открыт — Task 11 (фиксация строк роутов и redirect-карты) |
 | G7 | ✅ PASS — контракт 28/28 зафиксирован в `docs/crm-api-contract-v1.md` (Task 1) |
-| G8 | правило процесса — только `migrate diff --script`, без `migrate dev` по неподтверждённой БД |
+| G8 | ✅ соблюдён в Task 3 — SQL сгенерирован `migrate diff --script`, применение через `migrate deploy` только по подтверждённым БД |

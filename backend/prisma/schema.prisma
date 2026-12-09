@@ -188,6 +188,7 @@ model Call {
   id                String   @id @default(cuid())
   userId            String
   agentId           String?
+  businessId        String? // CRM-владелец звонка; null у звонков вне CRM
   phoneNumberId     String?
   twilioCallSid     String?  @unique // CAxxx
   assemblySessionId String?
@@ -209,6 +210,7 @@ model Call {
   updatedAt         DateTime @updatedAt
   user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
   agent             Agent?   @relation(fields: [agentId], references: [id], onDelete: SetNull)
+  business          Business? @relation(fields: [businessId], references: [id], onDelete: SetNull)
 
   @@index([userId])
   @@index([agentId])
@@ -216,6 +218,7 @@ model Call {
   @@index([status])
   @@index([createdAt])
   @@index([twilioRecordingSid])
+  @@index([businessId])
 }
 
 model Business {
@@ -223,7 +226,7 @@ model Business {
   userId       String // создатель; источник истины — membership
   name         String
   industry     String // beauty_salon | auto_service
-  config       Json // BusinessConfig (см. src/crm/templates)
+  config       Json // BusinessConfig (см. src/crm/settings)
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
   user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
@@ -234,6 +237,11 @@ model Business {
   vehicles     Vehicle[]
   appointments Appointment[]
   agents       Agent[]
+  calls        Call[]
+  serviceCategories ServiceCategory[]
+  specializations   Specialization[]
+  staffSpecializations StaffSpecialization[]
+  appointmentStatuses AppointmentStatus[]
 
   @@index([userId])
 }
@@ -276,7 +284,9 @@ model Employee {
   updatedAt       DateTime      @updatedAt
   business        Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
   appointments    Appointment[]
+  specializations StaffSpecialization[]
 
+  @@unique([businessId, id])
   @@index([businessId])
 }
 
@@ -333,4 +343,69 @@ model Appointment {
   @@index([businessId, startsAt])
   @@index([businessId, employeeId, status])
   @@index([contactId])
+}
+
+// Каталог категорий услуг (tenant-owned).
+model ServiceCategory {
+  id         String   @id @default(cuid())
+  businessId String
+  key        String
+  name       String
+  sortOrder  Int      @default(0)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, key])
+  @@unique([businessId, id])
+  @@index([businessId])
+}
+
+// Справочник специальностей сотрудников (tenant-owned).
+model Specialization {
+  id         String   @id @default(cuid())
+  businessId String
+  key        String
+  name       String
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  staff      StaffSpecialization[]
+
+  @@unique([businessId, key])
+  @@unique([businessId, id])
+  @@index([businessId])
+}
+
+// Связь сотрудник ↔ специальность; composite FKs держат обе строки в одном business.
+model StaffSpecialization {
+  id               String         @id @default(cuid())
+  businessId       String
+  employeeId       String
+  specializationId String
+  createdAt        DateTime       @default(now())
+  business         Business       @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  employee         Employee       @relation(fields: [businessId, employeeId], references: [businessId, id], onDelete: Cascade)
+  specialization   Specialization @relation(fields: [businessId, specializationId], references: [businessId, id], onDelete: Cascade)
+
+  @@unique([businessId, employeeId, specializationId])
+  @@index([employeeId])
+}
+
+// Каталог статусов записи (tenant-owned); Appointment.status хранит key.
+model AppointmentStatus {
+  id         String   @id @default(cuid())
+  businessId String
+  key        String
+  label      String
+  kind       String // active | completed | cancelled
+  isFinal    Boolean  @default(false)
+  sortOrder  Int      @default(0)
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, key])
+  @@unique([businessId, id])
+  @@index([businessId])
 }

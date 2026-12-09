@@ -9,5 +9,10 @@ export default defineConfig({
     environment: "node",
     testTimeout: 30_000,
     hookTimeout: 30_000,
+    // Any test touching the default Prisma client must hit the isolated test
+    // database, never dev (`callmax_dev`) or prod (`railway`).
+    env: process.env.TEST_DATABASE_URL
+      ? { DATABASE_URL: process.env.TEST_DATABASE_URL }
+      : {},
   },
 });

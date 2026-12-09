@@ -1,0 +1,131 @@
+import { execFileSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { PrismaClient } from "@prisma/client";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { testDatabaseUrl } from "./setup";
+
+const backendDir = fileURLToPath(new URL("../../", import.meta.url));
+const prismaCli = fileURLToPath(new URL("../../node_modules/prisma/build/index.js", import.meta.url));
+
+const ORIGINAL_TABLES = [
+  "User",
+  "TwilioAccount",
+  "PhoneNumber",
+  "SaasNumber",
+  "CarrierForwardCode",
+  "ExternalLlmModel",
+  "GatewayLlmModel",
+  "TtsConfig",
+  "Agent",
+  "Call",
+  "Business",
+  "BusinessMember",
+  "Contact",
+  "Employee",
+  "Service",
+  "Vehicle",
+  "Appointment",
+];
+
+const NEW_TABLES = ["ServiceCategory", "Specialization", "StaffSpecialization", "AppointmentStatus"];
+
+const ORIGINAL_COLUMNS: Record<string, string[]> = {
+  Appointment: [
+    "businessId",
+    "contactId",
+    "employeeId",
+    "serviceId",
+    "vehicleId",
+    "status",
+    "startsAt",
+    "endsAt",
+    "source",
+    "note",
+  ],
+  Employee: ["businessId", "name", "specialization"],
+  Service: ["businessId", "name", "durationMinutes"],
+  Vehicle: ["businessId", "contactId", "make", "model", "plate"],
+  Business: ["userId", "name", "industry", "config"],
+  Contact: ["businessId", "name", "phone", "note"],
+};
+
+const CRM_TABLES = [
+  "Business",
+  "BusinessMember",
+  "Contact",
+  "Employee",
+  "Service",
+  "Vehicle",
+  "Appointment",
+];
+
+const url = testDatabaseUrl();
+const describeWithDb = url ? describe : describe.skip;
+
+describeWithDb("CRM core migration integrity", () => {
+  let prisma: PrismaClient;
+
+  beforeAll(async () => {
+    execFileSync(process.execPath, [prismaCli, "migrate", "deploy"], {
+      cwd: backendDir,
+      env: { ...process.env, DATABASE_URL: url! },
+      stdio: "pipe",
+    });
+    prisma = new PrismaClient({ datasources: { db: { url: url! } }, log: [] });
+  }, 120_000);
+
+  afterAll(async () => {
+    await prisma?.$disconnect();
+  });
+
+  it("keeps all 17 original tables", async () => {
+    const rows = await prisma.$queryRawUnsafe<{ table_name: string }[]>(
+      "select table_name from information_schema.tables where table_schema = 'public'",
+    );
+    const names = rows.map((r) => r.table_name);
+    for (const table of ORIGINAL_TABLES) {
+      expect(names, `table ${table}`).toContain(table);
+    }
+  });
+
+  it("keeps the original columns of the CRM tables", async () => {
+    for (const [table, columns] of Object.entries(ORIGINAL_COLUMNS)) {
+      const rows = await prisma.$queryRawUnsafe<{ column_name: string }[]>(
+        "select column_name from information_schema.columns where table_schema = 'public' and table_name = $1",
+        table,
+      );
+      const names = rows.map((r) => r.column_name);
+      for (const column of columns) {
+        expect(names, `${table}.${column}`).toContain(column);
+      }
+    }
+  });
+
+  it("creates the 4 new CRM tables", async () => {
+    const rows = await prisma.$queryRawUnsafe<{ table_name: string }[]>(
+      "select table_name from information_schema.tables where table_schema = 'public'",
+    );
+    const names = rows.map((r) => r.table_name);
+    for (const table of NEW_TABLES) {
+      expect(names, `table ${table}`).toContain(table);
+    }
+  });
+
+  it("adds a nullable Call.businessId", async () => {
+    const rows = await prisma.$queryRawUnsafe<{ is_nullable: string; data_type: string }[]>(
+      "select is_nullable, data_type from information_schema.columns where table_schema = 'public' and table_name = 'Call' and column_name = 'businessId'",
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0].is_nullable).toBe("YES");
+    expect(rows[0].data_type).toBe("text");
+  });
+
+  it("leaves the original CRM tables empty on a fresh apply", async () => {
+    for (const table of CRM_TABLES) {
+      const rows = await prisma.$queryRawUnsafe<{ n: number }[]>(
+        `select count(*)::int as n from "${table}"`,
+      );
+      expect(rows[0].n, `${table} row count`).toBe(0);
+    }
+  });
+});

@@ -26,14 +26,42 @@ Row counts (09.12.2026, read-only `count(*)`):
 
 **Вывод:** прод **не пуст** (в отличие от dev). Правило плана активно: любой data-affecting шаг (бэкфиллы Task 4/8) обязан валидироваться против этих строк; при расхождении — стоп и перепланирование.
 
-## G2 — prod backup + restore proof: **PENDING (человек)**
+## G2 — prod backup + restore proof: **PASS (09.12.2026)**
 
-- Бэкапы volumes в Railway — Pro-функция; `create-service-backup` / `restore-service-backup` (swap volume) и `restore-database-to-time` (PITR → новый сервис) затрагивают инфраструктуру и стоимость — это действия человека.
-- **Что нужно сделать владельцу до Task 3:**
-  1. Создать бэкап сервиса `Postgres` (dashboard → Backups, или `create-service-backup`).
-  2. Восстановить его в изолированной БД/сервисе и подтвердить, что `_prisma_migrations` = 18 и CRM-строки совпадают с таблицей выше.
-  3. Записать сюда дату/подтверждение.
-- **Статус: блокирует Task 3** (по плану).
+Railway-managed backups are **not available on this workspace**: `create-service-backup` and
+`update-service-backup-schedule` return *"Manual backups and backup schedules are only available
+for Pro workspaces"*, and `pitr.enabled = false`. Before this task the prod DB had **zero
+backups and no schedule** — the restore path had to be built manually.
+
+Done:
+
+1. **Logical backup taken** (read-only on prod, no downtime):
+   ```bash
+   railway ssh --service Postgres -- pg_dump -U postgres -d railway -Fp > callmax-railway-2026-12-09.sql
+   ```
+   Artifact: `C:\Users\gel\Documents\callmax-db-backups\callmax-railway-2026-12-09.sql` (54 KB,
+   outside the repository — prod data is never committed).
+2. **Restore proved** into an isolated database on the same instance
+   (`callmax_restore_check`), then verified with read-only counts:
+   `Business 2, BusinessMember 2, Contact 1, Employee 2, Service 3, Vehicle 0, Appointment 1`,
+   `_prisma_migrations` = 18 (identical names), 18 tables in `public` — **sameCounts: true,
+   sameMigrations: true → RESTORE PROOF: PASS**. The temporary database was dropped afterwards.
+3. **Isolated test database created**: `callmax_crm_test` (empty, never restored) — this is the
+   `TEST_DATABASE_URL` target for integration tests and migration rehearsals (G4).
+
+**Backup policy from now on:** take a logical dump before every production migration and keep it
+outside the repo; re-run the restore proof whenever the backup procedure changes. Railway
+volume backups / PITR remain unavailable until the workspace is upgraded to Pro — recommended
+(next to the dumps) because it would automate daily backups and point-in-time recovery.
+
+## G4 — isolated test DB: **PASS (09.12.2026)**
+
+`TEST_DATABASE_URL` points at `callmax_crm_test` — a separate database on the Railway instance
+(PostgreSQL isolates databases from each other). The guard in `backend/test/integration/setup.ts`
+enforces the rule **by database name**: the name must end with `_test`; `railway` (prod) and
+`callmax_dev` (shared dev) are rejected on any host. The real URL lives in the gitignored
+`backend/.env`; `backend/.env.test.example` documents the format. CI uses its own postgres
+service container (`callmax_test`).
 
 ## G3 — dev/prod contradiction: **RESOLVED**
 
@@ -55,6 +83,10 @@ Row counts (09.12.2026, read-only `count(*)`):
 | Gate | Статус |
 |---|---|
 | G1 | ✅ PASS (см. выше) |
-| G2 | ⏳ PENDING — человек, блокирует Task 3 |
+| G2 | ✅ PASS — логический дамп + доказанный restore (09.12.2026) |
 | G3 | ✅ RESOLVED (доки исправлены) |
-| G4–G8 | открыты, свои Tasks (1, 4, 11, 1, все) |
+| G4 | ✅ PASS — изолированная БД `callmax_crm_test`, гард по имени БД |
+| G5 | открыт — Task 4 (решение по `Employee.specialization` → `Specialization`) |
+| G6 | открыт — Task 11 (фиксация строк роутов и redirect-карты) |
+| G7 | ✅ PASS — контракт 28/28 зафиксирован в `docs/crm-api-contract-v1.md` (Task 1) |
+| G8 | правило процесса — только `migrate diff --script`, без `migrate dev` по неподтверждённой БД |

@@ -19,6 +19,18 @@ describe("assertIsolatedTestDb", () => {
       assertIsolatedTestDb("postgresql://u:p@localhost:5433/callmax_test"),
     ).not.toThrow();
   });
+
+  it("accepts an isolated test database on the shared Railway instance", () => {
+    expect(() =>
+      assertIsolatedTestDb("postgresql://u:p@altaria.proxy.rlwy.net:52182/callmax_crm_test"),
+    ).not.toThrow();
+  });
+
+  it("rejects any database name that is not marked as a test database", () => {
+    expect(() => assertIsolatedTestDb("postgresql://u:p@host/some_database")).toThrow(
+      /isolated test database/i,
+    );
+  });
 });
 
 describe("testDatabaseUrl", () => {

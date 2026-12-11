@@ -133,6 +133,26 @@ Smoke test after deploy: `GET /healthz` → **200 `{"ok":true}`**; `GET /auth/me
 | backend integration | **2 файла / 12 тестов — passed** (гард 7 + целостность миграции 5) | — |
 | frontend | **10 файлов / 51 тест — passed** | `npm run build` OK, хэши бандла не изменились |
 
+## G5 — `Employee.specialization` → `Specialization` mapping: **RESOLVED (10.12.2026, owner)**
+
+Решение принято владельцем по фактическим данным прод (из дампа `callmax-railway-2026-12-09-pre-task3.sql`,
+строки `Employee` не менялись с момента съёма):
+
+- **Маппинг — точные строки, разбор по запятой, без fuzzy-слияния:** `marina` → две записи
+  `Specialization` (`"Hair Styling"`, `"Hair Coloring"`) + две `StaffSpecialization`; `susana` →
+  одна (`"Haircuts"`). Ключи — slug (`hair-styling`, `hair-coloring`, `haircuts`).
+  Пустая/null специальность → строка пропускается (в прод таких нет, правило на будущее).
+- **Транспорт бэкфилла — идемпотентная миграция** `<timestamp>_crm_backfill_catalog`
+  (`INSERT ... WHERE NOT EXISTS` / `ON CONFLICT DO NOTHING`), применяется pre-deploy'ом
+  `npx prisma migrate deploy`; перед деплоем — свежий логический дамп (G2-политика).
+  Валидация до применения: `docs/crm-backfill-validation.sql` на изолированной копии, ноль аномалий.
+- **`ServiceCategory` — бэкфилла нет:** у `Service` в прод нет поля категории, источник данных
+  отсутствует → каталог остаётся пустым до появления источника (UI/шаблоны).
+- **CRUD сотрудников НЕ переключается в Task 4:** `Employee.specialization` (String) остаётся
+  источником истины, контракт 28/28 и фронтенд не меняются; `Specialization`/`StaffSpecialization`
+  только заполняются seed'ом. Переключение CRUD на M2M (спека §4.2) — отдельный follow-up,
+  не назначенный ни одним Task 4–12, зафиксировать в финальном отчёте Task 12.
+
 ## Gate status
 
 | Gate | Статус |
@@ -141,7 +161,7 @@ Smoke test after deploy: `GET /healthz` → **200 `{"ok":true}`**; `GET /auth/me
 | G2 | ✅ PASS — логический дамп + доказанный restore (09.12.2026) |
 | G3 | ✅ RESOLVED (доки исправлены) |
 | G4 | ✅ PASS — изолированная БД `callmax_crm_test`, гард по имени БД |
-| G5 | открыт — Task 4 (решение по `Employee.specialization` → `Specialization`) |
+| G5 | ✅ RESOLVED (10.12.2026) — маппинг и транспорт бэкфилла записаны в раздел G5 выше |
 | G6 | открыт — Task 11 (фиксация строк роутов и redirect-карты) |
 | G7 | ✅ PASS — контракт 28/28 зафиксирован в `docs/crm-api-contract-v1.md` (Task 1) |
 | G8 | ✅ соблюдён в Task 3 — SQL сгенерирован `migrate diff --script`, применение через `migrate deploy` только по подтверждённым БД |

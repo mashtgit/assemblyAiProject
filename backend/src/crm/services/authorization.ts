@@ -19,7 +19,7 @@ export type PermissionProvider = (
   action: ModuleAction,
 ) => Promise<boolean>;
 
-/** Modules that work today and are seeded into the registry; the rest join when their endpoints land. */
+/** Every module with endpoints today; all are seeded into the registry. */
 export const MODULE_KEYS = [
   "contacts",
   "staff",
@@ -27,6 +27,8 @@ export const MODULE_KEYS = [
   "appointments",
   "journal",
   "vehicles",
+  "treatments",
+  "repair_orders",
 ] as const satisfies readonly ModuleKey[];
 
 /**

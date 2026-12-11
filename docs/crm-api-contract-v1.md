@@ -51,3 +51,6 @@ recorded contract delta** (and note the delta in this file).
   the planned 29th path): returns `{modules:[{key,label,allowed,reason}]}` for frontend
   nav; no existing path or method changed. Admin routes `/api/admin/*` (Task 6) stay
   outside this contract.
+- 11.12.2026 — backend-only CRUD `…/treatments` and `…/repair-orders` (Task 7) landed
+  **outside this contract**: no `crmApi` methods yet (no frontend UI in Task 7), so the
+  29↔29 count above is unchanged; wire frontend methods + snapshot when UI lands.

@@ -3,6 +3,7 @@ import { authGuard } from "../../auth/middleware.js";
 import type { Config } from "../../config.js";
 import { prisma } from "../../db/client.js";
 import { requireMembership } from "../services/membership.js";
+import { recordActivity } from "../services/activity.js";
 
 function parseName(raw: unknown): string | null {
   const name = typeof raw === "string" ? raw.trim() : "";
@@ -46,6 +47,10 @@ export const employeesRoutes: FastifyPluginAsync<{ config: Config }> = async (ap
     const employee = await prisma.employee.create({
       data: { businessId, name, specialization: parseSpecialization(body.specialization) },
     });
+    await recordActivity({
+      businessId, eventType: "employee.created", actorType: "user", actorId: req.userId!,
+      entityType: "employee", entityId: employee.id, metadata: { name: employee.name },
+    });
     return { employee };
   });
 
@@ -74,6 +79,10 @@ export const employeesRoutes: FastifyPluginAsync<{ config: Config }> = async (ap
 
     try {
       const employee = await prisma.employee.update({ where: { id, businessId }, data });
+      await recordActivity({
+        businessId, eventType: "employee.updated", actorType: "user", actorId: req.userId!,
+        entityType: "employee", entityId: employee.id, metadata: { name: employee.name },
+      });
       return { employee };
     } catch (e) {
       if ((e as { code?: string }).code === "P2025") {
@@ -96,6 +105,10 @@ export const employeesRoutes: FastifyPluginAsync<{ config: Config }> = async (ap
     }
     try {
       await prisma.employee.delete({ where: { id, businessId } });
+      await recordActivity({
+        businessId, eventType: "employee.deleted", actorType: "user", actorId: req.userId!,
+        entityType: "employee", entityId: id,
+      });
       return { ok: true };
     } catch (e) {
       if ((e as { code?: string }).code === "P2025") {

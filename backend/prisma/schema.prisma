@@ -248,6 +248,7 @@ model Business {
   businessTemplate BusinessTemplate?
   treatments        TreatmentRecord[]
   repairOrders      RepairOrder[]
+  activities        Activity[]
 
   @@index([userId])
   @@index([planId])
@@ -593,4 +594,26 @@ model RepairOrder {
   @@unique([businessId, number])
   @@index([businessId])
   @@index([contactId])
+}
+
+// --- Журнал активности (Task 8) ---
+
+// Персистентное событие; entityType/entityId — строки без FK, чтобы журнал
+// переживал удаление исходной строки. metadata — снапшот для отображения.
+model Activity {
+  id          String   @id @default(cuid())
+  businessId  String
+  eventType   String
+  actorType   String // user | agent | system | customer | ambiguous
+  actorId     String?
+  entityType  String
+  entityId    String?
+  metadata    Json?
+  occurredAt  DateTime @default(now())
+  createdAt   DateTime @default(now())
+  business    Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, id])
+  @@index([businessId, occurredAt])
+  @@index([businessId])
 }

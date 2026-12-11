@@ -4,6 +4,7 @@ import type { Config } from "../../config.js";
 import { prisma } from "../../db/client.js";
 import { normalizeE164 } from "../../validators/twilio.js";
 import { requireMembership } from "../services/membership.js";
+import { recordActivity } from "../services/activity.js";
 
 function parseName(raw: unknown): string | null {
   const name = typeof raw === "string" ? raw.trim() : "";
@@ -69,6 +70,10 @@ export const contactsRoutes: FastifyPluginAsync<{ config: Config }> = async (app
 
     const note = typeof body.note === "string" ? body.note.trim() || null : null;
     const contact = await prisma.contact.create({ data: { businessId, name, phone, note } });
+    await recordActivity({
+      businessId, eventType: "contact.created", actorType: "user", actorId: req.userId!,
+      entityType: "contact", entityId: contact.id, metadata: { name: contact.name },
+    });
     return { contact };
   });
 
@@ -107,6 +112,10 @@ export const contactsRoutes: FastifyPluginAsync<{ config: Config }> = async (app
     }
 
     const contact = await prisma.contact.update({ where: { id, businessId }, data });
+    await recordActivity({
+      businessId, eventType: "contact.updated", actorType: "user", actorId: req.userId!,
+      entityType: "contact", entityId: contact.id, metadata: { name: contact.name },
+    });
     return { contact };
   });
 
@@ -122,6 +131,10 @@ export const contactsRoutes: FastifyPluginAsync<{ config: Config }> = async (app
       return reply.code(409).send({ error: "contact in use", code: "contact_in_use" });
     }
     await prisma.contact.delete({ where: { id, businessId } });
+    await recordActivity({
+      businessId, eventType: "contact.deleted", actorType: "user", actorId: req.userId!,
+      entityType: "contact", entityId: id,
+    });
     return { ok: true };
   });
 };

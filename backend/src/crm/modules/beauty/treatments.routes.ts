@@ -4,6 +4,7 @@ import type { Config } from "../../../config.js";
 import { prisma } from "../../../db/client.js";
 import type { Actor } from "../../services/authorization.js";
 import { requireMembership, type Membership } from "../../services/membership.js";
+import { recordActivity } from "../../services/activity.js";
 import { ModuleAccessDenied, requireModuleAccess } from "../../services/policy.js";
 import { assertSameBusiness } from "../../services/tenant-scope.js";
 
@@ -94,6 +95,10 @@ export const treatmentsRoutes: FastifyPluginAsync<{ config: Config }> = async (a
     const treatment = await prisma.treatmentRecord.create({
       data: { businessId, contactId, appointmentId, employeeId, serviceId, notes, performedAt: performedAt ?? undefined },
     });
+    await recordActivity({
+      businessId, eventType: "treatment.created", actorType: "user", actorId: req.userId!,
+      entityType: "treatment", entityId: treatment.id,
+    });
     return { treatment };
   });
 
@@ -133,6 +138,10 @@ export const treatmentsRoutes: FastifyPluginAsync<{ config: Config }> = async (a
 
     try {
       const treatment = await prisma.treatmentRecord.update({ where: { id, businessId }, data });
+      await recordActivity({
+        businessId, eventType: "treatment.updated", actorType: "user", actorId: req.userId!,
+        entityType: "treatment", entityId: treatment.id,
+      });
       return { treatment };
     } catch (e) {
       if ((e as { code?: string }).code === "P2025") return reply.code(404).send({ error: "treatment not found" });
@@ -149,6 +158,10 @@ export const treatmentsRoutes: FastifyPluginAsync<{ config: Config }> = async (a
 
     try {
       await prisma.treatmentRecord.delete({ where: { id, businessId } });
+      await recordActivity({
+        businessId, eventType: "treatment.deleted", actorType: "user", actorId: req.userId!,
+        entityType: "treatment", entityId: id,
+      });
       return { ok: true };
     } catch (e) {
       if ((e as { code?: string }).code === "P2025") return reply.code(404).send({ error: "treatment not found" });

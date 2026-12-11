@@ -1,0 +1,165 @@
+import cookie from "@fastify/cookie";
+import Fastify, { type FastifyInstance } from "fastify";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { signSession } from "../src/auth/session.js";
+import type { Config } from "../src/config.js";
+import { crmRoutes } from "../src/crm/index.js";
+import { recordActivity } from "../src/crm/services/activity.js";
+import { templateConfig } from "../src/crm/templates/index.js";
+
+const SECRET = "test-secret";
+const cfg = { sessionSecret: SECRET } as unknown as Config;
+
+const { mockPrisma } = vi.hoisted(() => ({
+  mockPrisma: {
+    businessMember: { findFirst: vi.fn() },
+    business: { count: vi.fn() },
+    contact: { findFirst: vi.fn(), create: vi.fn() },
+    employee: { findFirst: vi.fn() },
+    service: { findFirst: vi.fn() },
+    vehicle: { findFirst: vi.fn() },
+    appointment: { findFirst: vi.fn(), create: vi.fn(), count: vi.fn(), findMany: vi.fn() },
+    call: { findMany: vi.fn() },
+    activity: { create: vi.fn(), findMany: vi.fn() },
+  },
+}));
+vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
+
+async function buildApp(): Promise<FastifyInstance> {
+  const app = Fastify();
+  await app.register(cookie);
+  await app.register(crmRoutes, { config: cfg });
+  return app;
+}
+
+const apps: FastifyInstance[] = [];
+const token = signSession({ userId: "u1" }, SECRET, 3600);
+const headers = { cookie: `session=${token}` };
+const membership = {
+  businessId: "b1", userId: "u1", role: "owner",
+  business: {
+    id: "b1", name: "My salon", industry: "beauty_salon",
+    config: templateConfig("beauty_salon", "UTC"),
+  },
+};
+
+beforeEach(() => {
+  for (const model of Object.values(mockPrisma)) {
+    for (const fn of Object.values(model)) (fn as { mockReset: () => void }).mockReset();
+  }
+  mockPrisma.businessMember.findFirst.mockResolvedValue(membership);
+  mockPrisma.contact.findFirst.mockResolvedValue({ id: "c1", name: "Dana" });
+  mockPrisma.employee.findFirst.mockResolvedValue({ id: "e1", name: "Mary" });
+  mockPrisma.service.findFirst.mockResolvedValue({ id: "s1", name: "Haircut" });
+  mockPrisma.vehicle.findFirst.mockResolvedValue({ id: "v1" });
+  mockPrisma.appointment.count.mockResolvedValue(0);
+  mockPrisma.activity.create.mockResolvedValue({ id: "act1" });
+});
+afterEach(async () => {
+  while (apps.length) await apps.pop()?.close();
+});
+
+describe("recordActivity", () => {
+  it("persists business scope, actor and entity", async () => {
+    await recordActivity({
+      businessId: "b1", eventType: "contact.created", actorType: "user", actorId: "u1",
+      entityType: "contact", entityId: "c1", metadata: { name: "Dana" },
+    });
+    expect(mockPrisma.activity.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        businessId: "b1", eventType: "contact.created", actorType: "user", actorId: "u1",
+        entityType: "contact", entityId: "c1", metadata: { name: "Dana" },
+      }),
+    });
+  });
+
+  it("strips transcript/secret material from metadata", async () => {
+    await recordActivity({
+      businessId: "b1", eventType: "call.completed", actorType: "agent", actorId: "a1",
+      entityType: "call", entityId: "call1",
+      metadata: { status: "done", transcriptText: "words words", token: "abc", sessionSecret: "x" },
+    });
+    const data = mockPrisma.activity.create.mock.calls[0][0].data as Record<string, unknown>;
+    expect(data.metadata).toEqual({ status: "done" });
+  });
+
+  it("never throws into the caller when the write fails", async () => {
+    mockPrisma.activity.create.mockRejectedValue(new Error("db down"));
+    await expect(recordActivity({
+      businessId: "b1", eventType: "contact.created", actorType: "user", actorId: "u1",
+      entityType: "contact", entityId: "c1",
+    })).resolves.toBeUndefined();
+  });
+});
+
+describe("emission from Core mutations", () => {
+  it("emits an Activity row when a contact is created", async () => {
+    mockPrisma.contact.findFirst.mockResolvedValue(null); // phone is free
+    mockPrisma.contact.create.mockResolvedValue({ id: "c1", name: "Dana" });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/businesses/b1/contacts", headers,
+      payload: { name: "Dana", phone: "+15551234567" },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.activity.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        businessId: "b1", eventType: "contact.created", actorType: "user", actorId: "u1",
+        entityType: "contact", entityId: "c1", metadata: { name: "Dana" },
+      }),
+    });
+  });
+
+  it("emits an Activity row with a name snapshot when an appointment is created", async () => {
+    mockPrisma.appointment.create.mockResolvedValue({
+      id: "ap1", contactId: "c1", employeeId: "e1", serviceId: "s1", status: "booked",
+    });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/businesses/b1/appointments", headers,
+      payload: {
+        contactId: "c1", employeeId: "e1", serviceId: "s1", status: "booked",
+        startsAt: "2026-12-12T10:00:00.000Z", endsAt: "2026-12-12T11:00:00.000Z",
+      },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.activity.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        businessId: "b1", eventType: "appointment.created", actorType: "user", actorId: "u1",
+        entityType: "appointment", entityId: "ap1",
+        metadata: expect.objectContaining({
+          status: "booked", contactName: "Dana", employeeName: "Mary", serviceName: "Haircut",
+        }),
+      }),
+    });
+  });
+});
+
+describe("journal reads Activity (survives source deletion)", () => {
+  it("renders events from Activity rows without touching source tables", async () => {
+    mockPrisma.business.count.mockResolvedValue(1);
+    mockPrisma.activity.findMany.mockResolvedValue([
+      {
+        id: "act1", businessId: "b1", eventType: "appointment", actorType: "ambiguous", actorId: null,
+        entityType: "appointment", entityId: "ap-deleted",
+        metadata: { status: "done", contactName: "Dana", employeeName: "Mary", serviceName: "Haircut" },
+        occurredAt: new Date("2026-12-06T20:00:00.000Z"),
+      },
+    ]);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({ method: "GET", url: "/api/businesses/b1/journal", headers });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().events).toEqual([
+      {
+        id: "act1", type: "appointment", at: "2026-12-06T20:00:00.000Z",
+        title: "Dana", subtitle: "Haircut",
+        meta: { status: "done", employee: "Mary", service: "Haircut" },
+      },
+    ]);
+    expect(mockPrisma.appointment.findMany).not.toHaveBeenCalled();
+    expect(mockPrisma.call.findMany).not.toHaveBeenCalled();
+  });
+});

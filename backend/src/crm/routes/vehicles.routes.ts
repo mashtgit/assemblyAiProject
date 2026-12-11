@@ -4,6 +4,7 @@ import type { Config } from "../../config.js";
 import { prisma } from "../../db/client.js";
 import type { Actor } from "../services/authorization.js";
 import { requireMembership, type Membership } from "../services/membership.js";
+import { recordActivity } from "../services/activity.js";
 import { ModuleAccessDenied, requireModuleAccess } from "../services/policy.js";
 import { assertSameBusiness } from "../services/tenant-scope.js";
 
@@ -92,6 +93,10 @@ export const vehiclesRoutes: FastifyPluginAsync<{ config: Config }> = async (app
       return reply.code(404).send({ error: "contact not found", code: "contact_not_found", field: "contactId" });
     }
     const vehicle = await prisma.vehicle.create({ data: { businessId, contactId, make, model, plate } });
+    await recordActivity({
+      businessId, eventType: "vehicle.created", actorType: "user", actorId: req.userId!,
+      entityType: "vehicle", entityId: vehicle.id, metadata: { make: vehicle.make, model: vehicle.model },
+    });
     return { vehicle };
   });
 
@@ -147,6 +152,10 @@ export const vehiclesRoutes: FastifyPluginAsync<{ config: Config }> = async (app
 
     try {
       const vehicle = await prisma.vehicle.update({ where: { id, businessId }, data });
+      await recordActivity({
+        businessId, eventType: "vehicle.updated", actorType: "user", actorId: req.userId!,
+        entityType: "vehicle", entityId: vehicle.id, metadata: { make: vehicle.make, model: vehicle.model },
+      });
       return { vehicle };
     } catch (e) {
       if ((e as { code?: string }).code === "P2025") {
@@ -173,6 +182,10 @@ export const vehiclesRoutes: FastifyPluginAsync<{ config: Config }> = async (app
     }
     try {
       await prisma.vehicle.delete({ where: { id, businessId } });
+      await recordActivity({
+        businessId, eventType: "vehicle.deleted", actorType: "user", actorId: req.userId!,
+        entityType: "vehicle", entityId: id,
+      });
       return { ok: true };
     } catch (e) {
       if ((e as { code?: string }).code === "P2025") {

@@ -3,6 +3,7 @@ import { authGuard } from "../auth/middleware.js";
 import type { Config } from "../config.js";
 import { activeStatusKeys, type BusinessConfig, type Weekday } from "../crm/templates/index.js";
 import { requireMembership } from "../crm/services/membership.js";
+import { recordActivity } from "../crm/services/activity.js";
 import { assertSameBusiness } from "../crm/services/tenant-scope.js";
 import { prisma } from "../db/client.js";
 import { addDays, computeFreeSlots, zonedWallToUtc } from "./slots.js";
@@ -22,6 +23,35 @@ function parseDate(raw: unknown): Date | null {
   if (typeof raw !== "string") return null;
   const date = new Date(raw);
   return Number.isNaN(date.getTime()) ? null : date;
+}
+
+// Journal display snapshot: names are copied at event time so the journal
+// survives deletion of the appointment (and of its contact/employee/service).
+async function journalMeta(
+  businessId: string,
+  appt: { contactId: string; employeeId: string | null; serviceId: string | null; status: string },
+): Promise<Record<string, unknown>> {
+  try {
+    const [contact, employee, service] = await Promise.all([
+      appt.contactId
+        ? prisma.contact.findFirst({ where: { id: appt.contactId, businessId }, select: { name: true } })
+        : null,
+      appt.employeeId
+        ? prisma.employee.findFirst({ where: { id: appt.employeeId, businessId }, select: { name: true } })
+        : null,
+      appt.serviceId
+        ? prisma.service.findFirst({ where: { id: appt.serviceId, businessId }, select: { name: true } })
+        : null,
+    ]);
+    return {
+      status: appt.status,
+      contactName: contact?.name,
+      employeeName: employee?.name,
+      serviceName: service?.name,
+    };
+  } catch {
+    return { status: appt.status };
+  }
 }
 
 export const appointmentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, { config }) => {
@@ -87,6 +117,11 @@ export const appointmentsRoutes: FastifyPluginAsync<{ config: Config }> = async 
         businessId, contactId, employeeId, serviceId, vehicleId, status,
         startsAt, endsAt, source: "manual", note,
       },
+    });
+    await recordActivity({
+      businessId, eventType: "appointment.created", actorType: "user", actorId: req.userId!,
+      entityType: "appointment", entityId: appointment.id,
+      metadata: await journalMeta(businessId, appointment),
     });
     return { appointment };
   });
@@ -271,6 +306,11 @@ export const appointmentsRoutes: FastifyPluginAsync<{ config: Config }> = async 
 
     try {
       const appointment = await prisma.appointment.update({ where: { id, businessId }, data });
+      await recordActivity({
+        businessId, eventType: "appointment.updated", actorType: "user", actorId: req.userId!,
+        entityType: "appointment", entityId: appointment.id,
+        metadata: await journalMeta(businessId, appointment),
+      });
       return { appointment };
     } catch (e) {
       if ((e as { code?: string }).code === "P2025") {
@@ -293,6 +333,11 @@ export const appointmentsRoutes: FastifyPluginAsync<{ config: Config }> = async 
     }
     try {
       await prisma.appointment.delete({ where: { id, businessId } });
+      await recordActivity({
+        businessId, eventType: "appointment.deleted", actorType: "user", actorId: req.userId!,
+        entityType: "appointment", entityId: id,
+        metadata: await journalMeta(businessId, appointment),
+      });
       return { ok: true };
     } catch (e) {
       if ((e as { code?: string }).code === "P2025") {

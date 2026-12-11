@@ -3,6 +3,7 @@ import { authGuard } from "../../auth/middleware.js";
 import type { Config } from "../../config.js";
 import { prisma } from "../../db/client.js";
 import { requireMembership } from "../services/membership.js";
+import { recordActivity } from "../services/activity.js";
 
 function parseName(raw: unknown): string | null {
   const name = typeof raw === "string" ? raw.trim() : "";
@@ -51,6 +52,10 @@ export const servicesRoutes: FastifyPluginAsync<{ config: Config }> = async (app
       });
     }
     const service = await prisma.service.create({ data: { businessId, name, durationMinutes } });
+    await recordActivity({
+      businessId, eventType: "service.created", actorType: "user", actorId: req.userId!,
+      entityType: "service", entityId: service.id, metadata: { name: service.name },
+    });
     return { service };
   });
 
@@ -86,6 +91,10 @@ export const servicesRoutes: FastifyPluginAsync<{ config: Config }> = async (app
 
     try {
       const service = await prisma.service.update({ where: { id, businessId }, data });
+      await recordActivity({
+        businessId, eventType: "service.updated", actorType: "user", actorId: req.userId!,
+        entityType: "service", entityId: service.id, metadata: { name: service.name },
+      });
       return { service };
     } catch (e) {
       if ((e as { code?: string }).code === "P2025") {
@@ -108,6 +117,10 @@ export const servicesRoutes: FastifyPluginAsync<{ config: Config }> = async (app
     }
     try {
       await prisma.service.delete({ where: { id, businessId } });
+      await recordActivity({
+        businessId, eventType: "service.deleted", actorType: "user", actorId: req.userId!,
+        entityType: "service", entityId: id,
+      });
       return { ok: true };
     } catch (e) {
       if ((e as { code?: string }).code === "P2025") {

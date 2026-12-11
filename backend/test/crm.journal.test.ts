@@ -17,6 +17,7 @@ const { mockPrisma } = vi.hoisted(() => ({
   mockPrisma: {
     businessMember: { findFirst: vi.fn() },
     business: { count: vi.fn() },
+    activity: { findMany: vi.fn() },
     call: { findMany: vi.fn() },
     appointment: { findMany: vi.fn() },
   },
@@ -41,27 +42,32 @@ const membership = {
   },
 };
 
-const callLinked = {
-  id: "call-1", userId: "u1", agentId: "a1", direction: "inbound", status: "completed",
-  from: "+1555001", to: "+1555999", callerName: "Ann", durationSeconds: 120,
-  createdAt: new Date("2026-12-06T09:00:00.000Z"), agent: { name: "Reception" },
-};
-const callUnassigned = {
-  ...callLinked, id: "call-2", agentId: "a2", from: "+1555002", callerName: "Bob",
-  createdAt: new Date("2026-12-05T09:00:00.000Z"), agent: { name: "Main" },
-};
-const appointment = {
-  id: "ap-1", businessId: "b1", status: "done",
-  startsAt: new Date("2026-12-06T20:00:00.000Z"),
-  contact: { name: "Dana" }, employee: { name: "Mary" }, service: { name: "Haircut" },
-};
+// Persisted events (Task 8): display data lives in the metadata snapshot.
+const activityRows = [
+  {
+    id: "act-appt-1", businessId: "b1", eventType: "appointment", actorType: "ambiguous", actorId: null,
+    entityType: "appointment", entityId: "ap-1",
+    metadata: { status: "done", contactName: "Dana", employeeName: "Mary", serviceName: "Haircut" },
+    occurredAt: new Date("2026-12-06T20:00:00.000Z"),
+  },
+  {
+    id: "act-call-1", businessId: "b1", eventType: "call", actorType: "agent", actorId: "a1",
+    entityType: "call", entityId: "call-1",
+    metadata: { direction: "inbound", status: "completed", durationSeconds: 120, callerName: "Ann", from: "+1555001", agentName: "Reception" },
+    occurredAt: new Date("2026-12-06T09:00:00.000Z"),
+  },
+  {
+    id: "act-call-2", businessId: "b1", eventType: "call", actorType: "agent", actorId: "a2",
+    entityType: "call", entityId: "call-2",
+    metadata: { direction: "inbound", status: "completed", durationSeconds: 120, callerName: "Bob", from: "+1555002", agentName: "Main" },
+    occurredAt: new Date("2026-12-05T09:00:00.000Z"),
+  },
+];
 
 function stubData(businessCount = 1) {
   mockPrisma.businessMember.findFirst.mockResolvedValue(membership);
   mockPrisma.business.count.mockResolvedValue(businessCount);
-  mockPrisma.call.findMany.mockImplementation(async ({ where }: { where: { agent: { is: { businessId: string | null } } } }) =>
-    where.agent.is.businessId === "b1" ? [callLinked] : [callUnassigned]);
-  mockPrisma.appointment.findMany.mockResolvedValue([appointment]);
+  mockPrisma.activity.findMany.mockResolvedValue(activityRows);
 }
 
 function list(app: FastifyInstance, query = "", auth = true) {
@@ -71,22 +77,17 @@ function list(app: FastifyInstance, query = "", auth = true) {
   });
 }
 
-type CallQuery = {
-  where: { userId: string; createdAt: { gte: Date }; agent: { is: { businessId: string | null } } };
-  include: { agent: { select: { name: boolean } } };
-  orderBy: { createdAt: string };
+type ActivityQuery = {
+  where: {
+    businessId: string;
+    occurredAt: { gte: Date; lte: Date };
+    entityType: { in: string[] };
+  };
+  orderBy: { occurredAt: string };
   take: number;
 };
-function callQuery(index: number): CallQuery {
-  return mockPrisma.call.findMany.mock.calls[index]?.[0] as CallQuery;
-}
-type AppointmentQuery = {
-  where: { businessId: string; startsAt: { gte: Date; lte: Date } };
-  include: { contact: boolean; employee: boolean; service: boolean };
-  orderBy: { startsAt: string };
-};
-function appointmentQuery(): AppointmentQuery {
-  return mockPrisma.appointment.findMany.mock.calls[0]?.[0] as AppointmentQuery;
+function activityQuery(): ActivityQuery {
+  return mockPrisma.activity.findMany.mock.calls[0]?.[0] as ActivityQuery;
 }
 
 beforeEach(() => {
@@ -118,62 +119,32 @@ describe("GET /api/businesses/:businessId/journal", () => {
     expect(res.json()).toEqual({ error: "business not found" });
     expect(mockPrisma.businessMember.findFirst).toHaveBeenCalledOnce();
     expect(mockPrisma.business.count).not.toHaveBeenCalled();
-    expect(mockPrisma.call.findMany).not.toHaveBeenCalled();
-    expect(mockPrisma.appointment.findMany).not.toHaveBeenCalled();
+    expect(mockPrisma.activity.findMany).not.toHaveBeenCalled();
   });
 
-  it("adds the second call.findMany for unassigned agents only when the user has one business", async () => {
-    stubData(1);
-    const app = await buildApp();
-    apps.push(app);
-    const res = await list(app);
-    expect(res.statusCode).toBe(200);
-
-    expect(mockPrisma.business.count).toHaveBeenCalledWith({
-      where: { members: { some: { userId: "u1" } } },
-    });
-    expect(mockPrisma.call.findMany).toHaveBeenCalledTimes(2);
-    expect(callQuery(0)).toEqual({
-      where: { userId: "u1", createdAt: { gte: THIRTY_DAYS_AGO }, agent: { is: { businessId: "b1" } } },
-      include: { agent: { select: { name: true } } },
-      orderBy: { createdAt: "desc" },
-      take: 200,
-    });
-    expect(callQuery(1)).toEqual({
-      where: { userId: "u1", createdAt: { gte: THIRTY_DAYS_AGO }, agent: { is: { businessId: null } } },
-      include: { agent: { select: { name: true } } },
-      orderBy: { createdAt: "desc" },
-      take: 200,
-    });
-    expect(res.json().events).toContainEqual(expect.objectContaining({ id: "call-2", type: "call" }));
-  });
-
-  it("does not query unassigned calls when the user has two businesses", async () => {
+  it("reads the persisted Activity log scoped to the business, in the window", async () => {
     stubData(2);
     const app = await buildApp();
     apps.push(app);
     const res = await list(app);
     expect(res.statusCode).toBe(200);
     expect(res.json().businessCount).toBe(2);
-    expect(mockPrisma.call.findMany).toHaveBeenCalledTimes(1);
-    expect(callQuery(0).where.agent.is.businessId).toBe("b1");
-    expect(res.json().events).not.toContainEqual(expect.objectContaining({ id: "call-2" }));
+    expect(mockPrisma.activity.findMany).toHaveBeenCalledTimes(1);
+    expect(activityQuery()).toEqual({
+      where: {
+        businessId: "b1",
+        occurredAt: { gte: THIRTY_DAYS_AGO, lte: NOW },
+        entityType: { in: ["call", "appointment"] },
+      },
+      orderBy: { occurredAt: "desc" },
+      take: 200,
+    });
+    // source tables are no longer read: the journal survives their deletion
+    expect(mockPrisma.call.findMany).not.toHaveBeenCalled();
+    expect(mockPrisma.appointment.findMany).not.toHaveBeenCalled();
   });
 
-  it("never queries calls without an agent join", async () => {
-    stubData(1);
-    const app = await buildApp();
-    apps.push(app);
-    await list(app);
-    expect(mockPrisma.call.findMany).toHaveBeenCalled();
-    for (const call of mockPrisma.call.findMany.mock.calls) {
-      const query = call[0] as CallQuery;
-      expect(Object.keys(query.where.agent?.is ?? {})).toEqual(["businessId"]);
-      expect(query.where).not.toHaveProperty("agentId");
-    }
-  });
-
-  it("merges calls and appointments sorted by at desc, with titles and metadata", async () => {
+  it("maps Activity rows to the legacy JournalEvent shape, sorted by occurredAt desc", async () => {
     stubData(1);
     const app = await buildApp();
     apps.push(app);
@@ -183,27 +154,52 @@ describe("GET /api/businesses/:businessId/journal", () => {
       businessCount: 1,
       events: [
         {
-          id: "ap-1", type: "appointment", at: "2026-12-06T20:00:00.000Z",
+          id: "act-appt-1", type: "appointment", at: "2026-12-06T20:00:00.000Z",
           title: "Dana", subtitle: "Haircut",
           meta: { status: "done", employee: "Mary", service: "Haircut" },
         },
         {
-          id: "call-1", type: "call", at: "2026-12-06T09:00:00.000Z",
+          id: "act-call-1", type: "call", at: "2026-12-06T09:00:00.000Z",
           title: "Ann", subtitle: "Reception",
           meta: { direction: "inbound", status: "completed", durationSeconds: 120 },
         },
         {
-          id: "call-2", type: "call", at: "2026-12-05T09:00:00.000Z",
+          id: "act-call-2", type: "call", at: "2026-12-05T09:00:00.000Z",
           title: "Bob", subtitle: "Main",
           meta: { direction: "inbound", status: "completed", durationSeconds: 120 },
         },
       ],
     });
-    expect(appointmentQuery()).toEqual({
-      where: { businessId: "b1", startsAt: { gte: THIRTY_DAYS_AGO, lte: NOW } },
-      include: { contact: true, employee: true, service: true },
-      orderBy: { startsAt: "desc" },
-    });
+  });
+
+  it("falls back to from/employee when snapshot names are missing", async () => {
+    stubData(1);
+    mockPrisma.activity.findMany.mockResolvedValue([
+      {
+        id: "act-1", entityType: "call", occurredAt: new Date("2026-12-06T09:00:00.000Z"),
+        metadata: { from: "+1555001", direction: null, status: "completed", durationSeconds: null, agentName: null },
+      },
+      {
+        id: "act-2", entityType: "appointment", occurredAt: new Date("2026-12-06T08:00:00.000Z"),
+        metadata: { status: "booked", employeeName: "Mary" },
+      },
+    ]);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await list(app);
+    expect(res.statusCode).toBe(200);
+    expect(res.json().events).toEqual([
+      {
+        id: "act-1", type: "call", at: "2026-12-06T09:00:00.000Z",
+        title: "+1555001", subtitle: null,
+        meta: { direction: null, status: "completed", durationSeconds: null },
+      },
+      {
+        id: "act-2", type: "appointment", at: "2026-12-06T08:00:00.000Z",
+        title: "Appointment", subtitle: "Mary",
+        meta: { status: "booked", employee: "Mary", service: null },
+      },
+    ]);
   });
 
   it("defaults to a 30-day window and honors days in the business timezone", async () => {
@@ -211,14 +207,11 @@ describe("GET /api/businesses/:businessId/journal", () => {
     const app = await buildApp();
     apps.push(app);
     await list(app);
-    expect(callQuery(0).where.createdAt.gte).toEqual(THIRTY_DAYS_AGO);
-    expect(appointmentQuery().where.startsAt).toEqual({ gte: THIRTY_DAYS_AGO, lte: NOW });
+    expect(activityQuery().where.occurredAt).toEqual({ gte: THIRTY_DAYS_AGO, lte: NOW });
 
-    mockPrisma.call.findMany.mockClear();
-    mockPrisma.appointment.findMany.mockClear();
+    mockPrisma.activity.findMany.mockClear();
     const res = await list(app, "days=7");
     expect(res.statusCode).toBe(200);
-    expect(callQuery(0).where.createdAt.gte).toEqual(SEVEN_DAYS_AGO);
-    expect(appointmentQuery().where.startsAt).toEqual({ gte: SEVEN_DAYS_AGO, lte: NOW });
+    expect(activityQuery().where.occurredAt).toEqual({ gte: SEVEN_DAYS_AGO, lte: NOW });
   });
 });

@@ -4,6 +4,7 @@ import type { Config } from "../../../config.js";
 import { prisma } from "../../../db/client.js";
 import type { Actor } from "../../services/authorization.js";
 import { requireMembership, type Membership } from "../../services/membership.js";
+import { recordActivity } from "../../services/activity.js";
 import { ModuleAccessDenied, requireModuleAccess } from "../../services/policy.js";
 import { assertSameBusiness } from "../../services/tenant-scope.js";
 
@@ -98,6 +99,11 @@ export const repairOrdersRoutes: FastifyPluginAsync<{ config: Config }> = async 
       const repairOrder = await prisma.repairOrder.create({
         data: { businessId, contactId, vehicleId, appointmentId, number, status, complaint, workSummary },
       });
+      await recordActivity({
+        businessId, eventType: "repair_order.created", actorType: "user", actorId: req.userId!,
+        entityType: "repair_order", entityId: repairOrder.id,
+        metadata: { number: repairOrder.number, status: repairOrder.status },
+      });
       return { repairOrder };
     } catch (e) {
       if ((e as { code?: string }).code === "P2002") return reply.code(409).send(DUPLICATE_NUMBER);
@@ -153,6 +159,11 @@ export const repairOrdersRoutes: FastifyPluginAsync<{ config: Config }> = async 
 
     try {
       const repairOrder = await prisma.repairOrder.update({ where: { id, businessId }, data });
+      await recordActivity({
+        businessId, eventType: "repair_order.updated", actorType: "user", actorId: req.userId!,
+        entityType: "repair_order", entityId: repairOrder.id,
+        metadata: { number: repairOrder.number, status: repairOrder.status },
+      });
       return { repairOrder };
     } catch (e) {
       const code = (e as { code?: string }).code;
@@ -171,6 +182,10 @@ export const repairOrdersRoutes: FastifyPluginAsync<{ config: Config }> = async 
 
     try {
       await prisma.repairOrder.delete({ where: { id, businessId } });
+      await recordActivity({
+        businessId, eventType: "repair_order.deleted", actorType: "user", actorId: req.userId!,
+        entityType: "repair_order", entityId: id,
+      });
       return { ok: true };
     } catch (e) {
       if ((e as { code?: string }).code === "P2025") return reply.code(404).send({ error: "repair order not found" });

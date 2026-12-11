@@ -15,6 +15,12 @@ export type JournalEvent = {
   meta?: Record<string, unknown>;
 };
 
+function str(value: unknown): string | null {
+  return typeof value === "string" ? value : null;
+}
+
+// The journal is a persisted event log (Task 8): rows snapshot their display
+// data in metadata at event time, so events survive source-row deletion.
 export const journalRoutes: FastifyPluginAsync<{ config: Config }> = async (app, { config }) => {
   const guard = authGuard({ secret: config.sessionSecret });
 
@@ -41,52 +47,45 @@ export const journalRoutes: FastifyPluginAsync<{ config: Config }> = async (app,
     const today = `${part("year")}-${part("month")}-${part("day")}`;
     const gte = zonedWallToUtc(addDays(today, -days), "00:00", timeZone);
 
-    const calls = [
-      ...await prisma.call.findMany({
-        where: { userId, createdAt: { gte }, agent: { is: { businessId } } },
-        include: { agent: { select: { name: true } } },
-        orderBy: { createdAt: "desc" },
-        take: 200,
-      }),
-      ...(businessCount === 1 ? await prisma.call.findMany({
-        where: { userId, createdAt: { gte }, agent: { is: { businessId: null } } },
-        include: { agent: { select: { name: true } } },
-        orderBy: { createdAt: "desc" },
-        take: 200,
-      }) : []),
-    ];
-    const appointments = await prisma.appointment.findMany({
-      where: { businessId, startsAt: { gte, lte: now } },
-      include: { contact: true, employee: true, service: true },
-      orderBy: { startsAt: "desc" },
+    const rows = await prisma.activity.findMany({
+      where: {
+        businessId,
+        occurredAt: { gte, lte: now },
+        entityType: { in: ["call", "appointment"] },
+      },
+      orderBy: { occurredAt: "desc" },
+      take: 200,
     });
 
-    const events: JournalEvent[] = [
-      ...calls.map((call) => ({
-        id: call.id,
-        type: "call" as const,
-        at: call.createdAt.toISOString(),
-        title: call.callerName || call.from,
-        subtitle: call.agent?.name ?? null,
-        meta: {
-          direction: call.direction,
-          status: call.status,
-          durationSeconds: call.durationSeconds,
-        },
-      })),
-      ...appointments.map((appointment) => ({
-        id: appointment.id,
+    const events: JournalEvent[] = rows.map((row) => {
+      const meta = (row.metadata ?? {}) as Record<string, unknown>;
+      if (row.entityType === "call") {
+        return {
+          id: row.id,
+          type: "call" as const,
+          at: row.occurredAt.toISOString(),
+          title: str(meta.callerName) ?? str(meta.from) ?? "Call",
+          subtitle: str(meta.agentName),
+          meta: {
+            direction: str(meta.direction),
+            status: str(meta.status),
+            durationSeconds: typeof meta.durationSeconds === "number" ? meta.durationSeconds : null,
+          },
+        };
+      }
+      return {
+        id: row.id,
         type: "appointment" as const,
-        at: appointment.startsAt.toISOString(),
-        title: appointment.contact.name,
-        subtitle: appointment.service?.name ?? appointment.employee?.name ?? null,
+        at: row.occurredAt.toISOString(),
+        title: str(meta.contactName) ?? "Appointment",
+        subtitle: str(meta.serviceName) ?? str(meta.employeeName),
         meta: {
-          status: appointment.status,
-          employee: appointment.employee?.name ?? null,
-          service: appointment.service?.name ?? null,
+          status: str(meta.status),
+          employee: str(meta.employeeName),
+          service: str(meta.serviceName),
         },
-      })),
-    ].sort((a, b) => b.at.localeCompare(a.at));
+      };
+    });
 
     return { events, businessCount };
   });

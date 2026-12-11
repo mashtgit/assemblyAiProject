@@ -8,6 +8,7 @@ import { registerSecurity } from "./security.js";
 import { agentsRoutes } from "./routes/agents.routes.js";
 import { ttsConfigsRoutes } from "./routes/ttsConfigs.routes.js";
 import { crmRoutes } from "./crm/index.js";
+import { adminRoutes } from "./admin/index.js";
 import authRoutes from "./routes/auth.routes.js";
 import { llmModelsRoutes } from "./routes/llmModels.routes.js";
 import { llmGatewayRoutes } from "./routes/llmGateway.routes.js";
@@ -61,6 +62,7 @@ async function main() {
   await app.register(agentsRoutes, { config });
   await app.register(ttsConfigsRoutes, { config });
   await app.register(crmRoutes, { config });
+  await app.register(adminRoutes, { config });
   await app.register(twilioMediaRoutes, { config });
 
   app.get("/healthz", async () => ({ ok: true }));

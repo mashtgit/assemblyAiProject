@@ -11,10 +11,19 @@ const cfg = { sessionSecret: SECRET } as unknown as Config;
 
 const { mockPrisma } = vi.hoisted(() => {
   const businessMember = { findFirst: vi.fn(), create: vi.fn() };
-  const business = { findMany: vi.fn(), create: vi.fn(), update: vi.fn() };
+  const business = { findMany: vi.fn(), create: vi.fn(), update: vi.fn(), findUnique: vi.fn() };
   const agent = { findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn(), count: vi.fn() };
   const appointment = { count: vi.fn() };
-  return { mockPrisma: { businessMember, business, agent, appointment } };
+  const prisma = {
+    businessMember, business, agent, appointment,
+    crmTemplateVersion: { findUnique: vi.fn(), findFirst: vi.fn() },
+    crmTemplateModule: { findMany: vi.fn() },
+    businessModule: { createMany: vi.fn() },
+    businessTemplate: { create: vi.fn() },
+    industryModule: { findMany: vi.fn() },
+  };
+  prisma.$transaction = vi.fn(async (fn: (tx: typeof prisma) => Promise<unknown>) => fn(prisma));
+  return { mockPrisma: prisma };
 });
 vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
 
@@ -30,8 +39,10 @@ const token = signSession({ userId: "u1" }, SECRET, 3600);
 
 beforeEach(() => {
   for (const model of Object.values(mockPrisma)) {
+    if (typeof model !== "object") continue; // $transaction is reset below
     for (const fn of Object.values(model)) (fn as { mockReset: () => void }).mockReset();
   }
+  mockPrisma.$transaction.mockClear();
 });
 afterEach(async () => {
   while (apps.length) await apps.pop()?.close();
@@ -66,6 +77,22 @@ describe("GET /api/businesses", () => {
 describe("POST /api/businesses", () => {
   it("creates the business and an owner membership with the industry template config", async () => {
     mockPrisma.business.create.mockResolvedValue({ id: "b1", name: "My salon" });
+    const modules = ["contacts", "staff", "services", "appointments", "journal", "vehicles"];
+    const version = {
+      id: "v1", version: 1, templateId: "t1",
+      config: templateConfig("beauty_salon", "UTC"),
+      template: { id: "t1", industryKey: "beauty_salon", lifecycle: "published" },
+    };
+    mockPrisma.crmTemplateVersion.findFirst.mockResolvedValue(version);
+    mockPrisma.crmTemplateVersion.findUnique.mockResolvedValue(version);
+    mockPrisma.business.findUnique.mockResolvedValue({
+      industry: "beauty_salon", planId: "default",
+      plan: { modules: modules.map((moduleKey) => ({ moduleKey })) },
+    });
+    mockPrisma.crmTemplateModule.findMany.mockResolvedValue(
+      modules.map((moduleKey) => ({ moduleKey, enabled: moduleKey !== "vehicles" })),
+    );
+    mockPrisma.industryModule.findMany.mockResolvedValue(modules.map((moduleKey) => ({ moduleKey })));
     const app = await buildApp();
     apps.push(app);
     const res = await app.inject({
@@ -73,6 +100,7 @@ describe("POST /api/businesses", () => {
       payload: { name: "My salon", industry: "beauty_salon", timezone: "Europe/Kyiv" },
     });
     expect(res.statusCode).toBe(200);
+    expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
     expect(mockPrisma.business.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ industry: "beauty_salon" }),
     }));
@@ -82,6 +110,9 @@ describe("POST /api/businesses", () => {
     expect(mockPrisma.businessMember.create).toHaveBeenCalledWith(expect.objectContaining({
       data: expect.objectContaining({ role: "owner", userId: "u1", businessId: "b1" }),
     }));
+    expect(mockPrisma.businessTemplate.create).toHaveBeenCalledWith({
+      data: { businessId: "b1", versionId: "v1" },
+    });
   });
 
   it("400s on an unknown industry", async () => {

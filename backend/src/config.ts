@@ -18,6 +18,7 @@ export interface Config {
   // If set, contains the service account JSON string (parsed from GEMINI_PLATFORM_API).
   geminiPlatformApiKeyJson?: string;
   nodeEnv: string; // "production" on Railway; debug endpoints gated off there
+  adminToken: string; // platform admin (/api/admin/*); empty = admin API disabled
   assemblyAiApiKey: string; // optional at runtime, required for Voice Agent publish/call
   publicBaseUrl: string; // e.g. https://backend-callmax-env.up.railway.app (for TwiML Stream url)
   twilioApiBase: string; // e.g. https://api.twilio.com (or eu)
@@ -68,6 +69,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       }
     })(),
     nodeEnv: env.NODE_ENV ?? "development",
+    adminToken: env.ADMIN_TOKEN ?? "",
     assemblyAiApiKey: env.ASSEMBLYAI_API_KEY ?? env.AAI_API_KEY ?? "",
     publicBaseUrl: env.PUBLIC_BASE_URL ?? (() => { throw new Error("Missing required env var: PUBLIC_BASE_URL"); })(),
     twilioApiBase: env.TWILIO_API_BASE ?? "https://api.twilio.com",

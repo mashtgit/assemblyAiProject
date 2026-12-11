@@ -2,10 +2,11 @@ import type { FastifyPluginAsync } from "fastify";
 import { authGuard } from "../../auth/middleware.js";
 import type { Config } from "../../config.js";
 import { prisma } from "../../db/client.js";
-import { INDUSTRIES, templateConfig } from "../settings/industry-templates.js";
+import { INDUSTRIES } from "../settings/industry-templates.js";
 import { type BusinessConfig, type IndustryKey } from "../settings/business-config.js";
 import { isValidTimezone, parseName, validateConfig } from "../settings/validators.js";
-import { MODULE_KEYS, type Actor, type ModuleKey } from "../services/authorization.js";
+import { type Actor, type ModuleKey } from "../services/authorization.js";
+import { applyTemplate } from "../services/apply-template.js";
 import { requireMembership } from "../services/membership.js";
 import { DEFAULT_PLAN_KEY, evaluateModules } from "../services/policy.js";
 
@@ -37,21 +38,39 @@ export const businessesRoutes: FastifyPluginAsync<{ config: Config }> = async (a
       return reply.code(400).send({ error: "invalid timezone", code: "invalid_timezone", field: "timezone" });
     }
 
-    const template = templateConfig(industry, timezone);
-    const business = await prisma.business.create({
-      data: {
-        userId: req.userId!, name, industry, config: template,
-        planId: DEFAULT_PLAN_KEY,
-        businessModules: {
-          create: MODULE_KEYS.map((moduleKey) => ({
-            moduleKey,
-            enabled: moduleKey === "vehicles" ? template.modules.vehicles : true,
-          })),
-        },
-      },
-    });
-    await prisma.businessMember.create({
-      data: { businessId: business.id, userId: req.userId!, role: "owner" },
+    // Resolve the template version: explicit id or latest published for the industry.
+    const explicitId = typeof body.templateVersionId === "string" && body.templateVersionId.trim() !== "";
+    const version = explicitId
+      ? await prisma.crmTemplateVersion.findUnique({
+          where: { id: String(body.templateVersionId).trim() },
+          include: { template: true },
+        })
+      : await prisma.crmTemplateVersion.findFirst({
+          where: { template: { industryKey: industry, lifecycle: "published" } },
+          orderBy: { version: "desc" },
+          include: { template: true },
+        });
+    if (!version || version.template.lifecycle !== "published" || version.template.industryKey !== industry) {
+      return reply.code(400).send({
+        error: "no published template for this industry",
+        code: "no_published_template",
+      });
+    }
+    const config = { ...(version.config as BusinessConfig), timezone };
+    const invalidConfig = validateConfig(config);
+    if (invalidConfig) {
+      return reply.code(400).send(invalidConfig);
+    }
+
+    const business = await prisma.$transaction(async (tx) => {
+      const created = await tx.business.create({
+        data: { userId: req.userId!, name, industry, config, planId: DEFAULT_PLAN_KEY },
+      });
+      await tx.businessMember.create({
+        data: { businessId: created.id, userId: req.userId!, role: "owner" },
+      });
+      await applyTemplate(tx, created.id, version.id);
+      return created;
     });
     return { business };
   });

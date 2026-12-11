@@ -245,6 +245,7 @@ model Business {
   planId          String?
   plan            CrmPlan?         @relation(fields: [planId], references: [key], onDelete: Restrict)
   businessModules BusinessModule[]
+  businessTemplate BusinessTemplate?
 
   @@index([userId])
   @@index([planId])
@@ -422,6 +423,7 @@ model Industry {
   name      String
   createdAt DateTime        @default(now())
   modules   IndustryModule[]
+  templates CrmTemplate[]
 }
 
 // Справочник CRM-модулей (ключ + подпись для навигации).
@@ -433,6 +435,7 @@ model CrmModule {
   industryModules IndustryModule[]
   planModules     PlanModule[]
   businessModules BusinessModule[]
+  templateModules CrmTemplateModule[]
 }
 
 // Совместимость модуля с отраслью (check 1 политики).
@@ -478,4 +481,56 @@ model BusinessModule {
 
   @@id([businessId, moduleKey])
   @@index([businessId])
+}
+
+// --- Долговременные шаблоны CRM (Task 6) ---
+
+// Идентичность шаблона: key + отрасль + жизненный цикл draft|published|archived.
+model CrmTemplate {
+  id          String            @id @default(cuid())
+  key         String            @unique
+  name        String
+  industryKey String
+  lifecycle   String            @default("draft") // draft | published | archived
+  createdAt   DateTime          @default(now())
+  updatedAt   DateTime          @updatedAt
+  industry    Industry          @relation(fields: [industryKey], references: [key], onDelete: Restrict)
+  versions    CrmTemplateVersion[]
+  modules     CrmTemplateModule[]
+}
+
+// Неизменяемая версия конфига шаблона; конфиг копируется в бизнес при создании.
+model CrmTemplateVersion {
+  id             String            @id @default(cuid())
+  templateId     String
+  version        Int
+  config         Json
+  createdAt      DateTime          @default(now())
+  template       CrmTemplate       @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  businessTemplates BusinessTemplate[]
+
+  @@unique([templateId, version])
+}
+
+// Модуль-дефолты шаблона: копируются в BusinessModule при applyTemplate.
+model CrmTemplateModule {
+  templateId String
+  moduleKey  String
+  enabled    Boolean   @default(true)
+  createdAt  DateTime  @default(now())
+  template   CrmTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  module     CrmModule   @relation(fields: [moduleKey], references: [key], onDelete: Cascade)
+
+  @@id([templateId, moduleKey])
+}
+
+// Какая версия шаблона была применена бизнесу (одна на бизнес).
+model BusinessTemplate {
+  businessId String            @unique
+  versionId  String
+  appliedAt  DateTime          @default(now())
+  business   Business          @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  version    CrmTemplateVersion @relation(fields: [versionId], references: [id], onDelete: Restrict)
+
+  @@index([versionId])
 }

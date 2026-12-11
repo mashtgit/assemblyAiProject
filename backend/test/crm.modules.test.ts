@@ -21,17 +21,22 @@ import { templateConfig, type BusinessConfig } from "../src/crm/templates/index.
 const SECRET = "test-secret";
 const cfg = { sessionSecret: SECRET } as unknown as Config;
 
-const { mockPrisma } = vi.hoisted(() => ({
-  mockPrisma: {
+const { mockPrisma } = vi.hoisted(() => {
+  const prisma = {
     businessMember: { findFirst: vi.fn(), create: vi.fn() },
     business: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
     industryModule: { findMany: vi.fn() },
     crmModule: { findMany: vi.fn() },
-    businessModule: { upsert: vi.fn() },
+    businessModule: { upsert: vi.fn(), createMany: vi.fn() },
+    businessTemplate: { create: vi.fn() },
+    crmTemplateVersion: { findUnique: vi.fn(), findFirst: vi.fn() },
+    crmTemplateModule: { findMany: vi.fn() },
     vehicle: { findMany: vi.fn() },
     appointment: { count: vi.fn() },
-  },
-}));
+  };
+  prisma.$transaction = vi.fn(async (fn: (tx: typeof prisma) => Promise<unknown>) => fn(prisma));
+  return { mockPrisma: prisma };
+});
 vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
 
 async function buildApp(): Promise<FastifyInstance> {
@@ -77,6 +82,7 @@ const deny: PermissionProvider = vi.fn(async () => false);
 
 beforeEach(() => {
   for (const model of Object.values(mockPrisma)) {
+    if (typeof model !== "object") continue; // $transaction is reset below
     for (const fn of Object.values(model)) (fn as { mockReset: () => void }).mockReset();
   }
   (allow as ReturnType<typeof vi.fn>).mockClear();
@@ -340,6 +346,22 @@ describe("the legacy config mirror stays in sync on write", () => {
 describe("POST /api/businesses seeds the entitlement", () => {
   it("creates the business on the default plan with one row per working module", async () => {
     mockPrisma.business.create.mockResolvedValue({ id: "b1", name: "My salon" });
+    // the beauty template: the default plan and one BusinessModule row per
+    // working module come from the template defaults now, not an inline list
+    mockPrisma.business.findUnique.mockResolvedValue({
+      industry: "beauty_salon", planId: DEFAULT_PLAN_KEY,
+      plan: { modules: MODULE_KEYS.map((moduleKey) => ({ moduleKey })) },
+    });
+    const version = {
+      id: "v1", version: 1, templateId: "t1",
+      config: templateConfig("beauty_salon", "UTC"),
+      template: { id: "t1", industryKey: "beauty_salon", lifecycle: "published" },
+    };
+    mockPrisma.crmTemplateVersion.findFirst.mockResolvedValue(version);
+    mockPrisma.crmTemplateVersion.findUnique.mockResolvedValue(version);
+    mockPrisma.crmTemplateModule.findMany.mockResolvedValue(
+      MODULE_KEYS.map((moduleKey) => ({ moduleKey, enabled: moduleKey !== "vehicles" })),
+    );
     const app = await buildApp();
     apps.push(app);
     const res = await app.inject({
@@ -349,13 +371,17 @@ describe("POST /api/businesses seeds the entitlement", () => {
     expect(res.statusCode).toBe(200);
     const data = mockPrisma.business.create.mock.calls[0][0].data as Record<string, unknown>;
     expect(data.planId).toBe(DEFAULT_PLAN_KEY);
-    const rows = (data.businessModules as { create: Array<Record<string, unknown>> }).create;
+    expect(data).not.toHaveProperty("businessModules");
+    const rows = mockPrisma.businessModule.createMany.mock.calls[0][0].data as Array<Record<string, unknown>>;
     expect(rows).toHaveLength(MODULE_KEYS.length);
     expect(rows.find((row) => row.moduleKey === "vehicles")).toEqual({
-      moduleKey: "vehicles", enabled: false,
+      businessId: "b1", moduleKey: "vehicles", enabled: false,
     });
     expect(rows.find((row) => row.moduleKey === "contacts")).toEqual({
-      moduleKey: "contacts", enabled: true,
+      businessId: "b1", moduleKey: "contacts", enabled: true,
+    });
+    expect(mockPrisma.businessTemplate.create).toHaveBeenCalledWith({
+      data: { businessId: "b1", versionId: "v1" },
     });
   });
 });

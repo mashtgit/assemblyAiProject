@@ -177,6 +177,8 @@ model Agent {
   defaultNumber      PhoneNumber?      @relation("AgentDefaultNumber", fields: [defaultNumberId], references: [id], onDelete: SetNull)
   reserveNumber      PhoneNumber?      @relation("AgentReserveNumber", fields: [reserveNumberId], references: [id], onDelete: SetNull)
   calls              Call[]
+  permissions       AgentPermission[]
+  toolExecutions     AgentToolExecution[]
 
   @@index([userId])
   @@index([status])
@@ -184,6 +186,40 @@ model Agent {
   @@index([businessId])
 }
 
+// --- Agent CRM tools (Task 9) ---
+
+// Grant for one CRM tool: `action` is the tool name (deny-by-default).
+model AgentPermission {
+  id        String   @id @default(cuid())
+  agentId   String
+  action    String
+  createdAt DateTime @default(now())
+  agent     Agent    @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@unique([agentId, action])
+  @@index([agentId])
+}
+
+// Audit row for every agent tool execution (denials included).
+model AgentToolExecution {
+  id            String   @id @default(cuid())
+  businessId    String
+  agentId       String
+  callId        String?
+  toolName      String
+  correlationId String
+  inputSummary  Json?
+  resultSummary Json?
+  status        String // ok | denied | error
+  errorClass    String?
+  createdAt     DateTime @default(now())
+  business      Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  agent         Agent    @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@unique([businessId, id])
+  @@index([businessId, createdAt])
+  @@index([agentId])
+}
 model Call {
   id                String   @id @default(cuid())
   userId            String
@@ -249,6 +285,7 @@ model Business {
   treatments        TreatmentRecord[]
   repairOrders      RepairOrder[]
   activities        Activity[]
+  agentToolExecutions AgentToolExecution[]
 
   @@index([userId])
   @@index([planId])

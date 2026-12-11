@@ -63,7 +63,7 @@ afterEach(async () => {
 });
 
 const agentBase = {
-  id: "agent-1", userId: "u1", name: "n", systemPrompt: "p", greeting: "g",
+  id: "agent-1", userId: "u1", status: "active", businessId: null, name: "n", systemPrompt: "p", greeting: "g",
   ttsVoices: {}, ttsConfigId: null, languageCodes: [], keyterms: [],
   maxDurationSeconds: 180, llmMode: "gateway", llmGatewayModelId: "gemini-3.6-flash",
   externalLlmModelId: null, fallbackModelIds: [], circuitBreaker: false, externalLlmModel: null, ttsConfig: null,

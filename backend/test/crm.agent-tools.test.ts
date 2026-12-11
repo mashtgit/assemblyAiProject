@@ -1,0 +1,286 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { templateConfig } from "../src/crm/templates/index.js";
+
+const { mockPrisma, mockContacts, mockAppointments } = vi.hoisted(() => ({
+  mockPrisma: {
+    agent: { findUnique: vi.fn() },
+    agentPermission: { findUnique: vi.fn(), findMany: vi.fn() },
+    agentToolExecution: { create: vi.fn() },
+    business: { findUnique: vi.fn() },
+    industryModule: { findMany: vi.fn() },
+    contact: { findMany: vi.fn(), findFirst: vi.fn() },
+    service: { findMany: vi.fn(), findFirst: vi.fn() },
+    vehicle: { findMany: vi.fn(), findFirst: vi.fn() },
+    appointment: { findFirst: vi.fn() },
+  },
+  mockContacts: { createContact: vi.fn() },
+  mockAppointments: {
+    createAppointment: vi.fn(),
+    updateAppointment: vi.fn(),
+    cancelAppointment: vi.fn(),
+    listFreeSlots: vi.fn(),
+  },
+}));
+
+vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
+// Tool writes go through the shared CRM services, not straight to Prisma.
+vi.mock("../src/crm/services/contacts.js", () => mockContacts);
+vi.mock("../src/crm/services/appointments.js", () => mockAppointments);
+
+import { executeCrmTool, type AgentRuntimeContext } from "../src/crm/agent/tools/executor.js";
+
+const ctx: AgentRuntimeContext = {
+  agentId: "a1",
+  businessId: "b1",
+  callId: "call1",
+  correlationId: "corr1",
+  principal: { kind: "agent", id: "a1" },
+};
+
+const businessRow = {
+  id: "b1",
+  name: "My salon",
+  industry: "beauty_salon",
+  config: templateConfig("beauty_salon", "UTC"),
+  planId: "default",
+  businessModules: [
+    { moduleKey: "contacts", enabled: true },
+    { moduleKey: "services", enabled: true },
+    { moduleKey: "appointments", enabled: true },
+    { moduleKey: "vehicles", enabled: true },
+  ],
+  plan: {
+    modules: [
+      { moduleKey: "contacts" },
+      { moduleKey: "services" },
+      { moduleKey: "appointments" },
+      { moduleKey: "vehicles" },
+    ],
+  },
+};
+
+beforeEach(() => {
+  for (const model of Object.values(mockPrisma)) {
+    for (const fn of Object.values(model)) (fn as { mockReset: () => void }).mockReset();
+  }
+  mockContacts.createContact.mockReset();
+  mockAppointments.createAppointment.mockReset();
+  mockAppointments.updateAppointment.mockReset();
+  mockAppointments.cancelAppointment.mockReset();
+  mockAppointments.listFreeSlots.mockReset();
+
+  mockPrisma.agent.findUnique.mockResolvedValue({
+    id: "a1", userId: "u1", status: "active", businessId: "b1",
+  });
+  mockPrisma.agentPermission.findUnique.mockResolvedValue({ agentId: "a1", action: "create_contact" });
+  mockPrisma.agentPermission.findMany.mockResolvedValue([{ agentId: "a1", action: "create_contact" }]);
+  mockPrisma.agentToolExecution.create.mockResolvedValue({ id: "exec1" });
+  mockPrisma.business.findUnique.mockResolvedValue(businessRow);
+  mockPrisma.industryModule.findMany.mockResolvedValue([
+    { moduleKey: "contacts" },
+    { moduleKey: "services" },
+    { moduleKey: "appointments" },
+    { moduleKey: "vehicles" },
+  ]);
+});
+
+describe("executeCrmTool - authorization", () => {
+  it("denies an unknown tool", async () => {
+    const result = await executeCrmTool(ctx, { tool: "drop_tables" as never, input: {} });
+    expect(result).toEqual({ ok: false, error: "unknown_tool" });
+    expect(mockContacts.createContact).not.toHaveBeenCalled();
+  });
+
+  it("denies an inactive agent", async () => {
+    mockPrisma.agent.findUnique.mockResolvedValue({ id: "a1", userId: "u1", status: "draft", businessId: "b1" });
+    const result = await executeCrmTool(ctx, { tool: "create_contact", input: { name: "Dana", phone: "+15551234567" } });
+    expect(result).toEqual({ ok: false, error: "agent_not_active" });
+    expect(mockContacts.createContact).not.toHaveBeenCalled();
+  });
+
+  it("denies an unassigned agent", async () => {
+    mockPrisma.agent.findUnique.mockResolvedValue({ id: "a1", userId: "u1", status: "active", businessId: null });
+    const result = await executeCrmTool(ctx, { tool: "create_contact", input: { name: "Dana", phone: "+15551234567" } });
+    expect(result).toEqual({ ok: false, error: "agent_not_bound" });
+    expect(mockContacts.createContact).not.toHaveBeenCalled();
+  });
+
+  it("denies an agent rebound to another business", async () => {
+    mockPrisma.agent.findUnique.mockResolvedValue({ id: "a1", userId: "u1", status: "active", businessId: "b2" });
+    const result = await executeCrmTool(ctx, { tool: "create_contact", input: { name: "Dana", phone: "+15551234567" } });
+    expect(result).toEqual({ ok: false, error: "agent_not_bound" });
+    expect(mockContacts.createContact).not.toHaveBeenCalled();
+  });
+
+  it("denies a tool that is not granted", async () => {
+    mockPrisma.agentPermission.findUnique.mockResolvedValue(null);
+    const result = await executeCrmTool(ctx, { tool: "create_contact", input: { name: "Dana", phone: "+15551234567" } });
+    expect(result).toEqual({ ok: false, error: "not_granted" });
+    expect(mockContacts.createContact).not.toHaveBeenCalled();
+  });
+
+  it("denies a tool whose module is disabled for the business", async () => {
+    mockPrisma.business.findUnique.mockResolvedValue({
+      ...businessRow,
+      businessModules: businessRow.businessModules.map((m) =>
+        m.moduleKey === "contacts" ? { moduleKey: m.moduleKey, enabled: false } : m,
+      ),
+    });
+    const result = await executeCrmTool(ctx, { tool: "create_contact", input: { name: "Dana", phone: "+15551234567" } });
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe("module_denied:disabled");
+    expect(mockContacts.createContact).not.toHaveBeenCalled();
+  });
+
+  it("denies a tool whose module is not compatible with the industry", async () => {
+    mockPrisma.industryModule.findMany.mockResolvedValue([{ moduleKey: "services" }]);
+    const result = await executeCrmTool(ctx, { tool: "create_contact", input: { name: "Dana", phone: "+15551234567" } });
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe("module_denied:incompatible");
+    expect(mockContacts.createContact).not.toHaveBeenCalled();
+  });
+
+  it("rejects an LLM-supplied foreign businessId", async () => {
+    const result = await executeCrmTool(ctx, { tool: "list_contacts", input: { businessId: "b2" } });
+    expect(result).toEqual({ ok: false, error: "foreign_scope" });
+    expect(mockPrisma.contact.findMany).not.toHaveBeenCalled();
+  });
+
+  it("rejects a record id from another business", async () => {
+    mockPrisma.appointment.findFirst.mockResolvedValue(null);
+    const result = await executeCrmTool(ctx, {
+      tool: "reschedule_appointment",
+      input: { appointmentId: "ap-foreign", startsAt: "2026-12-12T10:00:00.000Z" },
+    });
+    expect(result).toEqual({ ok: false, error: "not_found" });
+    expect(mockAppointments.updateAppointment).not.toHaveBeenCalled();
+  });
+
+  it("grants a listed tool without consulting BusinessMember roles", async () => {
+    mockContacts.createContact.mockResolvedValue({ ok: true, value: { id: "c1", name: "Dana", phone: "+15551234567" } });
+    // There is no businessMember mock at all: a membership lookup would throw.
+    const result = await executeCrmTool(ctx, { tool: "create_contact", input: { name: "Dana", phone: "+15551234567" } });
+    expect(result.ok).toBe(true);
+    expect(result.data).toEqual({ contact: { id: "c1", name: "Dana", phone: "+15551234567" } });
+  });
+});
+
+describe("executeCrmTool - trusted scope and delegation", () => {
+  it("scopes contact creation to the trusted business and the agent principal", async () => {
+    mockContacts.createContact.mockResolvedValue({ ok: true, value: { id: "c1", name: "Dana", phone: "+15551234567" } });
+    await executeCrmTool(ctx, { tool: "create_contact", input: { name: "Dana", phone: "+15551234567" } });
+    expect(mockContacts.createContact).toHaveBeenCalledWith({
+      businessId: "b1",
+      actor: { kind: "agent", id: "a1" },
+      name: "Dana",
+      phone: "+15551234567",
+      note: null,
+    });
+  });
+
+  it("ignores a businessId in the input that matches the trusted one", async () => {
+    mockPrisma.contact.findMany.mockResolvedValue([]);
+    const result = await executeCrmTool(ctx, { tool: "list_contacts", input: { businessId: "b1" } });
+    expect(result.ok).toBe(true);
+    expect(mockPrisma.contact.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { businessId: "b1" },
+    }));
+  });
+
+  it("creates appointments through the shared service with source=agent", async () => {
+    mockPrisma.agentPermission.findUnique.mockResolvedValue({ agentId: "a1", action: "create_appointment" });
+    mockPrisma.agentPermission.findMany.mockResolvedValue([{ agentId: "a1", action: "create_appointment" }]);
+    mockPrisma.contact.findFirst.mockResolvedValue({ id: "c1" });
+    mockPrisma.service.findFirst.mockResolvedValue({ id: "s1", durationMinutes: 30 });
+    mockAppointments.createAppointment.mockResolvedValue({
+      ok: true,
+      value: {
+        id: "ap1",
+        startsAt: new Date("2026-12-12T10:00:00.000Z"),
+        endsAt: new Date("2026-12-12T10:30:00.000Z"),
+        status: "booked",
+      },
+    });
+    const result = await executeCrmTool(ctx, {
+      tool: "create_appointment",
+      input: { contactId: "c1", serviceId: "s1", startsAt: "2026-12-12T10:00:00.000Z" },
+    });
+    expect(result.ok).toBe(true);
+    expect(mockAppointments.createAppointment).toHaveBeenCalledWith(expect.objectContaining({
+      businessId: "b1",
+      actor: { kind: "agent", id: "a1" },
+      contactId: "c1",
+      serviceId: "s1",
+      source: "agent",
+      status: "booked",
+      endsAt: new Date("2026-12-12T10:30:00.000Z"),
+    }));
+  });
+
+  it("maps a shared-service rejection to a denied result", async () => {
+    mockAppointments.createAppointment.mockResolvedValue({
+      ok: false,
+      error: { status: 409, error: "slot taken", code: "slot_taken", field: "startsAt" },
+    });
+    mockPrisma.contact.findFirst.mockResolvedValue({ id: "c1" });
+    const result = await executeCrmTool(ctx, {
+      tool: "create_appointment",
+      input: { contactId: "c1", startsAt: "2026-12-12T10:00:00.000Z", endsAt: "2026-12-12T10:30:00.000Z" },
+    });
+    expect(result).toEqual({ ok: false, error: "slot_taken" });
+  });
+
+  it("cancels an appointment through the shared service", async () => {
+    mockPrisma.agentPermission.findUnique.mockResolvedValue({ agentId: "a1", action: "cancel_appointment" });
+    mockPrisma.agentPermission.findMany.mockResolvedValue([{ agentId: "a1", action: "cancel_appointment" }]);
+    mockPrisma.appointment.findFirst.mockResolvedValue({ id: "ap1" });
+    mockAppointments.cancelAppointment.mockResolvedValue({ ok: true, value: { id: "ap1", status: "cancelled" } });
+    const result = await executeCrmTool(ctx, { tool: "cancel_appointment", input: { appointmentId: "ap1" } });
+    expect(result.ok).toBe(true);
+    expect(mockAppointments.cancelAppointment).toHaveBeenCalledWith({
+      businessId: "b1",
+      actor: { kind: "agent", id: "a1" },
+      id: "ap1",
+    });
+  });
+
+  it("reads vehicles scoped to the trusted business", async () => {
+    mockPrisma.agentPermission.findUnique.mockResolvedValue({ agentId: "a1", action: "get_vehicle" });
+    mockPrisma.agentPermission.findMany.mockResolvedValue([{ agentId: "a1", action: "get_vehicle" }]);
+    mockPrisma.vehicle.findMany.mockResolvedValue([{ id: "v1", make: "Toyota", model: "Corolla", plate: "AA123" }]);
+    const result = await executeCrmTool(ctx, { tool: "get_vehicle", input: { plate: "AA123" } });
+    expect(result.ok).toBe(true);
+    expect(mockPrisma.vehicle.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { businessId: "b1", plate: "AA123" },
+    }));
+  });
+});
+
+describe("executeCrmTool - audit trail", () => {
+  it("logs a denied execution", async () => {
+    mockPrisma.agentPermission.findUnique.mockResolvedValue(null);
+    await executeCrmTool(ctx, { tool: "create_contact", input: { name: "Dana" } });
+    expect(mockPrisma.agentToolExecution.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        businessId: "b1",
+        agentId: "a1",
+        callId: "call1",
+        toolName: "create_contact",
+        correlationId: "corr1",
+        status: "denied",
+        errorClass: "not_granted",
+      }),
+    });
+  });
+
+  it("logs a successful execution with a safe input summary", async () => {
+    mockContacts.createContact.mockResolvedValue({ ok: true, value: { id: "c1", name: "Dana", phone: "+15551234567" } });
+    await executeCrmTool(ctx, {
+      tool: "create_contact",
+      input: { name: "Dana", phone: "+15551234567", token: "secret-value", transcriptText: "words" },
+    });
+    const data = mockPrisma.agentToolExecution.create.mock.calls[0][0].data as Record<string, unknown>;
+    expect(data.status).toBe("ok");
+    expect(data.inputSummary).toEqual({ name: "Dana", phone: "+15551234567" });
+  });
+});

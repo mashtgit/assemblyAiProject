@@ -1,0 +1,276 @@
+import type { Prisma } from "@prisma/client";
+import { prisma } from "../../../db/client.js";
+import { sanitize } from "../../services/activity.js";
+import type { Actor } from "../../services/authorization.js";
+import {
+  createAppointment,
+  cancelAppointment,
+  listFreeSlots,
+  updateAppointment,
+} from "../../services/appointments.js";
+import { createContact } from "../../services/contacts.js";
+import type { ServiceError } from "../../services/service-result.js";
+import { ModuleAccessDenied, requireModuleAccess } from "../../services/policy.js";
+import { CRM_TOOL_ACTIONS, CRM_TOOL_MODULES, isCrmTool, type CrmToolName } from "./registry.js";
+
+export type AgentRuntimeContext = {
+  agentId: string;
+  businessId: string;
+  callId: string;
+  correlationId: string;
+  principal: Actor; // kind: "agent"
+};
+
+export type CrmToolResult = { ok: boolean; data?: unknown; error?: string; idempotent?: boolean };
+
+function deny(error: string): CrmToolResult {
+  return { ok: false, error };
+}
+
+function serviceDeny(error: ServiceError): CrmToolResult {
+  return deny(error.code ?? error.error);
+}
+
+function parseDateInput(raw: unknown): Date | null {
+  if (raw instanceof Date) return Number.isNaN(raw.getTime()) ? null : raw;
+  if (typeof raw !== "string") return null;
+  const date = new Date(raw);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function strOrNull(raw: unknown): string | null {
+  return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+}
+
+/**
+ * Executes one LLM-requested CRM tool under the trusted runtime context.
+ * Order: known tool -> no foreign scope in the input -> agent active and bound
+ * to this exact business -> AgentPermission grant for this tool -> module gate
+ * (compatibility/plan/activation) -> same-business record checks -> shared
+ * service. Every outcome is written to AgentToolExecution (best-effort).
+ */
+export async function executeCrmTool(
+  ctx: AgentRuntimeContext,
+  call: { tool: CrmToolName; input: Record<string, unknown>; idempotencyKey?: string },
+): Promise<CrmToolResult> {
+  const toolName = String(call.tool ?? "");
+  const input: Record<string, unknown> =
+    call.input && typeof call.input === "object" && !Array.isArray(call.input) ? call.input : {};
+
+  let result: CrmToolResult;
+  try {
+    result = await dispatch(ctx, toolName, input);
+  } catch {
+    result = deny("error");
+  }
+
+  try {
+    await prisma.agentToolExecution.create({
+      data: {
+        businessId: ctx.businessId,
+        agentId: ctx.agentId,
+        callId: ctx.callId || null,
+        toolName,
+        correlationId: ctx.correlationId,
+        inputSummary: sanitize(input) as Prisma.InputJsonObject | undefined,
+        resultSummary: result.ok
+          ? (sanitize(
+              result.data && typeof result.data === "object" && !Array.isArray(result.data)
+                ? (result.data as Record<string, unknown>)
+                : { value: result.data ?? null },
+            ) as Prisma.InputJsonObject | undefined)
+          : undefined,
+        status: result.ok ? "ok" : result.error === "error" ? "error" : "denied",
+        errorClass: result.ok ? null : result.error ?? "error",
+      },
+    });
+  } catch {
+    // best-effort audit: a logging failure must not break the tool result
+  }
+  return result;
+}
+
+async function dispatch(
+  ctx: AgentRuntimeContext,
+  toolName: string,
+  input: Record<string, unknown>,
+): Promise<CrmToolResult> {
+  if (!isCrmTool(toolName)) return deny("unknown_tool");
+  const tool: CrmToolName = toolName;
+
+  if (input.businessId !== undefined && input.businessId !== ctx.businessId) {
+    return deny("foreign_scope");
+  }
+
+  const agent = await prisma.agent.findUnique({ where: { id: ctx.agentId } });
+  if (!agent || agent.status !== "active") return deny("agent_not_active");
+  if (agent.businessId !== ctx.businessId) return deny("agent_not_bound");
+
+  const grant = await prisma.agentPermission.findUnique({
+    where: { agentId_action: { agentId: ctx.agentId, action: tool } },
+  });
+  if (!grant) return deny("not_granted");
+
+  const moduleKey = CRM_TOOL_MODULES[tool];
+  if (moduleKey) {
+    try {
+      await requireModuleAccess(
+        { businessId: ctx.businessId, userId: agent.userId, role: "agent" },
+        ctx.principal,
+        moduleKey,
+        CRM_TOOL_ACTIONS[tool],
+        // The PermissionProvider slot has no tool name; the exact-tool grant
+        // above is the permission, rechecked here for this tool only.
+        async (actor) => {
+          if (actor.kind !== "agent") return false;
+          const row = await prisma.agentPermission.findUnique({
+            where: { agentId_action: { agentId: actor.id, action: tool } },
+          });
+          return row !== null;
+        },
+      );
+    } catch (e) {
+      if (e instanceof ModuleAccessDenied) return deny(`module_denied:${e.reason}`);
+      throw e;
+    }
+  }
+
+  const { businessId, actor } = { businessId: ctx.businessId, actor: ctx.principal };
+
+  switch (tool) {
+    case "get_business": {
+      const business = await prisma.business.findUnique({ where: { id: businessId } });
+      if (!business) return deny("not_found");
+      return { ok: true, data: { business: { id: business.id, name: business.name, industry: business.industry } } };
+    }
+
+    case "list_contacts": {
+      const q = typeof input.q === "string" ? input.q.trim() : "";
+      const contacts = await prisma.contact.findMany({
+        where: q
+          ? {
+              businessId,
+              OR: [
+                { name: { contains: q, mode: "insensitive" } },
+                { phone: { contains: q, mode: "insensitive" } },
+              ],
+            }
+          : { businessId },
+        take: 100,
+        orderBy: { createdAt: "desc" },
+      });
+      return { ok: true, data: { contacts } };
+    }
+
+    case "create_contact": {
+      const created = await createContact({
+        businessId, actor, name: input.name, phone: input.phone, note: input.note ?? null,
+      });
+      if (!created.ok) return serviceDeny(created.error);
+      return { ok: true, data: { contact: created.value } };
+    }
+
+    case "list_services": {
+      const services = await prisma.service.findMany({
+        where: { businessId },
+        take: 100,
+        orderBy: { createdAt: "desc" },
+      });
+      return { ok: true, data: { services } };
+    }
+
+    case "list_slots": {
+      const slots = await listFreeSlots({
+        businessId, day: input.day, employeeId: input.employeeId, serviceId: input.serviceId,
+      });
+      if (!slots.ok) return serviceDeny(slots.error);
+      return { ok: true, data: { slots: slots.value } };
+    }
+
+    case "create_appointment": {
+      const contactId = strOrNull(input.contactId);
+      const contact = contactId
+        ? await prisma.contact.findFirst({ where: { id: contactId, businessId } })
+        : null;
+      if (!contact) return deny("not_found");
+
+      const serviceId = strOrNull(input.serviceId);
+      const service = serviceId
+        ? await prisma.service.findFirst({ where: { id: serviceId, businessId } })
+        : null;
+      if (serviceId && !service) return deny("not_found");
+
+      const startsAt = parseDateInput(input.startsAt);
+      if (!startsAt) return deny("invalid_range");
+      let endsAt = parseDateInput(input.endsAt);
+      if (input.endsAt !== undefined && !endsAt) return deny("invalid_range");
+      endsAt ??= new Date(startsAt.getTime() + (service?.durationMinutes ?? 30) * 60_000);
+
+      const created = await createAppointment({
+        businessId, actor, contactId,
+        employeeId: strOrNull(input.employeeId),
+        serviceId,
+        vehicleId: strOrNull(input.vehicleId),
+        status: typeof input.status === "string" && input.status ? input.status : "booked",
+        startsAt, endsAt, source: "agent",
+        note: typeof input.note === "string" ? input.note : null,
+      });
+      if (!created.ok) return serviceDeny(created.error);
+      return { ok: true, data: { appointment: created.value } };
+    }
+
+    case "reschedule_appointment": {
+      const appointmentId = strOrNull(input.appointmentId);
+      const current = appointmentId
+        ? await prisma.appointment.findFirst({ where: { id: appointmentId, businessId } })
+        : null;
+      if (!current) return deny("not_found");
+
+      const startsAt = parseDateInput(input.startsAt);
+      if (!startsAt) return deny("invalid_range");
+      let endsAt = parseDateInput(input.endsAt);
+      if (input.endsAt !== undefined && !endsAt) return deny("invalid_range");
+      endsAt ??= new Date(startsAt.getTime() + (current.endsAt.getTime() - current.startsAt.getTime()));
+
+      const updated = await updateAppointment({
+        businessId, actor, id: appointmentId!,
+        fields: { startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString() },
+      });
+      if (!updated.ok) return serviceDeny(updated.error);
+      return { ok: true, data: { appointment: updated.value } };
+    }
+
+    case "cancel_appointment": {
+      const appointmentId = strOrNull(input.appointmentId);
+      const current = appointmentId
+        ? await prisma.appointment.findFirst({ where: { id: appointmentId, businessId } })
+        : null;
+      if (!current) return deny("not_found");
+
+      const cancelled = await cancelAppointment({ businessId, actor, id: appointmentId! });
+      if (!cancelled.ok) return serviceDeny(cancelled.error);
+      return { ok: true, data: { appointment: cancelled.value } };
+    }
+
+    case "get_vehicle": {
+      const vehicleId = strOrNull(input.vehicleId ?? input.id);
+      if (vehicleId) {
+        const vehicle = await prisma.vehicle.findFirst({ where: { id: vehicleId, businessId } });
+        if (!vehicle) return deny("not_found");
+        return { ok: true, data: { vehicle } };
+      }
+      const plate = strOrNull(input.plate);
+      const contactId = strOrNull(input.contactId);
+      const vehicles = await prisma.vehicle.findMany({
+        where: {
+          businessId,
+          ...(plate ? { plate } : {}),
+          ...(contactId ? { contactId } : {}),
+        },
+        take: 100,
+        orderBy: { createdAt: "desc" },
+      });
+      return { ok: true, data: { vehicles } };
+    }
+  }
+}

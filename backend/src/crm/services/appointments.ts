@@ -1,0 +1,349 @@
+import { prisma } from "../../db/client.js";
+import { addDays, computeFreeSlots, zonedWallToUtc } from "../../appointments/slots.js";
+import { findConflict } from "../../appointments/service.js";
+import { activeStatusKeys, type BusinessConfig, type Weekday } from "../templates/index.js";
+import { recordActivity } from "./activity.js";
+import type { Actor } from "./authorization.js";
+import { reject, type ServiceResult } from "./service-result.js";
+import { assertSameBusiness, type BusinessContext } from "./tenant-scope.js";
+
+const weekdayByLabel: Record<string, Weekday> = {
+  Sun: "sun", Mon: "mon", Tue: "tue", Wed: "wed",
+  Thu: "thu", Fri: "fri", Sat: "sat",
+};
+
+function optionalId(raw: unknown): string | null | undefined {
+  if (raw === undefined || raw === null) return null;
+  return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
+}
+
+function parseDate(raw: unknown): Date | null {
+  if (raw instanceof Date) return Number.isNaN(raw.getTime()) ? null : raw;
+  if (typeof raw !== "string") return null;
+  const date = new Date(raw);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
+
+function ctxFor(businessId: string, actor: Actor): BusinessContext {
+  return { businessId, userId: actor.id, role: actor.kind };
+}
+
+function validStatus(config: unknown, status: string): boolean {
+  const statuses = (config as { statuses?: { key?: unknown }[] } | null)?.statuses;
+  return Array.isArray(statuses) && statuses.some((s) => s && typeof s.key === "string" && s.key === status);
+}
+
+/** Route callers pass the membership config; other callers load it by business. */
+async function loadConfig(businessId: string, provided: unknown): Promise<unknown> {
+  if (provided !== undefined) return provided;
+  const business = await prisma.business.findUnique({ where: { id: businessId }, select: { config: true } });
+  return business?.config ?? null;
+}
+
+// Journal display snapshot: names are copied at event time so the journal
+// survives deletion of the appointment (and of its contact/employee/service).
+export async function journalMeta(
+  businessId: string,
+  appt: { contactId: string; employeeId: string | null; serviceId: string | null; status: string },
+): Promise<Record<string, unknown>> {
+  try {
+    const [contact, employee, service] = await Promise.all([
+      appt.contactId
+        ? prisma.contact.findFirst({ where: { id: appt.contactId, businessId }, select: { name: true } })
+        : null,
+      appt.employeeId
+        ? prisma.employee.findFirst({ where: { id: appt.employeeId, businessId }, select: { name: true } })
+        : null,
+      appt.serviceId
+        ? prisma.service.findFirst({ where: { id: appt.serviceId, businessId }, select: { name: true } })
+        : null,
+    ]);
+    return {
+      status: appt.status,
+      contactName: contact?.name,
+      employeeName: employee?.name,
+      serviceName: service?.name,
+    };
+  } catch {
+    return { status: appt.status };
+  }
+}
+
+type AppointmentRow = Awaited<ReturnType<typeof prisma.appointment.create>>;
+
+/** Shared create used by the HTTP route and the agent tool executor. */
+export async function createAppointment(input: {
+  businessId: string;
+  actor: Actor;
+  source?: string;
+  contactId?: unknown;
+  employeeId?: unknown;
+  serviceId?: unknown;
+  vehicleId?: unknown;
+  status?: unknown;
+  startsAt?: unknown;
+  endsAt?: unknown;
+  note?: unknown;
+  config?: unknown;
+}): Promise<ServiceResult<AppointmentRow>> {
+  const { businessId, actor } = input;
+  const ctx = ctxFor(businessId, actor);
+
+  const contactId = typeof input.contactId === "string" ? input.contactId.trim() : "";
+  if (!contactId) {
+    return reject(400, "contactId is required", undefined, "contactId");
+  }
+  if (!await assertSameBusiness(ctx, "contact", contactId)) {
+    return reject(404, "contact not found", "contact_not_found", "contactId");
+  }
+
+  const employeeId = optionalId(input.employeeId);
+  if (employeeId === undefined) {
+    return reject(400, "invalid employeeId", undefined, "employeeId");
+  }
+  const serviceId = optionalId(input.serviceId);
+  if (serviceId === undefined) {
+    return reject(400, "invalid serviceId", undefined, "serviceId");
+  }
+  const vehicleId = optionalId(input.vehicleId);
+  if (vehicleId === undefined) {
+    return reject(400, "invalid vehicleId", undefined, "vehicleId");
+  }
+  if (employeeId && !await assertSameBusiness(ctx, "employee", employeeId)) {
+    return reject(404, "employee not found", "employee_not_found", "employeeId");
+  }
+  if (serviceId && !await assertSameBusiness(ctx, "service", serviceId)) {
+    return reject(404, "service not found", "service_not_found", "serviceId");
+  }
+  if (vehicleId && !await assertSameBusiness(ctx, "vehicle", vehicleId)) {
+    return reject(404, "vehicle not found", "vehicle_not_found", "vehicleId");
+  }
+
+  const status = typeof input.status === "string" ? input.status : "";
+  if (!validStatus(await loadConfig(businessId, input.config), status)) {
+    return reject(400, "invalid status", "invalid_status", "status");
+  }
+
+  const startsAt = parseDate(input.startsAt);
+  const endsAt = parseDate(input.endsAt);
+  if (!startsAt || !endsAt || endsAt <= startsAt) {
+    return reject(400, "invalid range", "invalid_range", "startsAt");
+  }
+
+  if (await findConflict({ businessId, employeeId, startsAt, endsAt })) {
+    return reject(409, "slot taken", "slot_taken", "startsAt");
+  }
+
+  const note = typeof input.note === "string" ? input.note.trim() || null : null;
+  const appointment = await prisma.appointment.create({
+    data: {
+      businessId, contactId, employeeId, serviceId, vehicleId, status,
+      startsAt, endsAt, source: input.source ?? "manual", note,
+    },
+  });
+  await recordActivity({
+    businessId, eventType: "appointment.created", actorType: actor.kind, actorId: actor.id,
+    entityType: "appointment", entityId: appointment.id,
+    metadata: await journalMeta(businessId, appointment),
+  });
+  return { ok: true, value: appointment };
+}
+
+/** Shared update used by the HTTP route (raw field presence) and the agent reschedule tool. */
+export async function updateAppointment(input: {
+  businessId: string;
+  actor: Actor;
+  id: string;
+  fields: Record<string, unknown>;
+  config?: unknown;
+}): Promise<ServiceResult<AppointmentRow>> {
+  const { businessId, actor, id, fields: body } = input;
+  const ctx = ctxFor(businessId, actor);
+
+  const current = await prisma.appointment.findUnique({ where: { id, businessId } });
+  if (!current) {
+    return reject(404, "appointment not found");
+  }
+
+  const data: {
+    contactId?: string; employeeId?: string | null; serviceId?: string | null;
+    vehicleId?: string | null; status?: string; startsAt?: Date; endsAt?: Date;
+    note?: string | null;
+  } = {};
+  if ("contactId" in body) {
+    const contactId = typeof body.contactId === "string" ? body.contactId.trim() : "";
+    if (!contactId) {
+      return reject(400, "contactId is required", undefined, "contactId");
+    }
+    if (!await assertSameBusiness(ctx, "contact", contactId)) {
+      return reject(404, "contact not found", "contact_not_found", "contactId");
+    }
+    data.contactId = contactId;
+  }
+  if ("employeeId" in body) {
+    // empty string means unassigned: findConflict(null) skips the count instead of counting all employees
+    const employeeId = optionalId(body.employeeId);
+    if (employeeId === undefined) {
+      data.employeeId = null;
+    } else if (employeeId && !await assertSameBusiness(ctx, "employee", employeeId)) {
+      return reject(404, "employee not found", "employee_not_found", "employeeId");
+    } else {
+      data.employeeId = employeeId;
+    }
+  }
+  if ("serviceId" in body) {
+    const serviceId = optionalId(body.serviceId);
+    if (serviceId === undefined) {
+      data.serviceId = null;
+    } else if (serviceId && !await assertSameBusiness(ctx, "service", serviceId)) {
+      return reject(404, "service not found", "service_not_found", "serviceId");
+    } else {
+      data.serviceId = serviceId;
+    }
+  }
+  if ("vehicleId" in body) {
+    const vehicleId = optionalId(body.vehicleId);
+    if (vehicleId === undefined) {
+      data.vehicleId = null;
+    } else if (vehicleId && !await assertSameBusiness(ctx, "vehicle", vehicleId)) {
+      return reject(404, "vehicle not found", "vehicle_not_found", "vehicleId");
+    } else {
+      data.vehicleId = vehicleId;
+    }
+  }
+  if ("status" in body) {
+    const status = typeof body.status === "string" ? body.status : "";
+    if (!validStatus(await loadConfig(businessId, input.config), status)) {
+      return reject(400, "invalid status", "invalid_status", "status");
+    }
+    data.status = status;
+  }
+  if ("startsAt" in body) {
+    const startsAt = parseDate(body.startsAt);
+    if (!startsAt) {
+      return reject(400, "invalid range", "invalid_range", "startsAt");
+    }
+    data.startsAt = startsAt;
+  }
+  if ("endsAt" in body) {
+    const endsAt = parseDate(body.endsAt);
+    if (!endsAt) {
+      return reject(400, "invalid range", "invalid_range", "endsAt");
+    }
+    data.endsAt = endsAt;
+  }
+  const startsAt = data.startsAt ?? current.startsAt;
+  const endsAt = data.endsAt ?? current.endsAt;
+  if (endsAt <= startsAt) {
+    return reject(400, "invalid range", "invalid_range", "startsAt");
+  }
+  if (data.startsAt !== undefined || data.endsAt !== undefined || data.employeeId !== undefined) {
+    const employeeId = data.employeeId !== undefined ? data.employeeId : current.employeeId;
+    if (await findConflict({ businessId, employeeId, startsAt, endsAt, excludeId: id })) {
+      return reject(409, "slot taken", "slot_taken", "startsAt");
+    }
+  }
+  if ("note" in body) {
+    data.note = typeof body.note === "string" ? body.note.trim() || null : null;
+  }
+
+  try {
+    const appointment = await prisma.appointment.update({ where: { id, businessId }, data });
+    await recordActivity({
+      businessId, eventType: "appointment.updated", actorType: actor.kind, actorId: actor.id,
+      entityType: "appointment", entityId: appointment.id,
+      metadata: await journalMeta(businessId, appointment),
+    });
+    return { ok: true, value: appointment };
+  } catch (e) {
+    if ((e as { code?: string }).code === "P2025") {
+      return reject(404, "appointment not found");
+    }
+    throw e;
+  }
+}
+
+/** Agent cancellation: keeps the row with a cancelled status (the HTTP DELETE removes it). */
+export async function cancelAppointment(input: {
+  businessId: string;
+  actor: Actor;
+  id: string;
+}): Promise<ServiceResult<AppointmentRow>> {
+  const { businessId, actor, id } = input;
+  const current = await prisma.appointment.findUnique({ where: { id, businessId } });
+  if (!current) {
+    return reject(404, "appointment not found");
+  }
+  try {
+    const appointment = await prisma.appointment.update({
+      where: { id, businessId }, data: { status: "cancelled" },
+    });
+    await recordActivity({
+      businessId, eventType: "appointment.cancelled", actorType: actor.kind, actorId: actor.id,
+      entityType: "appointment", entityId: appointment.id,
+      metadata: await journalMeta(businessId, appointment),
+    });
+    return { ok: true, value: appointment };
+  } catch (e) {
+    if ((e as { code?: string }).code === "P2025") {
+      return reject(404, "appointment not found");
+    }
+    throw e;
+  }
+}
+
+/** Shared free-slot computation used by the HTTP route and the agent list_slots tool. */
+export async function listFreeSlots(input: {
+  businessId: string;
+  day?: unknown;
+  employeeId?: unknown;
+  serviceId?: unknown;
+  config?: unknown;
+}): Promise<ServiceResult<Awaited<ReturnType<typeof computeFreeSlots>>>> {
+  const { businessId } = input;
+  const day = typeof input.day === "string" ? input.day : "";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(`${day}T00:00:00Z`))) {
+    return reject(400, "invalid day", "invalid_day", "day");
+  }
+  const employeeId = typeof input.employeeId === "string" ? input.employeeId.trim() : "";
+  if (!employeeId) {
+    return reject(400, "employeeId is required", "employee_required", "employeeId");
+  }
+
+  const config = (await loadConfig(businessId, input.config)) as BusinessConfig;
+  const serviceId = optionalId(input.serviceId);
+  if (serviceId === undefined) {
+    return reject(400, "invalid serviceId", undefined, "serviceId");
+  }
+  let durationMinutes = 30;
+  if (serviceId) {
+    const service = await prisma.service.findFirst({ where: { id: serviceId, businessId } });
+    if (!service) {
+      return reject(404, "service not found", "service_not_found", "serviceId");
+    }
+    durationMinutes = service.durationMinutes;
+  }
+
+  const localNoon = zonedWallToUtc(day, "12:00", config.timezone);
+  const label = new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: config.timezone }).format(localNoon);
+  const weekday = weekdayByLabel[label] ?? "mon";
+
+  const busy = await prisma.appointment.findMany({
+    where: {
+      businessId, employeeId,
+      status: { in: activeStatusKeys(config) },
+      startsAt: {
+        gte: zonedWallToUtc(day, "00:00", config.timezone),
+        lt: zonedWallToUtc(addDays(day, 1), "00:00", config.timezone),
+      },
+    },
+  });
+  const slots = computeFreeSlots({
+    day,
+    workingHours: config.workingHours[weekday] ?? [],
+    busy,
+    durationMinutes,
+    timeZone: config.timezone,
+  });
+  return { ok: true, value: slots };
+}

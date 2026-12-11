@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { FastifyBaseLogger } from "fastify";
 import { MulawChunker } from "./audio.js";
 import { SentenceSplitter, sanitizeForSpeech } from "./sentence.js";
@@ -8,7 +9,7 @@ import type { GeminiTts } from "./tts/pipelines/gemini-tts/geminiTts.js";
 import { pipelineIdFor, ttsCandidates, type TtsCandidate } from "./tts/router.js";
 import { getAdapter } from "./tts/registry.js";
 import type { PipelineId, TtsProviderParams, TtsVoiceMap } from "./tts/shared/contract.js";
-import { END_CALL_TOOL } from "./shared/tools/index.js";
+import { CRM_TOOL_SCHEMAS, END_CALL_TOOL } from "./shared/tools/index.js";
 import { streamChat, type ChatMessage } from "./llm/chat.js";
 import { buildMessages } from "./llm/messages.js";
 import { isAaiGateway } from "./llm/verify.js";
@@ -24,6 +25,9 @@ export type ByoAgent = {
   greeting: string;
   languageCodes: string[];
   keyterms: string[];
+  // Trusted CRM scope snapshotted at bridge setup; null/absent = no CRM tools.
+  agentId?: string | null;
+  businessId?: string | null;
   maxDurationSeconds: number;
   // Per-pipeline voice map keyed by TtsConfig.id | "default"; read, not written.
   ttsVoices?: TtsVoiceMap | null;
@@ -41,6 +45,20 @@ export type BridgeSender = {
   clear(): void;
   mark(name: string): void;
 };
+
+// Trusted context built by the bridge from the agent row, never from LLM args.
+export type CrmToolContext = {
+  agentId: string;
+  businessId: string;
+  callId: string;
+  correlationId: string;
+  principal: { kind: "agent"; id: string };
+};
+
+export type CrmToolExecutor = (
+  ctx: CrmToolContext,
+  call: { tool: string; input: Record<string, unknown> },
+) => Promise<{ ok: boolean; data?: unknown; error?: string; idempotent?: boolean }>;
 
 export type BridgeDeps = {
   agent: ByoAgent;
@@ -83,6 +101,9 @@ export type BridgeDeps = {
     onRetry?: (attempt: number, status: number, delayMs: number) => void;
   }) => Promise<TtsLike>;
   chat?: typeof streamChat;
+  // When wired and the agent is business-bound, CRM tool schemas are exposed
+  // and non-end_call tool calls are dispatched through this executor.
+  executeCrmTool?: CrmToolExecutor;
   now?: () => number;
 };
 
@@ -145,6 +166,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
   const chunker = new MulawChunker();
   const systemPrompt = agent.systemPrompt;
   const history: ChatMessage[] = [{ role: "assistant", content: agent.greeting }];
+  const correlationId = randomUUID(); // one per call; shared by every CRM tool audit row
   const ttsSessions = new Map<string, TtsLike>();
   const markWaiters = new Map<string, (received: boolean) => void>();
   const failedProviders = new Set<TtsProvider>();
@@ -543,10 +565,16 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
       }, "byo llm messages");
       let tagBuffer = "";
       let tagChecked = answerLanguages.length === 0;
-      for await (const event of chat({
-        llm: deps.llm,
-        messages,
-        tools: [END_CALL_TOOL],
+      const toolResults: ChatMessage[] = [];
+      const crmToolsEnabled = Boolean(deps.executeCrmTool && agent.agentId && agent.businessId);
+      const toolSchemas = crmToolsEnabled ? [END_CALL_TOOL, ...CRM_TOOL_SCHEMAS] : [END_CALL_TOOL];
+      let pendingTool: { name: string; args: string } | null = null;
+      for (let toolRound = 0; toolRound < 4; toolRound += 1) {
+        pendingTool = null;
+        for await (const event of chat({
+          llm: deps.llm,
+          messages: [...messages, ...toolResults],
+          tools: toolSchemas,
         signal: controller.signal,
         fallbacks: deps.llm.fallbackModelIds,
         circuitBreaker: deps.llm.circuitBreaker,
@@ -594,7 +622,34 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
             endCallMessage = null;
           }
           break;
+        } else if (event.type === "tool_call") {
+          pendingTool = { name: event.name, args: event.args };
+          break;
         }
+        }
+        if (!pendingTool || endingReply || toolRound === 3) break;
+        toolCalls += 1;
+        let toolInput: Record<string, unknown> = {};
+        try {
+          const parsed = JSON.parse(pendingTool.args || "{}") as unknown;
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            toolInput = parsed as Record<string, unknown>;
+          }
+        } catch { /* malformed args: the executor validates the empty input */ }
+        let toolResult: { ok?: unknown; data?: unknown; error?: unknown };
+        try {
+          toolResult = deps.executeCrmTool && agent.agentId && agent.businessId
+            ? await deps.executeCrmTool(
+                { agentId: agent.agentId, businessId: agent.businessId, callId: deps.callId, correlationId, principal: { kind: "agent", id: agent.agentId } },
+                { tool: pendingTool.name, input: toolInput },
+              )
+            : { ok: false, error: "unknown_tool" };
+        } catch {
+          toolResult = { ok: false, error: "error" };
+        }
+        const summary = toolResult.ok ? (toolResult.data ?? {}) : { error: typeof toolResult.error === "string" ? toolResult.error : "error" };
+        toolResults.push({ role: "user", content: `[Result of tool ${pendingTool.name}] ${JSON.stringify(summary)}` });
+        if (controller.signal.aborted || ending) break;
       }
       const spokenAnswer = sanitizeForSpeech(answer);
       if (!endingReply) {

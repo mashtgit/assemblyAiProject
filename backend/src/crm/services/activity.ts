@@ -16,7 +16,7 @@ export type ActivityInput = {
 const SECRET_KEYS = /(transcript|secret|token|password)/i;
 
 // Top-level only: secrets/transcripts must never be copied into the journal.
-function sanitize(metadata: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+export function sanitize(metadata: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
   if (!metadata) return undefined;
   const clean: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(metadata)) {

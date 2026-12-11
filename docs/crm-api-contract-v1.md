@@ -54,3 +54,8 @@ recorded contract delta** (and note the delta in this file).
 - 11.12.2026 — backend-only CRUD `…/treatments` and `…/repair-orders` (Task 7) landed
   **outside this contract**: no `crmApi` methods yet (no frontend UI in Task 7), so the
   29↔29 count above is unchanged; wire frontend methods + snapshot when UI lands.
+- 11.12.2026 — owner-only agent tool grants (Task 9) landed **outside this contract**:
+  `GET /api/agents/:id/permissions` → `{actions: string[]}` and
+  `PUT /api/agents/:id/permissions` with body `{actions: string[]}` (full replace,
+  deny-by-default; action = CRM tool name from `crm/agent/tools/registry.ts`). No
+  `crmApi` methods yet (no frontend UI in Task 9), so the 29↔29 count is unchanged.

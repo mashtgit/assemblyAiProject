@@ -14,6 +14,7 @@ import { buildLlm, DEFAULT_GATEWAY_MODEL, providerFor } from "../voice/llm/resol
 import { verifyTtsAccess } from "../voice/tts/verify.js";
 import { getAdapter } from "../voice/tts/registry.js";
 import type { PipelineId } from "../voice/tts/shared/contract.js";
+import { isCrmTool } from "../crm/agent/tools/registry.js";
 
 // Per-pipeline voice map keyed by TtsConfig.id | "default".
 type TtsVoices = Record<PipelineId, string | null>;
@@ -535,6 +536,40 @@ export const agentsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, 
 
     await prisma.agent.delete({ where: { id } });
     return { ok: true };
+  });
+
+  // CRM tool grants (Task 9): action = CRM tool name, deny-by-default, owner-only.
+  // PUT replaces the whole grant set; an empty list revokes every tool.
+  app.get("/api/agents/:id/permissions", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const agent = await prisma.agent.findFirst({ where: { id, userId: req.userId! }, select: { id: true } });
+    if (!agent) return reply.code(404).send({ error: "not found" });
+    const rows = await prisma.agentPermission.findMany({
+      where: { agentId: id }, orderBy: { createdAt: "asc" }, select: { action: true },
+    });
+    return { actions: rows.map((row) => row.action) };
+  });
+
+  app.put("/api/agents/:id/permissions", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const agent = await prisma.agent.findFirst({ where: { id, userId: req.userId! }, select: { id: true } });
+    if (!agent) return reply.code(404).send({ error: "not found" });
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    if (!Array.isArray(body.actions) || body.actions.some((action) => typeof action !== "string")) {
+      return reply.code(400).send({ error: "actions must be an array of tool names", code: "invalid_actions", field: "actions" });
+    }
+    const actions = [...new Set(body.actions as string[])];
+    const unknown = actions.find((action) => !isCrmTool(action));
+    if (unknown) {
+      return reply.code(400).send({ error: `unknown tool ${unknown}`, code: "unknown_tool", field: "actions" });
+    }
+    await prisma.$transaction(async (tx) => {
+      await tx.agentPermission.deleteMany({ where: { agentId: id } });
+      if (actions.length) {
+        await tx.agentPermission.createMany({ data: actions.map((action) => ({ agentId: id, action })) });
+      }
+    });
+    return { actions };
   });
 
   // Publish = local validation + activation. The cascade runs in our backend,

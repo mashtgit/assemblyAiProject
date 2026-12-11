@@ -2,22 +2,10 @@ import type { FastifyPluginAsync } from "fastify";
 import { authGuard } from "../../auth/middleware.js";
 import type { Config } from "../../config.js";
 import { prisma } from "../../db/client.js";
-import { normalizeE164 } from "../../validators/twilio.js";
+import { createContact, parseName, parsePhone } from "../services/contacts.js";
+import { serviceErrorBody } from "../services/service-result.js";
 import { requireMembership } from "../services/membership.js";
 import { recordActivity } from "../services/activity.js";
-
-function parseName(raw: unknown): string | null {
-  const name = typeof raw === "string" ? raw.trim() : "";
-  return name.length >= 1 && name.length <= 100 ? name : null;
-}
-
-function parsePhone(raw: unknown): string | null {
-  try {
-    return normalizeE164(typeof raw === "string" ? raw : "");
-  } catch {
-    return null;
-  }
-}
 
 export const contactsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, { config }) => {
   const guard = authGuard({ secret: config.sessionSecret });
@@ -55,26 +43,14 @@ export const contactsRoutes: FastifyPluginAsync<{ config: Config }> = async (app
     }
 
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const name = parseName(body.name);
-    if (name === null) {
-      return reply.code(400).send({ error: "name must be 1-100 characters", field: "name" });
-    }
-    const phone = parsePhone(body.phone);
-    if (phone === null) {
-      return reply.code(400).send({ error: "invalid phone", code: "invalid_e164", field: "phone" });
-    }
-    const taken = await prisma.contact.findFirst({ where: { businessId, phone } });
-    if (taken) {
-      return reply.code(409).send({ error: "phone already in use", code: "phone_taken", field: "phone" });
-    }
-
-    const note = typeof body.note === "string" ? body.note.trim() || null : null;
-    const contact = await prisma.contact.create({ data: { businessId, name, phone, note } });
-    await recordActivity({
-      businessId, eventType: "contact.created", actorType: "user", actorId: req.userId!,
-      entityType: "contact", entityId: contact.id, metadata: { name: contact.name },
+    const result = await createContact({
+      businessId, actor: { kind: "user", id: req.userId! },
+      name: body.name, phone: body.phone, note: body.note,
     });
-    return { contact };
+    if (!result.ok) {
+      return reply.code(result.error.status).send(serviceErrorBody(result.error));
+    }
+    return { contact: result.value };
   });
 
   app.put("/api/businesses/:businessId/contacts/:id", { preHandler: guard }, async (req, reply) => {

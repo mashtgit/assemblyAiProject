@@ -10,6 +10,9 @@ import { extractTranscriptSegments, isCompletedStatus, isFailedStatus, isTermina
 import { transcribeRecording } from "../twilio/aaiTranscript.js";
 import { lookupAuthTokenByAccountSid, resolveCredsForCall, resolveCredsForNumber } from "../twilio/resolveCreds.js";
 import { buildLlm, providerFor } from "../voice/llm/resolve.js";
+import { executeCrmTool } from "../crm/agent/tools/executor.js";
+import type { CrmToolName } from "../crm/agent/tools/registry.js";
+import { recordActivity } from "../crm/services/activity.js";
 import { createByoBridge } from "../voice/byoBridge.js";
 import type { TtsVoiceMap } from "../voice/tts/shared/contract.js";
 import { createMediaStreamToken, verifyMediaStreamToken } from "../voice/mediaToken.js";
@@ -64,6 +67,19 @@ export function shouldBackfillCost(
   const updated = call.updatedAt instanceof Date ? call.updatedAt.getTime() : Date.parse(call.updatedAt);
   if (Number.isNaN(updated)) return false;
   return nowMs - updated > 5 * 60_000;
+}
+
+// Bridge setup guard (Task 9): only an active agent may start the cascade.
+export function bridgeAgentUsable(agent: { status?: unknown } | null | undefined): boolean {
+  return !!agent && agent.status === "active";
+}
+
+export async function loadBridgeAgent(agentId: string) {
+  const agent = await prisma.agent.findUnique({
+    where: { id: agentId },
+    include: { ttsConfig: true, externalLlmModel: true },
+  });
+  return bridgeAgentUsable(agent) ? agent : null;
 }
 
 const twilioHits: Array<{ ts: string; body: unknown; to: string; from: string; callSid: string }> = [];
@@ -258,6 +274,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
         data: {
           userId: agent.userId,
           agentId: agent.id,
+          businessId: agent.businessId ?? null,
           phoneNumberId: pn?.id ?? null,
           twilioCallSid: callSid || null,
           direction: "inbound",
@@ -393,9 +410,30 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
         const statusCaller = normalizeOptParam(b?.CallerName);
         if (!existing.fromCountry && statusCountry) patch.fromCountry = statusCountry;
         if (!existing.callerName && statusCaller) patch.callerName = statusCaller;
+        const wasTerminal = isTerminalCallStatus(existing.status);
         await prisma.call.update({ where: { id: existing.id }, data: patch });
         // ponytail: price is absent from webhooks — lazy backfill from the Call Resource, never blocking the 200.
         if (!existing.cost) backfillCallCost(existing.id, callSid, 0);
+        // Journal (Task 9): the first terminal transition of a CRM call is an audit event.
+        if (!wasTerminal && existing.businessId) {
+          let agentName: string | undefined;
+          if (existing.agentId) {
+            try {
+              agentName = (await prisma.agent.findFirst({ where: { id: existing.agentId }, select: { name: true } }))?.name;
+            } catch { /* journal titles fall back to caller/from */ }
+          }
+          await recordActivity({
+            businessId: existing.businessId, eventType: "call",
+            actorType: existing.agentId ? "agent" : "ambiguous", actorId: existing.agentId ?? undefined,
+            entityType: "call", entityId: existing.id,
+            metadata: {
+              direction: existing.direction, status: statusNorm,
+              durationSeconds: duration ?? existing.durationSeconds ?? undefined,
+              callerName: existing.callerName ?? statusCaller ?? undefined,
+              from: existing.from, agentName,
+            },
+          });
+        }
       } catch (e) {
         app.log.warn({ callSid, err: String(e) }, "twilio status update failed");
       }
@@ -716,6 +754,8 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
           greeting: agent.greeting,
           languageCodes: agent.languageCodes,
           keyterms: agent.keyterms,
+          agentId: agent.id,
+          businessId: agent.businessId ?? null,
           maxDurationSeconds: agent.maxDurationSeconds,
           ttsVoices,
           ttsConfigId: agent.ttsConfigId ?? null,
@@ -727,6 +767,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
             : null,
         },
         callId,
+        executeCrmTool: (ctx, call) => executeCrmTool(ctx, { tool: call.tool as CrmToolName, input: call.input }),
         log: app.log,
         sender: {
           media(b64) {
@@ -772,7 +813,23 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
               app.log.warn({ callId, reason, err: String(e) }, "byo PSTN hangup failed");
             }
           })();
-          prisma.call.updateMany({ where: { id: callId, status: "in-progress" }, data: { status: "completed" } }).catch(() => {});
+          void (async () => {
+            try {
+              const updated = await prisma.call.updateMany({
+                where: { id: callId, status: "in-progress" }, data: { status: "completed" },
+              });
+              // Journal (Task 9): only the transition owner emits, so the status
+              // webhook does not duplicate this row when it arrives later.
+              if (updated.count > 0 && agent.businessId) {
+                await recordActivity({
+                  businessId: agent.businessId, eventType: "call",
+                  actorType: "agent", actorId: agent.id,
+                  entityType: "call", entityId: callId,
+                  metadata: { direction: "inbound", status: "completed", agentName: agent.name },
+                });
+              }
+            } catch { /* journal is best-effort */ }
+          })();
           setTimeout(() => {
             try { socket.close(); } catch {}
           }, 1500).unref?.();
@@ -828,10 +885,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
 
     // Load agent, then run our BYO cascade.
     async function runBridge() {
-      const agent = await prisma.agent.findUnique({
-        where: { id: agentId },
-        include: { ttsConfig: true, externalLlmModel: true },
-      });
+      const agent = await loadBridgeAgent(agentId);
       if (!agent) {
         socket.close(1008, "agent not found");
         return;

@@ -32,7 +32,8 @@ export const MODULE_KEYS = [
 ] as const satisfies readonly ModuleKey[];
 
 /**
- * User actors were already verified as members upstream; agents have no CRM
- * permission source until Task 9 wires the real AgentPermission into this slot.
+ * User actors were already verified as members upstream. Agent actors are
+ * denied by this default; the Task 9 tool executor passes its own provider
+ * backed by the exact-tool AgentPermission grant it already verified.
  */
 export const defaultPermissionProvider: PermissionProvider = async (actor) => actor.kind === "user";

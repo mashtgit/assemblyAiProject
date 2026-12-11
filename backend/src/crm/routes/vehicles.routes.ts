@@ -3,6 +3,7 @@ import { authGuard } from "../../auth/middleware.js";
 import type { Config } from "../../config.js";
 import { prisma } from "../../db/client.js";
 import { requireMembership } from "../services/membership.js";
+import { assertSameBusiness } from "../services/tenant-scope.js";
 
 function parseText(raw: unknown, maxLength: number): string | null {
   const value = typeof raw === "string" ? raw.trim() : "";
@@ -67,8 +68,7 @@ export const vehiclesRoutes: FastifyPluginAsync<{ config: Config }> = async (app
       }
     }
 
-    const contact = await prisma.contact.findFirst({ where: { id: contactId, businessId } });
-    if (!contact) {
+    if (!await assertSameBusiness(membership, "contact", contactId)) {
       return reply.code(404).send({ error: "contact not found", code: "contact_not_found", field: "contactId" });
     }
     const vehicle = await prisma.vehicle.create({ data: { businessId, contactId, make, model, plate } });
@@ -119,8 +119,7 @@ export const vehiclesRoutes: FastifyPluginAsync<{ config: Config }> = async (app
       return reply.code(400).send({ error: "no fields to update", code: "empty_update" });
     }
     if (data.contactId !== undefined) {
-      const contact = await prisma.contact.findFirst({ where: { id: data.contactId, businessId } });
-      if (!contact) {
+      if (!await assertSameBusiness(membership, "contact", data.contactId)) {
         return reply.code(404).send({ error: "contact not found", code: "contact_not_found", field: "contactId" });
       }
     }

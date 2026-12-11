@@ -3,6 +3,7 @@ import { authGuard } from "../auth/middleware.js";
 import type { Config } from "../config.js";
 import { activeStatusKeys, type BusinessConfig, type Weekday } from "../crm/templates/index.js";
 import { requireMembership } from "../crm/services/membership.js";
+import { assertSameBusiness } from "../crm/services/tenant-scope.js";
 import { prisma } from "../db/client.js";
 import { addDays, computeFreeSlots, zonedWallToUtc } from "./slots.js";
 import { findConflict } from "./service.js";
@@ -38,8 +39,7 @@ export const appointmentsRoutes: FastifyPluginAsync<{ config: Config }> = async 
     if (!contactId) {
       return reply.code(400).send({ error: "contactId is required", field: "contactId" });
     }
-    const contact = await prisma.contact.findFirst({ where: { id: contactId, businessId } });
-    if (!contact) {
+    if (!await assertSameBusiness(membership, "contact", contactId)) {
       return reply.code(404).send({ error: "contact not found", code: "contact_not_found", field: "contactId" });
     }
 
@@ -55,13 +55,13 @@ export const appointmentsRoutes: FastifyPluginAsync<{ config: Config }> = async 
     if (vehicleId === undefined) {
       return reply.code(400).send({ error: "invalid vehicleId", field: "vehicleId" });
     }
-    if (employeeId && !await prisma.employee.findFirst({ where: { id: employeeId, businessId } })) {
+    if (employeeId && !await assertSameBusiness(membership, "employee", employeeId)) {
       return reply.code(404).send({ error: "employee not found", code: "employee_not_found", field: "employeeId" });
     }
-    if (serviceId && !await prisma.service.findFirst({ where: { id: serviceId, businessId } })) {
+    if (serviceId && !await assertSameBusiness(membership, "service", serviceId)) {
       return reply.code(404).send({ error: "service not found", code: "service_not_found", field: "serviceId" });
     }
-    if (vehicleId && !await prisma.vehicle.findFirst({ where: { id: vehicleId, businessId } })) {
+    if (vehicleId && !await assertSameBusiness(membership, "vehicle", vehicleId)) {
       return reply.code(404).send({ error: "vehicle not found", code: "vehicle_not_found", field: "vehicleId" });
     }
 
@@ -196,7 +196,7 @@ export const appointmentsRoutes: FastifyPluginAsync<{ config: Config }> = async 
       if (!contactId) {
         return reply.code(400).send({ error: "contactId is required", field: "contactId" });
       }
-      if (!await prisma.contact.findFirst({ where: { id: contactId, businessId } })) {
+      if (!await assertSameBusiness(membership, "contact", contactId)) {
         return reply.code(404).send({ error: "contact not found", code: "contact_not_found", field: "contactId" });
       }
       data.contactId = contactId;
@@ -206,7 +206,7 @@ export const appointmentsRoutes: FastifyPluginAsync<{ config: Config }> = async 
       const employeeId = optionalId(body.employeeId);
       if (employeeId === undefined) {
         data.employeeId = null;
-      } else if (employeeId && !await prisma.employee.findFirst({ where: { id: employeeId, businessId } })) {
+      } else if (employeeId && !await assertSameBusiness(membership, "employee", employeeId)) {
         return reply.code(404).send({ error: "employee not found", code: "employee_not_found", field: "employeeId" });
       } else {
         data.employeeId = employeeId;
@@ -216,7 +216,7 @@ export const appointmentsRoutes: FastifyPluginAsync<{ config: Config }> = async 
       const serviceId = optionalId(body.serviceId);
       if (serviceId === undefined) {
         data.serviceId = null;
-      } else if (serviceId && !await prisma.service.findFirst({ where: { id: serviceId, businessId } })) {
+      } else if (serviceId && !await assertSameBusiness(membership, "service", serviceId)) {
         return reply.code(404).send({ error: "service not found", code: "service_not_found", field: "serviceId" });
       } else {
         data.serviceId = serviceId;
@@ -226,7 +226,7 @@ export const appointmentsRoutes: FastifyPluginAsync<{ config: Config }> = async 
       const vehicleId = optionalId(body.vehicleId);
       if (vehicleId === undefined) {
         data.vehicleId = null;
-      } else if (vehicleId && !await prisma.vehicle.findFirst({ where: { id: vehicleId, businessId } })) {
+      } else if (vehicleId && !await assertSameBusiness(membership, "vehicle", vehicleId)) {
         return reply.code(404).send({ error: "vehicle not found", code: "vehicle_not_found", field: "vehicleId" });
       } else {
         data.vehicleId = vehicleId;

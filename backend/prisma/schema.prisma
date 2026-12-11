@@ -242,8 +242,12 @@ model Business {
   specializations   Specialization[]
   staffSpecializations StaffSpecialization[]
   appointmentStatuses AppointmentStatus[]
+  planId          String?
+  plan            CrmPlan?         @relation(fields: [planId], references: [key], onDelete: Restrict)
+  businessModules BusinessModule[]
 
   @@index([userId])
+  @@index([planId])
 }
 
 model BusinessMember {
@@ -407,5 +411,71 @@ model AppointmentStatus {
 
   @@unique([businessId, key])
   @@unique([businessId, id])
+  @@index([businessId])
+}
+
+// --- Реестр модулей и права доступа (Task 5) ---
+
+// Отрасли, для которых существует набор совместимых модулей.
+model Industry {
+  key       String          @id
+  name      String
+  createdAt DateTime        @default(now())
+  modules   IndustryModule[]
+}
+
+// Справочник CRM-модулей (ключ + подпись для навигации).
+model CrmModule {
+  key             String            @id
+  label           String
+  sortOrder       Int               @default(0)
+  createdAt       DateTime          @default(now())
+  industryModules IndustryModule[]
+  planModules     PlanModule[]
+  businessModules BusinessModule[]
+}
+
+// Совместимость модуля с отраслью (check 1 политики).
+model IndustryModule {
+  industryKey String
+  moduleKey   String
+  createdAt   DateTime  @default(now())
+  industry    Industry  @relation(fields: [industryKey], references: [key], onDelete: Cascade)
+  module      CrmModule @relation(fields: [moduleKey], references: [key], onDelete: Cascade)
+
+  @@id([industryKey, moduleKey])
+}
+
+// Тариф бизнеса; один default-план — единственная система прав (check 2).
+model CrmPlan {
+  key         String        @id
+  name        String
+  createdAt   DateTime      @default(now())
+  modules     PlanModule[]
+  businesses  Business[]
+}
+
+// Включение модуля в тариф.
+model PlanModule {
+  planKey   String
+  moduleKey String
+  createdAt DateTime  @default(now())
+  plan      CrmPlan   @relation(fields: [planKey], references: [key], onDelete: Cascade)
+  module    CrmModule @relation(fields: [moduleKey], references: [key], onDelete: Cascade)
+
+  @@id([planKey, moduleKey])
+}
+
+// Включение модуля конкретным бизнесом (check 3); config.modules — read-only зеркало.
+model BusinessModule {
+  businessId String
+  moduleKey  String
+  enabled    Boolean   @default(true)
+  createdAt  DateTime  @default(now())
+  updatedAt  DateTime  @updatedAt
+  business   Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  module     CrmModule @relation(fields: [moduleKey], references: [key], onDelete: Cascade)
+
+  @@id([businessId, moduleKey])
   @@index([businessId])
 }

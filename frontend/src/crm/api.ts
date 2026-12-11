@@ -105,6 +105,10 @@ export const crmApi = {
     request<{ business: Business }>(businessPath(businessId), send("PUT", data)),
   updateConfig: (businessId: string, config: BusinessConfig) =>
     request<{ business: Business }>(`${businessPath(businessId)}/config`, send("PUT", { config })),
+  listModules: (businessId: string) =>
+    request<{ modules: { key: string; label: string; allowed: boolean; reason: string }[] }>(
+      `${businessPath(businessId)}/modules`,
+    ),
 
   listBusinessAgents: (businessId: string) =>
     request<{ agents: CrmAgent[]; unassignedCount: number }>(`${businessPath(businessId)}/agents`),

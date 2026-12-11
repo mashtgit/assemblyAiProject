@@ -5,7 +5,7 @@ Machine-checked by `frontend/src/crm/api.contract.test.ts`: the JSON block below
 is parsed by the test, so **edit it only together with an intentional,
 recorded contract delta** (and note the delta in this file).
 
-- 28 `crmApi` methods ↔ 28 backend paths (1:1; backend routes are registered
+- 29 `crmApi` methods ↔ 29 backend paths (1:1; backend routes are registered
   under `/api/businesses…` in `backend/src/crm/routes/*`).
 - Paths are the exact strings the contract test produces with fixed fixtures
   (`businessId=b1`, `agentId=a1`, `contactId=c1/ct1`, `employeeId=e1`,
@@ -17,6 +17,7 @@ recorded contract delta** (and note the delta in this file).
   "createBusiness": "POST /api/businesses",
   "updateBusiness": "PUT /api/businesses/b1",
   "updateConfig": "PUT /api/businesses/b1/config",
+  "listModules": "GET /api/businesses/b1/modules",
   "listBusinessAgents": "GET /api/businesses/b1/agents",
   "assignAgent": "POST /api/businesses/b1/agents/a1/assign",
   "listContacts": "GET /api/businesses/b1/contacts?q=q",
@@ -46,5 +47,7 @@ recorded contract delta** (and note the delta in this file).
 
 ## Recorded deltas (append, never rewrite history)
 
-- *(none yet)* — planned: `GET /api/businesses/:businessId/modules` (Task 5, 29th path);
-  admin routes `/api/admin/*` (Task 6) are outside this contract.
+- 11.12.2026 — **+`listModules` → `GET /api/businesses/:businessId/modules`** (Task 5,
+  the planned 29th path): returns `{modules:[{key,label,allowed,reason}]}` for frontend
+  nav; no existing path or method changed. Admin routes `/api/admin/*` (Task 6) stay
+  outside this contract.

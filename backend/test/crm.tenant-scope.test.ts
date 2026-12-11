@@ -13,6 +13,8 @@ const cfg = { sessionSecret: SECRET } as unknown as Config;
 const { mockPrisma } = vi.hoisted(() => ({
   mockPrisma: {
     businessMember: { findFirst: vi.fn() },
+    business: { findUnique: vi.fn() },
+    industryModule: { findMany: vi.fn() },
     contact: { findFirst: vi.fn() },
     employee: { findFirst: vi.fn() },
     service: { findFirst: vi.fn() },
@@ -50,6 +52,15 @@ function apptBody(overrides: Record<string, unknown> = {}) {
 
 function stubRefs() {
   mockPrisma.businessMember.findFirst.mockResolvedValue(membership());
+  // module policy: compatible + entitled + activated, so reference checks stay reachable
+  const modules = ["contacts", "staff", "services", "appointments", "journal", "vehicles"];
+  mockPrisma.business.findUnique.mockResolvedValue({
+    industry: "auto_service",
+    planId: "default",
+    businessModules: modules.map((moduleKey) => ({ moduleKey, enabled: true })),
+    plan: { modules: modules.map((moduleKey) => ({ moduleKey })) },
+  });
+  mockPrisma.industryModule.findMany.mockResolvedValue(modules.map((moduleKey) => ({ moduleKey })));
   mockPrisma.contact.findFirst.mockResolvedValue({ id: "c1" });
   mockPrisma.employee.findFirst.mockResolvedValue({ id: "e1" });
   mockPrisma.service.findFirst.mockResolvedValue({ id: "s1" });
@@ -143,11 +154,6 @@ describe("cross-business references are denied by the shared scope", () => {
 
   it("vehicle create referencing another business's contact is denied", async () => {
     stubRefs();
-    // the vehicles module must be enabled for the contact check to be reached
-    mockPrisma.businessMember.findFirst.mockResolvedValue({
-      ...membership(),
-      business: { ...membership().business, config: templateConfig("auto_service", "UTC") },
-    });
     mockPrisma.contact.findFirst.mockResolvedValue(null);
     const app = await buildApp();
     apps.push(app);

@@ -46,6 +46,7 @@ async function invokeAll(): Promise<void> {
   await call("createBusiness", () => crmApi.createBusiness({ name: "N", industry: "beauty_salon" }));
   await call("updateBusiness", () => crmApi.updateBusiness("b1", { name: "N" }));
   await call("updateConfig", () => crmApi.updateConfig("b1", {} as BusinessConfig));
+  await call("listModules", () => crmApi.listModules("b1"));
   await call("listBusinessAgents", () => crmApi.listBusinessAgents("b1"));
   await call("assignAgent", () => crmApi.assignAgent("b1", "a1", true));
   await call("listContacts", () => crmApi.listContacts("b1", "q"));
@@ -82,10 +83,10 @@ async function invokeAll(): Promise<void> {
 }
 
 describe("crmApi contract v1", () => {
-  it("exposes exactly the 28 committed method names", async () => {
+  it("exposes exactly the 29 committed method names", async () => {
     const snapshot = loadSnapshot();
     await invokeAll();
-    expect(Object.keys(snapshot)).toHaveLength(28);
+    expect(Object.keys(snapshot)).toHaveLength(29);
     expect(Object.keys(crmApi).sort()).toEqual(Object.keys(snapshot).sort());
   });
 

@@ -2,8 +2,26 @@ import type { FastifyPluginAsync } from "fastify";
 import { authGuard } from "../../auth/middleware.js";
 import type { Config } from "../../config.js";
 import { prisma } from "../../db/client.js";
-import { requireMembership } from "../services/membership.js";
+import type { Actor } from "../services/authorization.js";
+import { requireMembership, type Membership } from "../services/membership.js";
+import { ModuleAccessDenied, requireModuleAccess } from "../services/policy.js";
 import { assertSameBusiness } from "../services/tenant-scope.js";
+
+// Maps any policy denial to this route's legacy 404 body; other failures still surface as 500.
+async function vehiclesDenied(
+  membership: Membership,
+  userId: string,
+  action: "read" | "write",
+): Promise<{ error: string } | null> {
+  const actor: Actor = { kind: "user", id: userId };
+  try {
+    await requireModuleAccess(membership, actor, "vehicles", action);
+    return null;
+  } catch (e) {
+    if (e instanceof ModuleAccessDenied) return { error: "vehicles module disabled" };
+    throw e;
+  }
+}
 
 function parseText(raw: unknown, maxLength: number): string | null {
   const value = typeof raw === "string" ? raw.trim() : "";
@@ -23,8 +41,9 @@ export const vehiclesRoutes: FastifyPluginAsync<{ config: Config }> = async (app
     if (!membership) {
       return reply.code(404).send({ error: "business not found" });
     }
-    if ((membership.business.config as { modules?: { vehicles?: boolean } } | null)?.modules?.vehicles !== true) {
-      return reply.code(404).send({ error: "vehicles module disabled" });
+    const denied = await vehiclesDenied(membership, req.userId!, "read");
+    if (denied) {
+      return reply.code(404).send(denied);
     }
 
     const query = req.query as { contactId?: unknown };
@@ -43,8 +62,9 @@ export const vehiclesRoutes: FastifyPluginAsync<{ config: Config }> = async (app
     if (!membership) {
       return reply.code(404).send({ error: "business not found" });
     }
-    if ((membership.business.config as { modules?: { vehicles?: boolean } } | null)?.modules?.vehicles !== true) {
-      return reply.code(404).send({ error: "vehicles module disabled" });
+    const denied = await vehiclesDenied(membership, req.userId!, "write");
+    if (denied) {
+      return reply.code(404).send(denied);
     }
 
     const body = (req.body ?? {}) as Record<string, unknown>;
@@ -81,8 +101,9 @@ export const vehiclesRoutes: FastifyPluginAsync<{ config: Config }> = async (app
     if (!membership) {
       return reply.code(404).send({ error: "business not found" });
     }
-    if ((membership.business.config as { modules?: { vehicles?: boolean } } | null)?.modules?.vehicles !== true) {
-      return reply.code(404).send({ error: "vehicles module disabled" });
+    const denied = await vehiclesDenied(membership, req.userId!, "write");
+    if (denied) {
+      return reply.code(404).send(denied);
     }
 
     const body = (req.body ?? {}) as Record<string, unknown>;
@@ -141,8 +162,9 @@ export const vehiclesRoutes: FastifyPluginAsync<{ config: Config }> = async (app
     if (!membership) {
       return reply.code(404).send({ error: "business not found" });
     }
-    if ((membership.business.config as { modules?: { vehicles?: boolean } } | null)?.modules?.vehicles !== true) {
-      return reply.code(404).send({ error: "vehicles module disabled" });
+    const denied = await vehiclesDenied(membership, req.userId!, "write");
+    if (denied) {
+      return reply.code(404).send(denied);
     }
 
     const count = await prisma.appointment.count({ where: { businessId, vehicleId: id } });

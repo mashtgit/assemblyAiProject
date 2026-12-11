@@ -11,12 +11,27 @@ const cfg = { sessionSecret: SECRET } as unknown as Config;
 
 const { mockPrisma } = vi.hoisted(() => {
   const businessMember = { findFirst: vi.fn() };
+  const business = { findUnique: vi.fn() };
+  const industryModule = { findMany: vi.fn() };
   const contact = { findFirst: vi.fn() };
   const vehicle = { findMany: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() };
   const appointment = { count: vi.fn() };
-  return { mockPrisma: { businessMember, contact, vehicle, appointment } };
+  return { mockPrisma: { businessMember, business, industryModule, contact, vehicle, appointment } };
 });
 vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
+
+// All four policy checks pass: compatible + entitled + activated (user permission is upstream).
+const MODULES = ["contacts", "staff", "services", "appointments", "journal", "vehicles"];
+function policyFacts(enabledVehicles = true) {
+  return {
+    industry: "auto_service",
+    planId: "default",
+    businessModules: MODULES.map((moduleKey) => ({
+      moduleKey, enabled: moduleKey === "vehicles" ? enabledVehicles : true,
+    })),
+    plan: { modules: MODULES.map((moduleKey) => ({ moduleKey })) },
+  };
+}
 
 async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify();
@@ -57,6 +72,8 @@ beforeEach(() => {
     for (const fn of Object.values(model)) (fn as { mockReset: () => void }).mockReset();
   }
   mockPrisma.businessMember.findFirst.mockResolvedValue(membership);
+  mockPrisma.business.findUnique.mockResolvedValue(policyFacts());
+  mockPrisma.industryModule.findMany.mockResolvedValue(MODULES.map((moduleKey) => ({ moduleKey })));
 });
 afterEach(async () => {
   while (apps.length) await apps.pop()?.close();
@@ -84,17 +101,13 @@ describe("vehicles access control", () => {
   });
 
   it.each(accessCases)("404s on $method when the vehicles module is disabled", async (request) => {
-    mockPrisma.businessMember.findFirst.mockResolvedValue({
-      ...membership,
-      business: {
-        ...membership.business,
-        config: { ...templateConfig("auto_service", "UTC"), modules: { vehicles: false } },
-      },
-    });
+    // the registry decides, not the config mirror: tables say off for this business
+    mockPrisma.business.findUnique.mockResolvedValue(policyFacts(false));
     const app = await buildApp();
     apps.push(app);
     const res = await app.inject({ ...request, headers });
     expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: "vehicles module disabled" });
     expect(mockPrisma.businessMember.findFirst).toHaveBeenCalledOnce();
     expectNoVehicleDataAccess();
   });

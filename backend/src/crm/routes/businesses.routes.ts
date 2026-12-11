@@ -5,7 +5,9 @@ import { prisma } from "../../db/client.js";
 import { INDUSTRIES, templateConfig } from "../settings/industry-templates.js";
 import { type BusinessConfig, type IndustryKey } from "../settings/business-config.js";
 import { isValidTimezone, parseName, validateConfig } from "../settings/validators.js";
+import { MODULE_KEYS, type Actor, type ModuleKey } from "../services/authorization.js";
 import { requireMembership } from "../services/membership.js";
+import { DEFAULT_PLAN_KEY, evaluateModules } from "../services/policy.js";
 
 export const businessesRoutes: FastifyPluginAsync<{ config: Config }> = async (app, { config }) => {
   const guard = authGuard({ secret: config.sessionSecret });
@@ -35,8 +37,18 @@ export const businessesRoutes: FastifyPluginAsync<{ config: Config }> = async (a
       return reply.code(400).send({ error: "invalid timezone", code: "invalid_timezone", field: "timezone" });
     }
 
+    const template = templateConfig(industry, timezone);
     const business = await prisma.business.create({
-      data: { userId: req.userId!, name, industry, config: templateConfig(industry, timezone) },
+      data: {
+        userId: req.userId!, name, industry, config: template,
+        planId: DEFAULT_PLAN_KEY,
+        businessModules: {
+          create: MODULE_KEYS.map((moduleKey) => ({
+            moduleKey,
+            enabled: moduleKey === "vehicles" ? template.modules.vehicles : true,
+          })),
+        },
+      },
     });
     await prisma.businessMember.create({
       data: { businessId: business.id, userId: req.userId!, role: "owner" },
@@ -103,7 +115,39 @@ export const businessesRoutes: FastifyPluginAsync<{ config: Config }> = async (a
     }
 
     const business = await prisma.business.update({ where: { id: businessId }, data: { config } });
+    // shortcut: config.modules is a legacy mirror of BusinessModule — flip the
+    // registry only when the value actually changes; remove after one verified release.
+    if (current && config.modules.vehicles !== current.modules.vehicles) {
+      await prisma.businessModule.upsert({
+        where: { businessId_moduleKey: { businessId, moduleKey: "vehicles" } },
+        create: { businessId, moduleKey: "vehicles", enabled: config.modules.vehicles },
+        update: { enabled: config.modules.vehicles },
+      });
+    }
     return { business };
+  });
+
+  app.get("/api/businesses/:businessId/modules", { preHandler: guard }, async (req, reply) => {
+    const { businessId } = req.params as { businessId: string };
+    const membership = await requireMembership(businessId, req.userId!);
+    if (!membership) {
+      return reply.code(404).send({ error: "business not found" });
+    }
+    const registry = await prisma.crmModule.findMany({ orderBy: { sortOrder: "asc" } });
+    const actor: Actor = { kind: "user", id: req.userId! };
+    const keys = registry.map((m) => m.key as ModuleKey);
+    const access = await evaluateModules(membership, actor, keys, "read");
+    return {
+      modules: registry.map((m) => {
+        const decision = access[m.key];
+        return {
+          key: m.key,
+          label: m.label,
+          allowed: decision?.allowed ?? false,
+          reason: decision?.reason ?? "incompatible",
+        };
+      }),
+    };
   });
 
   app.get("/api/businesses/:businessId/agents", { preHandler: guard }, async (req, reply) => {

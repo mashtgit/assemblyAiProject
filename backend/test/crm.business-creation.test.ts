@@ -88,6 +88,11 @@ afterEach(async () => {
 
 describe("POST /api/businesses (template-based creation)", () => {
   it("creates the business transactionally from the published industry template", async () => {
+    const legacyVersion = publishedVersion();
+    mockPrisma.crmTemplateVersion.findFirst.mockResolvedValue({
+      ...legacyVersion,
+      config: { ...legacyVersion.config, modules: { vehicles: true } },
+    });
     const app = await buildApp();
     apps.push(app);
     const res = await app.inject({
@@ -113,6 +118,7 @@ describe("POST /api/businesses (template-based creation)", () => {
       planId: "default",
       config: expect.objectContaining({ timezone: "Europe/Kyiv" }),
     });
+    expect((createData.config as Record<string, unknown>).modules).toBeUndefined();
     // module rows come from the template defaults, not an inline list
     expect(createData).not.toHaveProperty("businessModules");
 

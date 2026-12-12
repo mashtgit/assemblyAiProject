@@ -15,7 +15,7 @@ const weekdayByLabel: Record<string, Weekday> = {
 
 /** Per-employee serialization for conflict-check + write (see createAppointment). */
 async function lockEmployeeSlot(tx: Prisma.TransactionClient, employeeId: string): Promise<void> {
-  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${employeeId}))`;
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${employeeId}, 0))`;
 }
 
 function optionalId(raw: unknown): string | null | undefined {

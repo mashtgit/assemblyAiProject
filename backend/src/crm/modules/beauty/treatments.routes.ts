@@ -1,4 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
+import type { Prisma } from "@prisma/client";
 import { authGuard } from "../../../auth/middleware.js";
 import type { Config } from "../../../config.js";
 import { prisma } from "../../../db/client.js";
@@ -110,7 +111,7 @@ export const treatmentsRoutes: FastifyPluginAsync<{ config: Config }> = async (a
     if (denied) return reply.code(404).send(denied);
 
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const data: { contactId?: string; appointmentId?: string | null; employeeId?: string | null; serviceId?: string | null; notes?: string | null; performedAt?: Date } = {};
+    const data: { contactId?: string; appointmentId?: string | null; employeeId?: string | null; serviceId?: string | null; notes?: string | null; performedAt?: Date | null } = {};
     if (body.contactId !== undefined) {
       const contactId = parseId(body.contactId);
       if (contactId === null) return reply.code(400).send({ error: "contactId is required", field: "contactId" });
@@ -125,9 +126,13 @@ export const treatmentsRoutes: FastifyPluginAsync<{ config: Config }> = async (a
       data.notes = notes;
     }
     if (body.performedAt !== undefined) {
-      const performedAt = parsePerformedAt(body.performedAt);
-      if (performedAt === undefined || performedAt === null) return reply.code(400).send({ error: "performedAt must be a valid date", field: "performedAt" });
-      data.performedAt = performedAt;
+      if (body.performedAt === null) {
+        data.performedAt = null;
+      } else {
+        const performedAt = parsePerformedAt(body.performedAt);
+        if (performedAt === undefined || performedAt === null) return reply.code(400).send({ error: "performedAt must be a valid date", field: "performedAt" });
+        data.performedAt = performedAt;
+      }
     }
     if (Object.keys(data).length === 0) return reply.code(400).send({ error: "no fields to update", code: "empty_update" });
 
@@ -137,7 +142,10 @@ export const treatmentsRoutes: FastifyPluginAsync<{ config: Config }> = async (a
     if (data.serviceId && !await assertSameBusiness(membership, "service", data.serviceId)) return reply.code(404).send(REF_ERRORS.service);
 
     try {
-      const treatment = await prisma.treatmentRecord.update({ where: { id, businessId }, data });
+      const treatment = await prisma.treatmentRecord.update({
+        where: { id, businessId },
+        data: data as Prisma.TreatmentRecordUncheckedUpdateInput,
+      });
       await recordActivity({
         businessId, eventType: "treatment.updated", actorType: "user", actorId: req.userId!,
         entityType: "treatment", entityId: treatment.id,

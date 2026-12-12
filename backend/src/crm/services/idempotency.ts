@@ -95,7 +95,9 @@ export async function withIdempotency<T>(
         data: { status: "completed", result: toDbJson(result) },
       });
       return result;
-    });
+      // Generous timeout: the mutation may wait on the per-employee advisory
+      // lock (appointments) far beyond Prisma's 5s default under contention.
+    }, { timeout: 30_000, maxWait: 30_000 });
     return { outcome, idempotent: false };
   } catch (e) {
     if (!isUniqueViolation(e)) throw e;

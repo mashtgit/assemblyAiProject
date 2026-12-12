@@ -76,7 +76,9 @@ export const businessesRoutes: FastifyPluginAsync<{ config: Config }> = async (a
         code: "no_published_template",
       });
     }
-    const config = { ...(version.config as BusinessConfig), timezone };
+    const stored = version.config as BusinessConfig & { modules?: unknown };
+    delete stored.modules;
+    const config: BusinessConfig = { ...stored, timezone };
     const invalidConfig = validateConfig(config);
     if (invalidConfig) {
       return reply.code(400).send(invalidConfig);

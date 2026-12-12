@@ -225,6 +225,19 @@ describe("treatments (beauty extension)", () => {
     });
   });
 
+  it("clears performedAt when null is sent", async () => {
+    mockPrisma.treatmentRecord.update.mockResolvedValue({ id: "tr1", performedAt: null });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/businesses/b1/treatments/tr1", headers, payload: { performedAt: null },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.treatmentRecord.update).toHaveBeenCalledWith({
+      where: { id: "tr1", businessId: "b1" }, data: { performedAt: null },
+    });
+  });
+
   it("rejects a cross-business employee on update", async () => {
     mockPrisma.employee.findFirst.mockResolvedValue(null);
     const app = await buildApp();

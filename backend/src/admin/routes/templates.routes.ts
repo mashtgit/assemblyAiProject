@@ -36,9 +36,12 @@ export const templatesRoutes: FastifyPluginAsync<{ config: Config }> = async (ap
       return reply.code(400).send({ error: "invalid industry", code: "invalid_industry", field: "industryKey" });
     }
     const industryKey = body.industryKey as IndustryKey;
-    const config = (body.config === undefined
-      ? structuredClone(INDUSTRY_TEMPLATES[industryKey])
-      : body.config) as Prisma.InputJsonValue;
+    const supplied = body.config as Record<string, unknown> | undefined;
+    const config = (supplied && typeof supplied === "object" && !Array.isArray(supplied)
+      ? (() => { const cleaned = { ...supplied }; delete cleaned.modules; return cleaned; })()
+      : body.config === undefined
+        ? structuredClone(INDUSTRY_TEMPLATES[industryKey])
+        : body.config) as Prisma.InputJsonValue;
 
     const existing = await prisma.crmTemplate.findUnique({ where: { key } });
     if (!existing) {

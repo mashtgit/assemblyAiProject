@@ -1,4 +1,4 @@
-import { Navigate, Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes, useParams } from "react-router-dom";
 import PublicLayout from "./components/layout/PublicLayout";
 import DashboardLayout from "./components/layout/DashboardLayout";
 import { AuthProvider } from "./lib/auth";
@@ -14,7 +14,18 @@ import Models from "./pages/dashboard/Models";
 import Agents from "./pages/dashboard/Agents";
 import Analytics from "./pages/dashboard/Analytics";
 import Settings from "./pages/dashboard/Settings";
-import CrmRoutes from "./crm/pages/CrmRoutes";
+import RequirePlatformAdmin from "./admin/RequirePlatformAdmin";
+import AdminRoutes from "./admin/AdminRoutes";
+import MyBusinesses from "./crm/pages/MyBusinesses";
+import CreateBusiness from "./crm/pages/CreateBusiness";
+import Workspace from "./crm/pages/Workspace";
+
+// Старый адрес /dashboard/crm/:businessId — параметр не интерполируется в
+// <Navigate to>, поэтому отдельный компонент.
+function LegacyBusinessRedirect() {
+  const { businessId } = useParams();
+  return <Navigate to={`/businesses/${businessId}/crm`} replace />;
+}
 
 export default function App() {
   return (
@@ -39,13 +50,29 @@ export default function App() {
             <Route path="/dashboard/numbers" element={<Numbers />} />
             <Route path="/dashboard/models" element={<Models />} />
             <Route path="/dashboard/agents" element={<Agents />} />
-            <Route path="/dashboard/crm/*" element={<CrmRoutes />} />
+            {/* старые адреса CRM — на новые маршруты */}
+            <Route path="/dashboard/crm" element={<Navigate to="/businesses" replace />} />
+            <Route path="/dashboard/crm/:businessId" element={<LegacyBusinessRedirect />} />
             {/* старые адреса — на Agents */}
             <Route path="/dashboard/inbound" element={<Navigate to="/dashboard/agents" replace />} />
             <Route path="/dashboard/campaigns" element={<Navigate to="/dashboard/agents" replace />} />
             <Route path="/dashboard/analytics" element={<Analytics />} />
             <Route path="/dashboard/settings" element={<Settings />} />
+            {/* контексты бизнеса: My Businesses, Create New CRM, Workspace */}
+            <Route path="/businesses" element={<MyBusinesses />} />
+            <Route path="/businesses/new" element={<CreateBusiness />} />
+            <Route path="/businesses/:businessId/crm/*" element={<Workspace />} />
           </Route>
+
+          {/* Super Admin — свой layout, без dashboard-сайдбара */}
+          <Route
+            path="/admin/*"
+            element={
+              <RequirePlatformAdmin>
+                <AdminRoutes />
+              </RequirePlatformAdmin>
+            }
+          />
         </Route>
 
         <Route path="*" element={<Navigate to="/" replace />} />

@@ -2,11 +2,11 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Pencil, Trash2 } from "lucide-react";
 import { Button } from "../../../theme";
 import { crmApi } from "../../api";
-import type { Business, Employee, Service } from "../../types";
+import type { Employee, Service } from "../../types";
 
 const inputClass = "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm";
 
-function EmployeesSection({ businessId }: { businessId: string }) {
+export function EmployeesSection({ businessId }: { businessId: string }) {
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -107,7 +107,7 @@ function EmployeesSection({ businessId }: { businessId: string }) {
   );
 }
 
-function ServicesSection({ businessId }: { businessId: string }) {
+export function ServicesSection({ businessId }: { businessId: string }) {
   const [services, setServices] = useState<Service[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -210,11 +210,3 @@ function ServicesSection({ businessId }: { businessId: string }) {
   );
 }
 
-export default function StaffTab({ business }: { business: Business }) {
-  return (
-    <div className="space-y-6">
-      <EmployeesSection businessId={business.id} />
-      <ServicesSection businessId={business.id} />
-    </div>
-  );
-}

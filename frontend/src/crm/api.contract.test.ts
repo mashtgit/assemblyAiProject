@@ -43,6 +43,7 @@ async function call<K extends keyof typeof crmApi>(
 
 async function invokeAll(): Promise<void> {
   await call("listBusinesses", () => crmApi.listBusinesses());
+  await call("listTemplates", () => crmApi.listTemplates());
   await call("createBusiness", () => crmApi.createBusiness({ name: "N", industry: "beauty_salon" }));
   await call("updateBusiness", () => crmApi.updateBusiness("b1", { name: "N" }));
   await call("updateConfig", () => crmApi.updateConfig("b1", {} as BusinessConfig));
@@ -83,10 +84,10 @@ async function invokeAll(): Promise<void> {
 }
 
 describe("crmApi contract v1", () => {
-  it("exposes exactly the 29 committed method names", async () => {
+  it("exposes exactly the 30 committed method names", async () => {
     const snapshot = loadSnapshot();
     await invokeAll();
-    expect(Object.keys(snapshot)).toHaveLength(29);
+    expect(Object.keys(snapshot)).toHaveLength(30);
     expect(Object.keys(crmApi).sort()).toEqual(Object.keys(snapshot).sort());
   });
 

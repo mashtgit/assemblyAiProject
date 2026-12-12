@@ -21,6 +21,26 @@ export const businessesRoutes: FastifyPluginAsync<{ config: Config }> = async (a
     return { businesses };
   });
 
+  // Published templates for the Create-New-CRM wizard: the customer picks a
+  // version explicitly; POST /api/businesses still validates it is published.
+  app.get("/api/templates", { preHandler: guard }, async () => {
+    const templates = await prisma.crmTemplate.findMany({
+      where: { lifecycle: "published" },
+      orderBy: { createdAt: "asc" },
+      include: { versions: { orderBy: { version: "desc" }, take: 1 } },
+    });
+    return {
+      templates: templates.map((template) => ({
+        id: template.id,
+        key: template.key,
+        name: template.name,
+        industryKey: template.industryKey,
+        version: template.versions[0]?.version ?? null,
+        versionId: template.versions[0]?.id ?? null,
+      })),
+    };
+  });
+
   app.post("/api/businesses", { preHandler: guard }, async (req, reply) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const name = parseName(body.name);

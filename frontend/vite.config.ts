@@ -17,10 +17,11 @@ export default defineConfig({
         changeOrigin: true,
       },
       // Совместимость: если фронт будет звать "/api/auth/..." (legacy), убираем префикс.
+      // Без rewrite: backend отдаёт /api/* и в dev, и в prod (строка /api
+      // обязана сохраняться, иначе /api/businesses уходит на /businesses → 404).
       "/api": {
         target: "http://localhost:3000",
         changeOrigin: true,
-        rewrite: (path) => path.replace(/^\/api/, ""),
       },
     },
   },

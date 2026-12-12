@@ -5,7 +5,7 @@ Machine-checked by `frontend/src/crm/api.contract.test.ts`: the JSON block below
 is parsed by the test, so **edit it only together with an intentional,
 recorded contract delta** (and note the delta in this file).
 
-- 29 `crmApi` methods ↔ 29 backend paths (1:1; backend routes are registered
+- 30 `crmApi` methods ↔ 30 backend paths (1:1; backend routes are registered
   under `/api/businesses…` in `backend/src/crm/routes/*`).
 - Paths are the exact strings the contract test produces with fixed fixtures
   (`businessId=b1`, `agentId=a1`, `contactId=c1/ct1`, `employeeId=e1`,
@@ -14,6 +14,7 @@ recorded contract delta** (and note the delta in this file).
 ```json
 {
   "listBusinesses": "GET /api/businesses",
+  "listTemplates": "GET /api/templates",
   "createBusiness": "POST /api/businesses",
   "updateBusiness": "PUT /api/businesses/b1",
   "updateConfig": "PUT /api/businesses/b1/config",
@@ -59,3 +60,8 @@ recorded contract delta** (and note the delta in this file).
   `PUT /api/agents/:id/permissions` with body `{actions: string[]}` (full replace,
   deny-by-default; action = CRM tool name from `crm/agent/tools/registry.ts`). No
   `crmApi` methods yet (no frontend UI in Task 9), so the 29↔29 count is unchanged.
+- 12.12.2026 — **+`listTemplates` → `GET /api/templates`** (Task 11, the planned 30th
+  path): published templates with their latest version for the Create-New-CRM wizard;
+  `createBusiness` gained an optional `templateVersionId` body field (path unchanged,
+  still `POST /api/businesses`). Admin `GET /api/admin/templates` (Task 11) stays
+  outside this contract, like the other `/api/admin/*` routes.

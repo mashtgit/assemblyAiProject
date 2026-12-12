@@ -6,6 +6,25 @@ import { INDUSTRIES, INDUSTRY_TEMPLATES } from "../../crm/settings/industry-temp
 import type { IndustryKey } from "../../crm/settings/business-config.js";
 
 export const templatesRoutes: FastifyPluginAsync<{ config: Config }> = async (app) => {
+  // Admin template list for the Super Admin UI (guarded plugin-wide).
+  app.get("/api/admin/templates", async () => {
+    const templates = await prisma.crmTemplate.findMany({
+      orderBy: { createdAt: "asc" },
+      include: { versions: { orderBy: { version: "desc" }, take: 1 } },
+    });
+    return {
+      templates: templates.map((template) => ({
+        id: template.id,
+        key: template.key,
+        name: template.name,
+        industryKey: template.industryKey,
+        lifecycle: template.lifecycle,
+        version: template.versions[0]?.version ?? null,
+        versionId: template.versions[0]?.id ?? null,
+      })),
+    };
+  });
+
   app.post("/api/admin/templates", async (req, reply) => {
     const body = (req.body ?? {}) as Record<string, unknown>;
     const key = typeof body.key === "string" ? body.key.trim() : "";

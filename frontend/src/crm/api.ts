@@ -97,10 +97,24 @@ type AppointmentData = {
   note?: string | null;
 };
 
+export type PublishedTemplate = {
+  id: string;
+  key: string;
+  name: string;
+  industryKey: IndustryKey;
+  version: number | null;
+  versionId: string | null;
+};
+
 export const crmApi = {
   listBusinesses: () => request<{ businesses: Business[] }>("/api/businesses"),
-  createBusiness: (data: { name: string; industry: IndustryKey; timezone?: string }) =>
-    request<{ business: Business }>("/api/businesses", send("POST", data)),
+  listTemplates: () => request<{ templates: PublishedTemplate[] }>("/api/templates"),
+  createBusiness: (data: {
+    name: string;
+    industry: IndustryKey;
+    timezone?: string;
+    templateVersionId?: string;
+  }) => request<{ business: Business }>("/api/businesses", send("POST", data)),
   updateBusiness: (businessId: string, data: { name?: string; timezone?: string }) =>
     request<{ business: Business }>(businessPath(businessId), send("PUT", data)),
   updateConfig: (businessId: string, config: BusinessConfig) =>

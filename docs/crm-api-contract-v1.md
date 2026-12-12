@@ -6,7 +6,9 @@ is parsed by the test, so **edit it only together with an intentional,
 recorded contract delta** (and note the delta in this file).
 
 - 30 `crmApi` methods ↔ 30 backend paths (1:1; backend routes are registered
-  under `/api/businesses…` in `backend/src/crm/routes/*`).
+  under `/api/businesses…` in `backend/src/crm/routes/*`, `…/appointments|slots`
+  in `backend/src/appointments/routes.ts`, `…/treatments|repair-orders` in
+  `backend/src/crm/modules/*` — the last two are backend-only, see deltas below).
 - Paths are the exact strings the contract test produces with fixed fixtures
   (`businessId=b1`, `agentId=a1`, `contactId=c1/ct1`, `employeeId=e1`,
   `serviceId=s1`, `vehicleId=v1`, `appointmentId=ap1`).
@@ -65,3 +67,13 @@ recorded contract delta** (and note the delta in this file).
   `createBusiness` gained an optional `templateVersionId` body field (path unchanged,
   still `POST /api/businesses`). Admin `GET /api/admin/templates` (Task 11) stays
   outside this contract, like the other `/api/admin/*` routes.
+- 12.12.2026 — **Task 12 final re-check**: all 30 contracted paths verified present
+  in the backend (89 routes scanned). The 8 backend-only industry-module paths
+  (Task 7 delta above; registered in `crm/index.ts`, no `crmApi` methods, no
+  frontend pages) are enumerated explicitly:
+  `GET|POST /api/businesses/:businessId/treatments`,
+  `PUT|DELETE /api/businesses/:businessId/treatments/:id`,
+  `GET|POST /api/businesses/:businessId/repair-orders`,
+  `PUT|DELETE /api/businesses/:businessId/repair-orders/:id`.
+  `/api/admin/*` and agent-permissions paths also remain outside this contract by
+  design (see deltas above). No contract paths were added or removed in Task 12.

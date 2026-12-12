@@ -11,11 +11,14 @@ const cfg = { sessionSecret: SECRET } as unknown as Config;
 
 const { mockPrisma } = vi.hoisted(() => {
   const businessMember = { findFirst: vi.fn(), create: vi.fn() };
-  const business = { findMany: vi.fn(), create: vi.fn(), update: vi.fn(), findUnique: vi.fn() };
-  const agent = { findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn(), count: vi.fn() };
-  const appointment = { count: vi.fn() };
+  const business = { findMany: vi.fn(), create: vi.fn(), update: vi.fn(), findUnique: vi.fn(), delete: vi.fn() };
+  const agent = { findFirst: vi.fn(), findMany: vi.fn(), update: vi.fn(), updateMany: vi.fn(), count: vi.fn() };
+  const appointment = { count: vi.fn(), deleteMany: vi.fn() };
   const prisma = {
     businessMember, business, agent, appointment,
+    treatmentRecord: { deleteMany: vi.fn() },
+    repairOrder: { deleteMany: vi.fn() },
+    vehicle: { deleteMany: vi.fn() },
     crmTemplateVersion: { findUnique: vi.fn(), findFirst: vi.fn() },
     crmTemplateModule: { findMany: vi.fn() },
     businessModule: { createMany: vi.fn() },
@@ -435,5 +438,50 @@ describe("POST /api/businesses/:businessId/agents/:agentId/assign", () => {
     apps.push(app);
     const res = await assign(app, { assign: true });
     expect(res.statusCode).toBe(500);
+  });
+});
+
+describe("DELETE /api/businesses/:businessId", () => {
+  const membership = () => ({
+    businessId: "b1", userId: "u1", role: "owner",
+    business: { id: "b1", name: "My salon", industry: "beauty_salon", config: templateConfig("beauty_salon", "UTC") },
+  });
+  const del = (app: FastifyInstance) =>
+    app.inject({ method: "DELETE", url: "/api/businesses/b1", headers: { cookie: `session=${token}` } });
+
+  it("owner deletes the business and its blocking tenant rows in one transaction", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue(membership());
+    mockPrisma.business.delete.mockResolvedValue({ id: "b1" });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await del(app);
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.treatmentRecord.deleteMany).toHaveBeenCalledWith({ where: { businessId: "b1" } });
+    expect(mockPrisma.repairOrder.deleteMany).toHaveBeenCalledWith({ where: { businessId: "b1" } });
+    expect(mockPrisma.appointment.deleteMany).toHaveBeenCalledWith({ where: { businessId: "b1" } });
+    expect(mockPrisma.vehicle.deleteMany).toHaveBeenCalledWith({ where: { businessId: "b1" } });
+    expect(mockPrisma.agent.updateMany).toHaveBeenCalledWith({
+      where: { businessId: "b1" },
+      data: { businessId: null },
+    });
+    expect(mockPrisma.business.delete).toHaveBeenCalledWith({ where: { id: "b1" } });
+  });
+
+  it("404s for a non-owner member and never deletes", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue({ ...membership(), role: "member" });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await del(app);
+    expect(res.statusCode).toBe(404);
+    expect(mockPrisma.business.delete).not.toHaveBeenCalled();
+  });
+
+  it("404s for a non-member", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue(null);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await del(app);
+    expect(res.statusCode).toBe(404);
+    expect(mockPrisma.business.delete).not.toHaveBeenCalled();
   });
 });

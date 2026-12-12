@@ -161,6 +161,27 @@ export const businessesRoutes: FastifyPluginAsync<{ config: Config }> = async (a
     return { business };
   });
 
+  app.delete("/api/businesses/:businessId", { preHandler: guard }, async (req, reply) => {
+    const { businessId } = req.params as { businessId: string };
+    const membership = await requireMembership(businessId, req.userId!);
+    if (!membership || membership.role !== "owner") {
+      return reply.code(404).send({ error: "business not found" });
+    }
+
+    // Delete restrict-blockers first (composite FKs), unbind agents (Restrict),
+    // then the business delete cascades the rest (members, contacts, staff,
+    // services, activities, module rows, tool executions); calls SetNull.
+    await prisma.$transaction(async (tx) => {
+      await tx.treatmentRecord.deleteMany({ where: { businessId } });
+      await tx.repairOrder.deleteMany({ where: { businessId } });
+      await tx.appointment.deleteMany({ where: { businessId } });
+      await tx.vehicle.deleteMany({ where: { businessId } });
+      await tx.agent.updateMany({ where: { businessId }, data: { businessId: null } });
+      await tx.business.delete({ where: { id: businessId } });
+    });
+    return { ok: true };
+  });
+
   app.get("/api/businesses/:businessId/modules", { preHandler: guard }, async (req, reply) => {
     const { businessId } = req.params as { businessId: string };
     const membership = await requireMembership(businessId, req.userId!);

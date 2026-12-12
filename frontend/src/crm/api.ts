@@ -138,6 +138,8 @@ export const crmApi = {
     request<{ business: Business }>(businessPath(businessId), send("PUT", data)),
   updateConfig: (businessId: string, config: BusinessConfig) =>
     request<{ business: Business }>(`${businessPath(businessId)}/config`, send("PUT", { config })),
+  deleteBusiness: (businessId: string) =>
+    request<{ ok: true }>(businessPath(businessId), { method: "DELETE" }),
   listModules: (businessId: string) =>
     request<{ modules: { key: string; label: string; allowed: boolean; reason: string }[] }>(
       `${businessPath(businessId)}/modules`,

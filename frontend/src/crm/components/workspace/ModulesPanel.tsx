@@ -3,7 +3,11 @@ import { crmApi } from "../../api";
 
 type ModuleRow = { key: string; label: string; allowed: boolean; reason: string };
 
-/** Full module registry with the backend's allow/deny decision per module. */
+/**
+ * Industry-compatible modules with the backend's allow/deny decision.
+ * Incompatible modules (other industries' modules) are not listed at all:
+ * they simply do not exist for this business.
+ */
 export default function ModulesPanel({ businessId }: { businessId: string }) {
   const [modules, setModules] = useState<ModuleRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -14,7 +18,7 @@ export default function ModulesPanel({ businessId }: { businessId: string }) {
     setLoading(true);
     setError("");
     crmApi.listModules(businessId)
-      .then((result) => { if (active) setModules(result.modules); })
+      .then((result) => { if (active) setModules(result.modules.filter((m) => m.reason !== "incompatible")); })
       .catch((e) => { if (active) setError(String((e as Error).message)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };

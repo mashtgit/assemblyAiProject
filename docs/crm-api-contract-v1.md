@@ -5,7 +5,7 @@ Machine-checked by `frontend/src/crm/api.contract.test.ts`: the JSON block below
 is parsed by the test, so **edit it only together with an intentional,
 recorded contract delta** (and note the delta in this file).
 
-- 38 `crmApi` methods ↔ 38 backend paths (1:1; backend routes are registered
+- 39 `crmApi` methods ↔ 39 backend paths (1:1; backend routes are registered
   under `/api/businesses…` in `backend/src/crm/routes/*`, `…/appointments|slots`
   in `backend/src/appointments/routes.ts`, `…/treatments|repair-orders` in
   `backend/src/crm/modules/*`).
@@ -21,6 +21,7 @@ recorded contract delta** (and note the delta in this file).
   "createBusiness": "POST /api/businesses",
   "updateBusiness": "PUT /api/businesses/b1",
   "updateConfig": "PUT /api/businesses/b1/config",
+  "deleteBusiness": "DELETE /api/businesses/b1",
   "listModules": "GET /api/businesses/b1/modules",
   "listBusinessAgents": "GET /api/businesses/b1/agents",
   "assignAgent": "POST /api/businesses/b1/agents/a1/assign",
@@ -91,3 +92,8 @@ recorded contract delta** (and note the delta in this file).
   (`listTreatments`/`createTreatment`/`updateTreatment`/`deleteTreatment`,
   `listRepairOrders`/`createRepairOrder`/`updateRepairOrder`/`deleteRepairOrder`)
   together with workspace pages; count 30→38. No existing path changed.
+- 12.12.2026 — **+`deleteBusiness` → `DELETE /api/businesses/:businessId`** (owner-only;
+  deletes tenant rows in FK-safe order, unbinds agents, cascades the rest); count 38→39.
+  Same pass: +**vehicles removed from beauty_salon** (IndustryModule/template/business
+  rows deleted) and the legacy `config.modules` mirror removed from the config shape
+  (types, validators, defaults, PUT strip) — body-shape change only, no path changes.

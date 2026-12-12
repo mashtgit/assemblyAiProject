@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { crmApi, industryLabel } from "../api";
+import { Button } from "../../theme";
 import type { Business } from "../types";
 
 export default function MyBusinesses() {
@@ -14,6 +15,17 @@ export default function MyBusinesses() {
       .catch((e) => setErr(String((e as Error).message)))
       .finally(() => setLoading(false));
   }, []);
+
+  async function remove(business: Business) {
+    if (!confirm(`Delete "${business.name}" and all its data? This cannot be undone.`)) return;
+    setErr("");
+    try {
+      await crmApi.deleteBusiness(business.id);
+      setBusinesses((current) => current.filter((b) => b.id !== business.id));
+    } catch (e) {
+      setErr(String((e as Error).message));
+    }
+  }
 
   return (
     <div>
@@ -36,14 +48,24 @@ export default function MyBusinesses() {
           </p>
         )}
         {businesses.map((business) => (
-          <Link
+          <div
             key={business.id}
-            to={`/businesses/${business.id}/crm`}
-            className="p-4 rounded-xl border border-slate-200 bg-white hover:border-primary transition-colors"
+            className="flex items-center gap-3 p-4 rounded-xl border border-slate-200 bg-white hover:border-primary transition-colors"
           >
-            <p className="font-semibold">{business.name}</p>
-            <p className="text-sm text-slate-500">{industryLabel(business.industry)}</p>
-          </Link>
+            <Link to={`/businesses/${business.id}/crm`} className="min-w-0 flex-1">
+              <p className="font-semibold">{business.name}</p>
+              <p className="text-sm text-slate-500">{industryLabel(business.industry)}</p>
+            </Link>
+            <Button
+              size="sm"
+              variant="ghost"
+              className="text-red-600 hover:bg-red-50"
+              aria-label={`Delete ${business.name}`}
+              onClick={() => void remove(business)}
+            >
+              Delete
+            </Button>
+          </div>
         ))}
       </div>
     </div>

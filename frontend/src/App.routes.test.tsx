@@ -180,6 +180,39 @@ describe("module navigation", () => {
     expect(denied.closest("[data-module]")?.getAttribute("data-module")).toBe("appointments");
     expect(document.querySelector('[data-module="contacts"]')).toBeTruthy();
   });
+
+  it("enabled-modules page hides industry-incompatible modules entirely", async () => {
+    const crm = h.crmProxy as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    crm.listModules.mockResolvedValue({
+      modules: [
+        { key: "contacts", label: "Contacts", allowed: true, reason: "ok" },
+        { key: "vehicles", label: "Vehicles", allowed: false, reason: "incompatible" },
+        { key: "appointments", label: "Appointments", allowed: false, reason: "not_in_plan" },
+      ],
+    });
+    renderAt("/businesses/b1/crm/modules");
+    await waitFor(() => expect(document.querySelector('[data-module="contacts"]')).toBeTruthy());
+    expect(document.querySelector('[data-module="vehicles"]')).toBeNull();
+    expect(screen.getByText("not_in_plan")).toBeTruthy();
+  });
+});
+
+describe("business deletion", () => {
+  it("deletes a business from My Businesses after confirm", async () => {
+    const crm = h.crmProxy as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    crm.deleteBusiness.mockResolvedValue({ ok: true });
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    try {
+      renderAt("/businesses");
+      expect(await screen.findByText("Alpha Spa")).toBeTruthy();
+      fireEvent.click(screen.getByRole("button", { name: "Delete Alpha Spa" }));
+      await waitFor(() => expect(crm.deleteBusiness).toHaveBeenCalledWith("b1"));
+      await waitFor(() => expect(screen.queryByText("Alpha Spa")).toBeNull());
+      expect(screen.getByText("Beta Autos")).toBeTruthy();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
 
 describe("industry module pages", () => {

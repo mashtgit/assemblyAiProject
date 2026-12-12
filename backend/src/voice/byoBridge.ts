@@ -57,7 +57,7 @@ export type CrmToolContext = {
 
 export type CrmToolExecutor = (
   ctx: CrmToolContext,
-  call: { tool: string; input: Record<string, unknown> },
+  call: { tool: string; input: Record<string, unknown>; idempotencyKey?: string },
 ) => Promise<{ ok: boolean; data?: unknown; error?: string; idempotent?: boolean }>;
 
 export type BridgeDeps = {
@@ -568,7 +568,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
       const toolResults: ChatMessage[] = [];
       const crmToolsEnabled = Boolean(deps.executeCrmTool && agent.agentId && agent.businessId);
       const toolSchemas = crmToolsEnabled ? [END_CALL_TOOL, ...CRM_TOOL_SCHEMAS] : [END_CALL_TOOL];
-      let pendingTool: { name: string; args: string } | null = null;
+      let pendingTool: { name: string; args: string; id?: string } | null = null;
       for (let toolRound = 0; toolRound < 4; toolRound += 1) {
         pendingTool = null;
         for await (const event of chat({
@@ -623,7 +623,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
           }
           break;
         } else if (event.type === "tool_call") {
-          pendingTool = { name: event.name, args: event.args };
+          pendingTool = { name: event.name, args: event.args, id: event.id };
           break;
         }
         }
@@ -641,7 +641,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
           toolResult = deps.executeCrmTool && agent.agentId && agent.businessId
             ? await deps.executeCrmTool(
                 { agentId: agent.agentId, businessId: agent.businessId, callId: deps.callId, correlationId, principal: { kind: "agent", id: agent.agentId } },
-                { tool: pendingTool.name, input: toolInput },
+                { tool: pendingTool.name, input: toolInput, idempotencyKey: pendingTool.id },
               )
             : { ok: false, error: "unknown_tool" };
         } catch {

@@ -165,7 +165,7 @@ describe("bridge CRM tool wiring", () => {
         correlationId: expect.any(String),
         principal: { kind: "agent", id: "a1" },
       },
-      { tool: "list_contacts", input: { q: "Dana" } },
+      { tool: "list_contacts", input: { q: "Dana" }, idempotencyKey: "tc1" },
     );
 
     await vi.waitFor(() => expect(ctx.chatCalls.length).toBe(2));

@@ -7,9 +7,9 @@ import {
   shouldSkipRateLimit,
 } from "../src/security.js";
 
-async function buildApp(max = 3): Promise<FastifyInstance> {
+async function buildApp(max = 3, frontendUrl = "https://callmax.pages.dev"): Promise<FastifyInstance> {
   const app = Fastify();
-  await registerSecurity(app, { max, timeWindow: "1 minute", frontendUrl: "https://callmax.pages.dev" });
+  await registerSecurity(app, { max, timeWindow: "1 minute", frontendUrl });
   app.get("/ping", async () => ({ ok: true }));
   app.post("/ping", async () => ({ ok: true }));
   app.post("/twilio/voice", async () => ({ ok: true }));
@@ -84,6 +84,17 @@ describe("security headers + rate-limit", () => {
     expect(fromFrontend.statusCode).toBe(200);
     const noOrigin = await app.inject({ method: "POST", url: "/ping" });
     expect(noOrigin.statusCode).toBe(200);
+  });
+
+  it("allows https localhost origins when the frontend itself is local", async () => {
+    const app = await buildApp(10, "http://localhost:5173");
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST",
+      url: "/ping",
+      headers: { origin: "https://localhost:3000" },
+    });
+    expect(res.statusCode).toBe(200);
   });
 
   it("does not block safe methods from foreign Origins", async () => {

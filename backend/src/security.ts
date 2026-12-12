@@ -29,7 +29,8 @@ function originAllowed(origin: string, frontendOrigin: { origin: string; isLocal
   if (!frontendOrigin.isLocal) return false;
   try {
     const u = new URL(origin);
-    return u.protocol === "http:" && (u.hostname === "localhost" || u.hostname === "127.0.0.1");
+    return (u.protocol === "http:" || u.protocol === "https:") &&
+      (u.hostname === "localhost" || u.hostname === "127.0.0.1");
   } catch {
     return false;
   }
@@ -49,7 +50,11 @@ export async function registerSecurity(
     try {
       const u = new URL(opts.frontendUrl);
       frontendOrigin = { origin: u.origin, isLocal: u.hostname === "localhost" || u.hostname === "127.0.0.1" };
-    } catch { /* unparsable frontendUrl: skip the check rather than lock everyone out */ }
+    } catch {
+      // Unparsable frontendUrl: skip the check rather than lock everyone out,
+      // but never silently — a disabled CSRF guard must be visible in logs.
+      console.warn(JSON.stringify({ event: "security_origin_check_disabled", reason: "unparsable frontendUrl" }));
+    }
     if (frontendOrigin) {
       const allowed = frontendOrigin;
       app.addHook("onRequest", async (req, reply) => {

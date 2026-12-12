@@ -12,9 +12,12 @@ export function clearAdminToken(): void {
   sessionStorage.removeItem(TOKEN_KEY);
 }
 
+// Same base as crmApi/lib/api: VITE_API_URL in prod (CF Pages build), "" in dev (vite proxy).
+const API_BASE = import.meta.env.VITE_API_URL ?? "";
+
 /** Bearer-authenticated request to /api/admin/* (platform-admin guard). */
 export async function adminRequest<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(path, {
+  const res = await fetch(`${API_BASE}${path}`, {
     ...init,
     credentials: "include",
     headers: {

@@ -395,8 +395,8 @@ the live voice call (owner manual step, already tracked).
 | 17 Tool-name duplication | ✅ guarded | `4539415` — panel test pins exactly the 9 registry names in order |
 | 18 ON UPDATE CASCADE | skipped (harmless) | Prisma default in an already-applied, checksum-locked migration; FK target ids never update |
 
-Full verification after fixes: backend 71 files/815 tests passed +1 skipped
-(816 total, race test skipped by design in unit mode) — `npm test` green;
+Full verification after fixes: backend 71 files/824 tests passed +1 skipped
+(825 total, race test skipped by design in unit mode) — `npm test` green;
 integration 3 files/13 tests green (race test runs only under the integration
 config, which forces `DATABASE_URL=TEST_DATABASE_URL`); frontend 15 files/84
 tests green; both builds exit 0.

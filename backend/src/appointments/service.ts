@@ -1,5 +1,8 @@
+import type { PrismaClient } from "@prisma/client";
 import { activeStatusKeys, type BusinessConfig } from "../crm/templates/index.js";
 import { prisma } from "../db/client.js";
+
+type ConflictClient = Pick<PrismaClient, "businessMember" | "appointment">;
 
 export type ConflictCheck = {
   businessId: string;
@@ -9,11 +12,14 @@ export type ConflictCheck = {
   excludeId?: string;
 };
 
-export async function findConflict(input: ConflictCheck): Promise<boolean> {
+export async function findConflict(
+  input: ConflictCheck,
+  client: ConflictClient = prisma,
+): Promise<boolean> {
   const { businessId, employeeId, startsAt, endsAt, excludeId } = input;
   if (employeeId === null) return false;
 
-  const membership = await prisma.businessMember.findFirst({
+  const membership = await client.businessMember.findFirst({
     where: { businessId },
     include: { business: true },
   });
@@ -22,7 +28,7 @@ export async function findConflict(input: ConflictCheck): Promise<boolean> {
     ? (raw as BusinessConfig)
     : null;
 
-  const count = await prisma.appointment.count({
+  const count = await client.appointment.count({
     where: {
       businessId,
       employeeId: { not: null },

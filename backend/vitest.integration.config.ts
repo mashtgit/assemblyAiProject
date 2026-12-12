@@ -6,6 +6,9 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     include: ["test/integration/**/*.test.ts"],
+    // Files share the single isolated test DB and some assert global row
+    // counts; run them sequentially so seeded rows can't leak across files.
+    fileParallelism: false,
     environment: "node",
     testTimeout: 30_000,
     hookTimeout: 30_000,

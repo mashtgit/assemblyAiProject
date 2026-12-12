@@ -13,6 +13,11 @@ const weekdayByLabel: Record<string, Weekday> = {
   Thu: "thu", Fri: "fri", Sat: "sat",
 };
 
+/** Per-employee serialization for conflict-check + write (see createAppointment). */
+async function lockEmployeeSlot(tx: Prisma.TransactionClient, employeeId: string): Promise<void> {
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${employeeId}))`;
+}
+
 function optionalId(raw: unknown): string | null | undefined {
   if (raw === undefined || raw === null) return null;
   return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
@@ -46,17 +51,18 @@ async function loadConfig(businessId: string, provided: unknown): Promise<unknow
 export async function journalMeta(
   businessId: string,
   appt: { contactId: string; employeeId: string | null; serviceId: string | null; status: string },
+  client: Pick<typeof prisma, "contact" | "employee" | "service"> = prisma,
 ): Promise<Record<string, unknown>> {
   try {
     const [contact, employee, service] = await Promise.all([
       appt.contactId
-        ? prisma.contact.findFirst({ where: { id: appt.contactId, businessId }, select: { name: true } })
+        ? client.contact.findFirst({ where: { id: appt.contactId, businessId }, select: { name: true } })
         : null,
       appt.employeeId
-        ? prisma.employee.findFirst({ where: { id: appt.employeeId, businessId }, select: { name: true } })
+        ? client.employee.findFirst({ where: { id: appt.employeeId, businessId }, select: { name: true } })
         : null,
       appt.serviceId
-        ? prisma.service.findFirst({ where: { id: appt.serviceId, businessId }, select: { name: true } })
+        ? client.service.findFirst({ where: { id: appt.serviceId, businessId }, select: { name: true } })
         : null,
     ]);
     return {
@@ -132,23 +138,40 @@ export async function createAppointment(input: {
     return reject(400, "invalid range", "invalid_range", "startsAt");
   }
 
-  if (await findConflict({ businessId, employeeId, startsAt, endsAt })) {
-    return reject(409, "slot taken", "slot_taken", "startsAt");
-  }
-
   const note = typeof input.note === "string" ? input.note.trim() || null : null;
-  const appointment = await db.appointment.create({
-    data: {
-      businessId, contactId, employeeId, serviceId, vehicleId, status,
-      startsAt, endsAt, source: input.source ?? "manual", note,
-    },
-  });
-  await recordActivity({
-    businessId, eventType: "appointment.created", actorType: actor.kind, actorId: actor.id,
-    entityType: "appointment", entityId: appointment.id,
-    metadata: await journalMeta(businessId, appointment),
-  }, tx);
-  return { ok: true, value: appointment };
+  const persist = async (client: Prisma.TransactionClient): Promise<ServiceResult<AppointmentRow>> => {
+    if (await findConflict({ businessId, employeeId, startsAt, endsAt }, client)) {
+      return reject(409, "slot taken", "slot_taken", "startsAt");
+    }
+    const appointment = await client.appointment.create({
+      data: {
+        businessId, contactId, employeeId, serviceId, vehicleId, status,
+        startsAt, endsAt, source: input.source ?? "manual", note,
+      },
+    });
+    await recordActivity({
+      businessId, eventType: "appointment.created", actorType: actor.kind, actorId: actor.id,
+      entityType: "appointment", entityId: appointment.id,
+      metadata: await journalMeta(businessId, appointment, client),
+    }, client);
+    return { ok: true as const, value: appointment };
+  };
+  // Serialize check+insert per employee: without the lock, concurrent
+  // creates (double-click, owner + agent) both pass findConflict and
+  // double-book the same slot. The lock is taken before the check reads,
+  // and the check reads committed state, so the second writer sees the
+  // first writer's row once the first transaction commits.
+  if (employeeId) {
+    if (tx) {
+      await lockEmployeeSlot(tx, employeeId);
+      return persist(tx);
+    }
+    return prisma.$transaction(async (txc) => {
+      await lockEmployeeSlot(txc, employeeId);
+      return persist(txc);
+    }, { timeout: 30_000, maxWait: 30_000 });
+  }
+  return persist(db);
 }
 
 /** Shared update used by the HTTP route (raw field presence) and the agent reschedule tool. */
@@ -240,30 +263,48 @@ export async function updateAppointment(input: {
   if (endsAt <= startsAt) {
     return reject(400, "invalid range", "invalid_range", "startsAt");
   }
-  if (data.startsAt !== undefined || data.endsAt !== undefined || data.employeeId !== undefined) {
-    const employeeId = data.employeeId !== undefined ? data.employeeId : current.employeeId;
-    if (await findConflict({ businessId, employeeId, startsAt, endsAt, excludeId: id })) {
-      return reject(409, "slot taken", "slot_taken", "startsAt");
-    }
-  }
   if ("note" in body) {
     data.note = typeof body.note === "string" ? body.note.trim() || null : null;
   }
 
-  try {
-    const appointment = await db.appointment.update({ where: { id, businessId }, data });
-    await recordActivity({
-      businessId, eventType: "appointment.updated", actorType: actor.kind, actorId: actor.id,
-      entityType: "appointment", entityId: appointment.id,
-      metadata: await journalMeta(businessId, appointment),
-    }, tx);
-    return { ok: true, value: appointment };
-  } catch (e) {
-    if ((e as { code?: string }).code === "P2025") {
-      return reject(404, "appointment not found");
+  const needsConflictCheck =
+    data.startsAt !== undefined || data.endsAt !== undefined || data.employeeId !== undefined;
+  const effectiveEmployeeId = data.employeeId !== undefined ? data.employeeId : current.employeeId;
+  const persist = async (client: Prisma.TransactionClient): Promise<ServiceResult<AppointmentRow>> => {
+    if (
+      needsConflictCheck &&
+      (await findConflict({ businessId, employeeId: effectiveEmployeeId, startsAt, endsAt, excludeId: id }, client))
+    ) {
+      return reject(409, "slot taken", "slot_taken", "startsAt");
     }
-    throw e;
+    try {
+      const appointment = await client.appointment.update({ where: { id, businessId }, data });
+      await recordActivity({
+        businessId, eventType: "appointment.updated", actorType: actor.kind, actorId: actor.id,
+        entityType: "appointment", entityId: appointment.id,
+        metadata: await journalMeta(businessId, appointment, client),
+      }, client);
+      return { ok: true as const, value: appointment };
+    } catch (e) {
+      if ((e as { code?: string }).code === "P2025") {
+        return reject(404, "appointment not found");
+      }
+      throw e;
+    }
+  };
+  // Same serialization as createAppointment: lock the effective employee
+  // before the conflict check so concurrent reschedules can't double-book.
+  if (needsConflictCheck && effectiveEmployeeId) {
+    if (tx) {
+      await lockEmployeeSlot(tx, effectiveEmployeeId);
+      return persist(tx);
+    }
+    return prisma.$transaction(async (txc) => {
+      await lockEmployeeSlot(txc, effectiveEmployeeId);
+      return persist(txc);
+    }, { timeout: 30_000, maxWait: 30_000 });
   }
+  return persist(db);
 }
 
 /** Agent cancellation: keeps the row with a cancelled status (the HTTP DELETE removes it). */

@@ -6,5 +6,4 @@ export type BusinessConfig = {
   timezone: string;
   statuses: BusinessStatus[];
   workingHours: Record<Weekday, DayRange[]>;
-  modules: { vehicles: boolean };
 };

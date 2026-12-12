@@ -57,8 +57,5 @@ export function validateConfig(config: BusinessConfig): ConfigValidationError[] 
     }
   }
 
-  if (typeof config.modules?.vehicles !== "boolean") {
-    errors.push({ field: "modules", message: "Vehicles module must be a boolean" });
-  }
   return errors;
 }

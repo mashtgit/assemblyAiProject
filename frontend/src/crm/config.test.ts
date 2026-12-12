@@ -19,7 +19,6 @@ function validConfig(): BusinessConfig {
       sat: [],
       sun: [],
     },
-    modules: { vehicles: false },
   };
 }
 

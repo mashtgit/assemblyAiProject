@@ -129,6 +129,15 @@ export default function ContactsTab({ business }: { business: Business }) {
   const [draft, setDraft] = useState(emptyContact);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState("");
+  const [vehiclesAllowed, setVehiclesAllowed] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    crmApi.listModules(business.id)
+      .then((r) => { if (active) setVehiclesAllowed(r.modules.some((m) => m.key === "vehicles" && m.allowed)); })
+      .catch(() => { if (active) setVehiclesAllowed(false); });
+    return () => { active = false; };
+  }, [business.id]);
 
   useEffect(() => {
     let active = true;
@@ -203,7 +212,7 @@ export default function ContactsTab({ business }: { business: Business }) {
             {editing && <Button type="button" size="sm" variant="secondary" onClick={reset}>Cancel</Button>}
           </div>
         </form>
-        {editing && business.config.modules.vehicles && <VehiclesSection key={editing.id} businessId={business.id} contactId={editing.id} />}
+        {editing && vehiclesAllowed && <VehiclesSection key={editing.id} businessId={business.id} contactId={editing.id} />}
       </section>
 
       <section className="rounded-xl border border-slate-200 bg-white p-5">

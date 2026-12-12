@@ -48,9 +48,6 @@ export function validateConfig(raw: unknown): ConfigError | null {
       }
     }
   }
-  if (!config.modules || typeof config.modules.vehicles !== "boolean") {
-    return { error: "modules.vehicles must be a boolean", field: "modules" };
-  }
   return null;
 }
 

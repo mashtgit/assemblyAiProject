@@ -6,7 +6,6 @@ export type BusinessConfig = {
   timezone: string; // IANA
   statuses: BusinessStatus[];
   workingHours: Record<Weekday, DayRange[]>;
-  modules: { vehicles: boolean };
 };
 export type IndustryKey = "beauty_salon" | "auto_service";
 

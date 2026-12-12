@@ -9,11 +9,6 @@ function validConfig(): BusinessConfig {
 }
 
 describe("industry templates", () => {
-  it("keeps the vehicles module off for beauty and on for auto", () => {
-    expect(INDUSTRY_TEMPLATES.beauty_salon.modules.vehicles).toBe(false);
-    expect(INDUSTRY_TEMPLATES.auto_service.modules.vehicles).toBe(true);
-  });
-
   it("keeps the default status keys and kinds", () => {
     expect(INDUSTRY_TEMPLATES.beauty_salon.statuses.map((s) => [s.key, s.kind])).toEqual([
       ["booked", "active"],
@@ -92,12 +87,8 @@ describe("validateConfig", () => {
     });
   });
 
-  it("rejects a non-boolean vehicles flag", () => {
-    const config = validConfig();
-    config.modules = { vehicles: "yes" as never };
-    expect(validateConfig(config)).toMatchObject({
-      error: "modules.vehicles must be a boolean",
-      field: "modules",
-    });
+  it("ignores the removed legacy modules field", () => {
+    const config = { ...validConfig(), modules: { vehicles: "yes" } } as unknown as BusinessConfig;
+    expect(validateConfig(config)).toBeNull();
   });
 });

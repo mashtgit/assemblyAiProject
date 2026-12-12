@@ -20,7 +20,6 @@ export const INDUSTRY_TEMPLATES: Record<IndustryKey, Omit<BusinessConfig, "timez
       sat: [{ start: "10:00", end: "15:00" }],
       sun: [],
     },
-    modules: { vehicles: false },
   },
   auto_service: {
     statuses,
@@ -33,7 +32,6 @@ export const INDUSTRY_TEMPLATES: Record<IndustryKey, Omit<BusinessConfig, "timez
       sat: [{ start: "09:00", end: "13:00" }],
       sun: [],
     },
-    modules: { vehicles: true },
   },
 };
 

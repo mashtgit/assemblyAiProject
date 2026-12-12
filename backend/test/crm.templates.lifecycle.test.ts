@@ -103,7 +103,6 @@ describe("POST /api/admin/templates", () => {
         version: 1,
         config: expect.objectContaining({
           statuses: expect.any(Array),
-          modules: { vehicles: false },
         }),
       }),
     });

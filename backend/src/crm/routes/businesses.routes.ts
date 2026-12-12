@@ -138,7 +138,11 @@ export const businessesRoutes: FastifyPluginAsync<{ config: Config }> = async (a
     if (invalid) {
       return reply.code(400).send(invalid);
     }
-    const config = raw.config as BusinessConfig;
+    // The legacy `modules` mirror field was removed from the config shape;
+    // strip it if an old client still sends it so it never persists again.
+    const rawConfig = raw.config as BusinessConfig & { modules?: unknown };
+    delete rawConfig.modules;
+    const config: BusinessConfig = rawConfig;
 
     const current = membership.business.config as BusinessConfig | null;
     const currentKeys = current && Array.isArray(current.statuses)
@@ -154,15 +158,6 @@ export const businessesRoutes: FastifyPluginAsync<{ config: Config }> = async (a
     }
 
     const business = await prisma.business.update({ where: { id: businessId }, data: { config } });
-    // shortcut: config.modules is a legacy mirror of BusinessModule — flip the
-    // registry only when the value actually changes; remove after one verified release.
-    if (current && config.modules.vehicles !== current.modules.vehicles) {
-      await prisma.businessModule.upsert({
-        where: { businessId_moduleKey: { businessId, moduleKey: "vehicles" } },
-        create: { businessId, moduleKey: "vehicles", enabled: config.modules.vehicles },
-        update: { enabled: config.modules.vehicles },
-      });
-    }
     return { business };
   });
 

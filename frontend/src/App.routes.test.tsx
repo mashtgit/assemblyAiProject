@@ -50,7 +50,6 @@ const config: BusinessConfig = {
     sat: [],
     sun: [],
   },
-  modules: { vehicles: false },
 };
 
 const b1: Business = {
@@ -66,7 +65,7 @@ const b2: Business = {
   id: "b2",
   name: "Beta Autos",
   industry: "auto_service",
-  config: { ...config, modules: { vehicles: true } },
+  config: { ...config },
 };
 
 const contact = (id: string, name: string) => ({
@@ -322,7 +321,8 @@ describe("industry module pages", () => {
       },
     });
     renderAt("/businesses/b1/crm/treatments");
-    fireEvent.change(await screen.findByLabelText("Treatment contact"), { target: { value: "c1" } });
+    await screen.findByRole("option", { name: "Old Contact" });
+    fireEvent.change(screen.getByLabelText("Treatment contact"), { target: { value: "c1" } });
     fireEvent.change(screen.getByLabelText("Treatment notes"), { target: { value: "New note" } });
     fireEvent.click(screen.getByRole("button", { name: /add treatment/i }));
     expect(await screen.findByText(/New note/)).toBeTruthy();

@@ -18,7 +18,6 @@ function validConfig(): BusinessConfig {
       sat: [],
       sun: [],
     },
-    modules: { vehicles: false },
   };
 }
 
@@ -90,12 +89,7 @@ describe("validateConfig (settings module)", () => {
     });
   });
 
-  it("rejects a non-boolean vehicles flag", () => {
-    const config = validConfig();
-    config.modules = { vehicles: "yes" as never };
-    expect(validateConfig(config)).toContainEqual({
-      field: "modules",
-      message: "Vehicles module must be a boolean",
-    });
+  it("accepts a config without the removed legacy modules field", () => {
+    expect(validateConfig(validConfig())).toEqual([]);
   });
 });

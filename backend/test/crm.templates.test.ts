@@ -43,10 +43,6 @@ describe("INDUSTRY_TEMPLATES", () => {
     expect(INDUSTRY_TEMPLATES[industry].workingHours).toEqual(expected);
   });
 
-  it("sets vehicles only for auto_service", () => {
-    expect(INDUSTRY_TEMPLATES.beauty_salon.modules.vehicles).toBe(false);
-    expect(INDUSTRY_TEMPLATES.auto_service.modules.vehicles).toBe(true);
-  });
 });
 
 describe("templateConfig", () => {
@@ -59,7 +55,6 @@ describe("templateConfig", () => {
     const result = templateConfig("beauty_salon", "Europe/Kyiv");
     result.statuses[0].label = "x";
     result.workingHours.mon[0].start = "00:00";
-    result.modules.vehicles = true;
     expect(JSON.stringify(INDUSTRY_TEMPLATES)).toBe(before);
   });
 });

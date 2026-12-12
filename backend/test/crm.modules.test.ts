@@ -53,9 +53,8 @@ const headers = { cookie: `session=${token}` };
 const ctx: BusinessContext = { businessId: "b1", userId: "u1", role: "owner" };
 const userActor: Actor = { kind: "user", id: "u1" };
 
-function config(overrides: Partial<{ vehicles: boolean }> = {}): BusinessConfig {
-  const base = templateConfig("auto_service", "UTC");
-  return { ...base, modules: { vehicles: overrides.vehicles ?? true } };
+function config(): BusinessConfig {
+  return templateConfig("auto_service", "UTC");
 }
 
 function membership(businessConfig: BusinessConfig = config()) {
@@ -310,36 +309,22 @@ describe("vehicles routes read the registry, not the config mirror", () => {
   });
 });
 
-describe("the legacy config mirror stays in sync on write", () => {
-  const put = (app: FastifyInstance, businessConfig: BusinessConfig) =>
+describe("PUT config ignores the removed legacy modules mirror", () => {
+  const put = (app: FastifyInstance, businessConfig: unknown) =>
     app.inject({
       method: "PUT", url: "/api/businesses/b1/config", headers, payload: { config: businessConfig },
     });
 
-  it("upserts the BusinessModule row when config.modules.vehicles flips", async () => {
-    mockPrisma.businessMember.findFirst.mockResolvedValue(membership(config({ vehicles: false })));
+  it("strips a legacy modules key and never touches the module registry", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue(membership());
     mockPrisma.business.update.mockResolvedValue({ id: "b1" });
     const app = await buildApp();
     apps.push(app);
-    const next = config({ vehicles: true });
-    const res = await put(app, next);
-    expect(res.statusCode).toBe(200);
-    expect(mockPrisma.businessModule.upsert).toHaveBeenCalledWith({
-      where: { businessId_moduleKey: { businessId: "b1", moduleKey: "vehicles" } },
-      create: { businessId: "b1", moduleKey: "vehicles", enabled: true },
-      update: { enabled: true },
-    });
-  });
-
-  it("does not touch the registry when config.modules.vehicles is unchanged", async () => {
-    mockPrisma.businessMember.findFirst.mockResolvedValue(membership(config({ vehicles: true })));
-    mockPrisma.business.update.mockResolvedValue({ id: "b1" });
-    const app = await buildApp();
-    apps.push(app);
-    const res = await put(app, config({ vehicles: true }));
+    const res = await put(app, { ...config(), modules: { vehicles: true } });
     expect(res.statusCode).toBe(200);
     expect(mockPrisma.businessModule.upsert).not.toHaveBeenCalled();
-    expect(mockPrisma.business.update).toHaveBeenCalledOnce();
+    const stored = mockPrisma.business.update.mock.calls[0][0].data.config as Record<string, unknown>;
+    expect(stored.modules).toBeUndefined();
   });
 });
 

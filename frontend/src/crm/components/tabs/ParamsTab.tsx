@@ -95,15 +95,6 @@ export default function ParamsTab({ business, onUpdated }: {
             placeholder="Europe/Kyiv"
           />
         </div>
-        <label className="mt-4 flex items-center gap-2 text-sm">
-          <input
-            type="checkbox"
-            checked={config.modules.vehicles}
-            onChange={(e) => change({ ...config, modules: { vehicles: e.target.checked } })}
-            className="h-4 w-4 rounded border-slate-300"
-          />
-          Vehicles module
-        </label>
       </section>
 
       <section>

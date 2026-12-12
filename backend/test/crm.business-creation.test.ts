@@ -111,7 +111,7 @@ describe("POST /api/businesses (template-based creation)", () => {
       userId: "u1",
       industry: "beauty_salon",
       planId: "default",
-      config: expect.objectContaining({ timezone: "Europe/Kyiv", modules: { vehicles: false } }),
+      config: expect.objectContaining({ timezone: "Europe/Kyiv" }),
     });
     // module rows come from the template defaults, not an inline list
     expect(createData).not.toHaveProperty("businessModules");

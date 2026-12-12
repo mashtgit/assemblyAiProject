@@ -10,7 +10,15 @@ type AppointmentFilters = { from?: string; to?: string; employeeId?: string; sta
 
 export default function AppointmentsTab({ business }: { business: Business }) {
   const timeZone = business.config.timezone;
-  const vehiclesEnabled = business.config.modules.vehicles;
+  const [vehiclesEnabled, setVehiclesEnabled] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    crmApi.listModules(business.id)
+      .then((r) => { if (active) setVehiclesEnabled(r.modules.some((m) => m.key === "vehicles" && m.allowed)); })
+      .catch(() => { if (active) setVehiclesEnabled(false); });
+    return () => { active = false; };
+  }, [business.id]);
   const initialStatus = business.config.statuses.find((status) => status.kind === "active")?.key
     ?? business.config.statuses[0]?.key ?? "";
 

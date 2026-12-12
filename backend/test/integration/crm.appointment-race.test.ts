@@ -9,7 +9,9 @@ const backendDir = fileURLToPath(new URL("../../", import.meta.url));
 const prismaCli = fileURLToPath(new URL("../../node_modules/prisma/build/index.js", import.meta.url));
 
 const url = testDatabaseUrl();
-const describeWithDb = url ? describe : describe.skip;
+// This test drives the service layer, whose global Prisma client must point
+// at the same isolated DB — only the integration config sets that env.
+const describeWithDb = url && process.env.DATABASE_URL === url ? describe : describe.skip;
 
 describeWithDb("appointment double-booking race", () => {
   let prisma: PrismaClient;

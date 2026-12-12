@@ -23,6 +23,11 @@ const { mockPrisma } = vi.hoisted(() => ({
   },
 }));
 vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
+// create/updateAppointment serialize slot check+write in a transaction (advisory lock).
+Object.assign(mockPrisma, {
+  $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(mockPrisma)),
+  $executeRaw: vi.fn(async () => 1),
+});
 
 async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify();
@@ -86,6 +91,7 @@ function remove(app: FastifyInstance, id = "ap1", auth = true) {
 
 beforeEach(() => {
   for (const model of Object.values(mockPrisma)) {
+    if (typeof model !== "object") continue; // $transaction/$executeRaw are fns on the root mock
     for (const fn of Object.values(model)) (fn as { mockReset: () => void }).mockReset();
   }
 });

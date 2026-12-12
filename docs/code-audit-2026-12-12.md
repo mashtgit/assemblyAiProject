@@ -203,16 +203,14 @@ frontend audit already at 0 (fixed 2026-12-12, commit `ac71db7`).
   or delay `onClose` by ~1.2s to show it. Deletion is smaller.
 - **If we skip it:** Users get no confirmation either way; dead code stays.
 
-### 12. Unbounded list endpoints
-(`backend/src/crm/routes/contacts.routes.ts:22`, `employees.routes.ts:27`, `services.routes.ts:27`, `vehicles.routes.ts:52`)
+### 12. Unbounded list endpoints — VERIFIED ALREADY CAPPED (no fix needed)
 
-- **What this is:** Several tenant lists do `findMany` with no `take`.
-  (Journal caps at 200, treatments/repair-orders at 100, executor searches
-  at 100 — the pattern exists, just not everywhere.)
-- **Problem:** Fine at today's data sizes; a business with 10k contacts
-  gets a multi-MB payload and a frozen UI on every list load.
-- **Fix:** Add `take: 200` (same shape as journal) to the four routes.
-- **If we skip it:** Performance cliff arrives silently with data growth.
+- **Check:** every tenant list already carries a cap — contacts/employees/
+  services/vehicles `take: 100`, appointments `take: 500`, journal 200,
+  treatments/repair-orders 100, executor searches 100. The remaining
+  uncapped `findMany`s are per-user lists (own agents, own phone numbers)
+  and platform catalogs (TTS configs, gateway models, industries) that are
+  small by construction. Finding closed during the fix pass; no code change.
 
 ## 3. Nice to have
 
@@ -371,3 +369,34 @@ gate; `Agents.tsx` beyond the sampled regions; vendor SDK behavior
 DB query plans/index adequacy beyond constraints; load testing (none run);
 accessibility/mobile UX; history-wide secret scanning (no gitleaks run);
 the live voice call (owner manual step, already tracked).
+
+---
+
+## Fix status (2026-12-12, same day — owner directed "fix everything")
+
+| # | Status | Commit / note |
+|---|---|---|
+| 1 CSRF | ✅ fixed | `d22b3f0` — Origin allowlist in `onRequest` (before body parsing); tests in `security.headers.test.ts` |
+| 2 Double-booking race | ✅ fixed | `d6c46aa` — per-employee advisory lock in tx around check+write (create + update); integration race test (6 parallel → exactly 1). Seed gotcha found: `findConflict` reads config via BusinessMember — without a member row it never conflicts |
+| 3 idempotencyKey unwired | ✅ fixed | `fa98a9f` — bridge passes LLM tool-call `id`; runtime test pins it |
+| 4 Tabs not keyed | ✅ fixed | `064c1ad` — `key={businessId}` on all workspace tabs (latent: the Workspace null-loading gate already remounted on switch; keys align the documented invariant regardless) |
+| 5 performedAt TZ shift | ✅ fixed | `064c1ad` — `isoToLocalInputValue` + `zonedDateTimeToIso` round-trip in business tz, tests in `crm/time.test.ts` |
+| 6 appointmentId linking | ✅ fixed | `064c1ad` — optional appointment selects in Treatments/RepairOrders tabs |
+| 7 Dead outbox | ✅ removed | `efec562` — `outbox.ts` deleted (table stays, harmless), outbox tests removed, `recordActivity` now logs failures |
+| 8 Swallowed call writes | ✅ fixed | `efec562` — warn logs on the 3 fire-and-forget Call writes |
+| 9 Backend audit vulns | ⚠️ partial | `9e58441` — `ws` bumped, `google-auth-library` 9→10 (uuid/gaxios moderates gone), full suite green. Remaining 4 high are Prisma-internal (`effect`, `deepmerge-ts`, `@prisma/config`, `prisma`) and need a Prisma 6→7 major upgrade — deliberately not forced in this pass |
+| 10 Missing tests | ✅ fixed | `3928ff3` — wizard walk, vehicles page, treatment save flow, admin TemplatesPage publish flow |
+| 11 Dead saved banner | ✅ fixed | `4539415` — banner state deleted; panel test updated |
+| 12 Unbounded lists | ✅ verified already capped | contacts/employees/services/vehicles `take: 100`, appointments 500, journal 200 — report corrected above |
+| 13 Session revocation | accepted | Stateless HMAC by design; `SESSION_TTL_SECONDS` env knob exists (default 7d) |
+| 14 No CSP | ✅ mitigated | `c13f21a` — report-only CSP + nosniff/referrer headers via Pages `_headers`; tighten to enforcing after reviewing reports |
+| 15 Grok stub | skipped (by design) | Provider stubs are the documented adapter architecture (`catalog.ts`); deletion is a cross-cutting refactor with no security/correctness gain |
+| 16 config.modules mirror | skipped (documented shortcut) | Removal touches the business-config contract + frontend validators; separate migration, not a drive-by |
+| 17 Tool-name duplication | ✅ guarded | `4539415` — panel test pins exactly the 9 registry names in order |
+| 18 ON UPDATE CASCADE | skipped (harmless) | Prisma default in an already-applied, checksum-locked migration; FK target ids never update |
+
+Full verification after fixes: backend 71 files/818 tests (+1 skipped by
+design in unit mode) — `npm test` green; integration 3 files/13 tests
+green (race test runs only under the integration config, which forces
+`DATABASE_URL=TEST_DATABASE_URL`); frontend 15 files/77 tests green;
+both builds exit 0.

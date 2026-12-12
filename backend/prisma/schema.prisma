@@ -402,7 +402,7 @@ model Vehicle {
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
   business     Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  contact      Contact       @relation(fields: [contactId], references: [id], onDelete: Restrict)
+  contact      Contact       @relation(fields: [businessId, contactId], references: [businessId, id], onDelete: Restrict)
   appointments Appointment[]
   repairOrders RepairOrder[]
 
@@ -426,10 +426,10 @@ model Appointment {
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
   business   Business  @relation(fields: [businessId], references: [id], onDelete: Restrict)
-  contact    Contact   @relation(fields: [contactId], references: [id], onDelete: Restrict)
-  employee   Employee? @relation(fields: [employeeId], references: [id], onDelete: Restrict)
-  service    Service?  @relation(fields: [serviceId], references: [id], onDelete: Restrict)
-  vehicle    Vehicle?  @relation(fields: [vehicleId], references: [id], onDelete: Restrict)
+  contact    Contact   @relation(fields: [businessId, contactId], references: [businessId, id], onDelete: Restrict)
+  employee   Employee? @relation(fields: [businessId, employeeId], references: [businessId, id], onDelete: Restrict)
+  service    Service?  @relation(fields: [businessId, serviceId], references: [businessId, id], onDelete: Restrict)
+  vehicle    Vehicle?  @relation(fields: [businessId, vehicleId], references: [businessId, id], onDelete: Restrict)
   treatments   TreatmentRecord[]
   repairOrders RepairOrder[]
 

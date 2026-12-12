@@ -175,7 +175,7 @@ describe("executeCrmTool - trusted scope and delegation", () => {
       name: "Dana",
       phone: "+15551234567",
       note: null,
-    });
+    }, undefined);
   });
 
   it("ignores a businessId in the input that matches the trusted one", async () => {
@@ -214,7 +214,7 @@ describe("executeCrmTool - trusted scope and delegation", () => {
       source: "agent",
       status: "booked",
       endsAt: new Date("2026-12-12T10:30:00.000Z"),
-    }));
+    }), undefined);
   });
 
   it("maps a shared-service rejection to a denied result", async () => {
@@ -241,7 +241,7 @@ describe("executeCrmTool - trusted scope and delegation", () => {
       businessId: "b1",
       actor: { kind: "agent", id: "a1" },
       id: "ap1",
-    });
+    }, undefined);
   });
 
   it("reads vehicles scoped to the trusted business", async () => {

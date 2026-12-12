@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../../db/client.js";
 import { addDays, computeFreeSlots, zonedWallToUtc } from "../../appointments/slots.js";
 import { findConflict } from "../../appointments/service.js";
@@ -85,8 +86,9 @@ export async function createAppointment(input: {
   endsAt?: unknown;
   note?: unknown;
   config?: unknown;
-}): Promise<ServiceResult<AppointmentRow>> {
+}, tx?: Prisma.TransactionClient): Promise<ServiceResult<AppointmentRow>> {
   const { businessId, actor } = input;
+  const db = tx ?? prisma;
   const ctx = ctxFor(businessId, actor);
 
   const contactId = typeof input.contactId === "string" ? input.contactId.trim() : "";
@@ -135,7 +137,7 @@ export async function createAppointment(input: {
   }
 
   const note = typeof input.note === "string" ? input.note.trim() || null : null;
-  const appointment = await prisma.appointment.create({
+  const appointment = await db.appointment.create({
     data: {
       businessId, contactId, employeeId, serviceId, vehicleId, status,
       startsAt, endsAt, source: input.source ?? "manual", note,
@@ -145,7 +147,7 @@ export async function createAppointment(input: {
     businessId, eventType: "appointment.created", actorType: actor.kind, actorId: actor.id,
     entityType: "appointment", entityId: appointment.id,
     metadata: await journalMeta(businessId, appointment),
-  });
+  }, tx);
   return { ok: true, value: appointment };
 }
 
@@ -156,8 +158,9 @@ export async function updateAppointment(input: {
   id: string;
   fields: Record<string, unknown>;
   config?: unknown;
-}): Promise<ServiceResult<AppointmentRow>> {
+}, tx?: Prisma.TransactionClient): Promise<ServiceResult<AppointmentRow>> {
   const { businessId, actor, id, fields: body } = input;
+  const db = tx ?? prisma;
   const ctx = ctxFor(businessId, actor);
 
   const current = await prisma.appointment.findUnique({ where: { id, businessId } });
@@ -248,12 +251,12 @@ export async function updateAppointment(input: {
   }
 
   try {
-    const appointment = await prisma.appointment.update({ where: { id, businessId }, data });
+    const appointment = await db.appointment.update({ where: { id, businessId }, data });
     await recordActivity({
       businessId, eventType: "appointment.updated", actorType: actor.kind, actorId: actor.id,
       entityType: "appointment", entityId: appointment.id,
       metadata: await journalMeta(businessId, appointment),
-    });
+    }, tx);
     return { ok: true, value: appointment };
   } catch (e) {
     if ((e as { code?: string }).code === "P2025") {
@@ -268,21 +271,22 @@ export async function cancelAppointment(input: {
   businessId: string;
   actor: Actor;
   id: string;
-}): Promise<ServiceResult<AppointmentRow>> {
+}, tx?: Prisma.TransactionClient): Promise<ServiceResult<AppointmentRow>> {
   const { businessId, actor, id } = input;
+  const db = tx ?? prisma;
   const current = await prisma.appointment.findUnique({ where: { id, businessId } });
   if (!current) {
     return reject(404, "appointment not found");
   }
   try {
-    const appointment = await prisma.appointment.update({
+    const appointment = await db.appointment.update({
       where: { id, businessId }, data: { status: "cancelled" },
     });
     await recordActivity({
       businessId, eventType: "appointment.cancelled", actorType: actor.kind, actorId: actor.id,
       entityType: "appointment", entityId: appointment.id,
       metadata: await journalMeta(businessId, appointment),
-    });
+    }, tx);
     return { ok: true, value: appointment };
   } catch (e) {
     if ((e as { code?: string }).code === "P2025") {

@@ -29,9 +29,10 @@ export function sanitize(metadata: Record<string, unknown> | undefined): Record<
  * Best-effort journal write: a failed insert must never break (or roll back)
  * the mutation that produced the event, so errors are swallowed here.
  */
-export async function recordActivity(input: ActivityInput): Promise<void> {
+export async function recordActivity(input: ActivityInput, tx?: Prisma.TransactionClient): Promise<void> {
+  const db = tx ?? prisma;
   try {
-    await prisma.activity.create({
+    await db.activity.create({
       data: {
         businessId: input.businessId,
         eventType: input.eventType,

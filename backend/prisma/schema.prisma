@@ -220,6 +220,43 @@ model AgentToolExecution {
   @@index([businessId, createdAt])
   @@index([agentId])
 }
+
+// Durable dedupe for agent CRM mutations: one row per logical request.
+// A failed operation rolls the row back, so an explicit retry re-executes.
+model AgentIdempotencyKey {
+  id             String    @id @default(cuid())
+  principalType  String // agent
+  principalId    String
+  action         String // tool name
+  idempotencyKey String
+  requestHash    String // sha256 of the canonicalized payload
+  status         String // pending | completed
+  result         Json?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+
+  @@unique([principalType, principalId, action, idempotencyKey])
+  @@index([principalId])
+}
+
+// Outbox for external side effects (Twilio/SMS/email): enqueued in the same
+// transaction as the mutation, delivered best-effort — exactly-once is NOT
+// guaranteed; rely on provider idempotency where supported.
+model OutboxEvent {
+  id            String    @id @default(cuid())
+  businessId    String?
+  topic         String
+  payload       Json
+  status        String    @default("pending") // pending | delivered
+  attempts      Int       @default(0)
+  nextAttemptAt DateTime  @default(now())
+  lastError     String?
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  business      Business? @relation(fields: [businessId], references: [id], onDelete: SetNull)
+
+  @@index([status, nextAttemptAt])
+}
 model Call {
   id                String   @id @default(cuid())
   userId            String
@@ -286,6 +323,7 @@ model Business {
   repairOrders      RepairOrder[]
   activities        Activity[]
   agentToolExecutions AgentToolExecution[]
+  outboxEvents        OutboxEvent[]
 
   @@index([userId])
   @@index([planId])

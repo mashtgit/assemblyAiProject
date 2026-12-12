@@ -9,6 +9,7 @@ import {
   updateAppointment,
 } from "../../services/appointments.js";
 import { createContact } from "../../services/contacts.js";
+import { IdempotencyConflictError, withIdempotency } from "../../services/idempotency.js";
 import type { ServiceError } from "../../services/service-result.js";
 import { ModuleAccessDenied, requireModuleAccess } from "../../services/policy.js";
 import { CRM_TOOL_ACTIONS, CRM_TOOL_MODULES, isCrmTool, type CrmToolName } from "./registry.js";
@@ -43,6 +44,29 @@ function strOrNull(raw: unknown): string | null {
 }
 
 /**
+ * Dedupe wrapper for mutating tools: with a key, the shared service runs at
+ * most once per (principal, action, key, payload); a replay returns the
+ * stored result with `idempotent: true`. Without a key the call is unchanged.
+ * Identity/scope pre-checks stay outside and re-run against current state.
+ */
+async function withKey(
+  ctx: AgentRuntimeContext,
+  action: string,
+  key: string | undefined,
+  input: Record<string, unknown>,
+  exec: (tx?: Prisma.TransactionClient) => Promise<CrmToolResult>,
+): Promise<CrmToolResult> {
+  if (!key) return exec();
+  try {
+    const { outcome, idempotent } = await withIdempotency(ctx, action, key, input, (tx) => exec(tx));
+    return idempotent ? { ...outcome, idempotent: true } : outcome;
+  } catch (e) {
+    if (e instanceof IdempotencyConflictError) return deny("idempotency_conflict");
+    throw e;
+  }
+}
+
+/**
  * Executes one LLM-requested CRM tool under the trusted runtime context.
  * Order: known tool -> no foreign scope in the input -> agent active and bound
  * to this exact business -> AgentPermission grant for this tool -> module gate
@@ -59,7 +83,7 @@ export async function executeCrmTool(
 
   let result: CrmToolResult;
   try {
-    result = await dispatch(ctx, toolName, input);
+    result = await dispatch(ctx, toolName, input, call.idempotencyKey);
   } catch {
     result = deny("error");
   }
@@ -94,6 +118,7 @@ async function dispatch(
   ctx: AgentRuntimeContext,
   toolName: string,
   input: Record<string, unknown>,
+  idempotencyKey?: string,
 ): Promise<CrmToolResult> {
   if (!isCrmTool(toolName)) return deny("unknown_tool");
   const tool: CrmToolName = toolName;
@@ -163,11 +188,13 @@ async function dispatch(
     }
 
     case "create_contact": {
-      const created = await createContact({
-        businessId, actor, name: input.name, phone: input.phone, note: input.note ?? null,
+      return withKey(ctx, tool, idempotencyKey, input, async (tx) => {
+        const created = await createContact({
+          businessId, actor, name: input.name, phone: input.phone, note: input.note ?? null,
+        }, tx);
+        if (!created.ok) return serviceDeny(created.error);
+        return { ok: true, data: { contact: created.value } };
       });
-      if (!created.ok) return serviceDeny(created.error);
-      return { ok: true, data: { contact: created.value } };
     }
 
     case "list_services": {
@@ -206,17 +233,19 @@ async function dispatch(
       if (input.endsAt !== undefined && !endsAt) return deny("invalid_range");
       endsAt ??= new Date(startsAt.getTime() + (service?.durationMinutes ?? 30) * 60_000);
 
-      const created = await createAppointment({
-        businessId, actor, contactId,
-        employeeId: strOrNull(input.employeeId),
-        serviceId,
-        vehicleId: strOrNull(input.vehicleId),
-        status: typeof input.status === "string" && input.status ? input.status : "booked",
-        startsAt, endsAt, source: "agent",
-        note: typeof input.note === "string" ? input.note : null,
+      return withKey(ctx, tool, idempotencyKey, input, async (tx) => {
+        const created = await createAppointment({
+          businessId, actor, contactId,
+          employeeId: strOrNull(input.employeeId),
+          serviceId,
+          vehicleId: strOrNull(input.vehicleId),
+          status: typeof input.status === "string" && input.status ? input.status : "booked",
+          startsAt, endsAt, source: "agent",
+          note: typeof input.note === "string" ? input.note : null,
+        }, tx);
+        if (!created.ok) return serviceDeny(created.error);
+        return { ok: true, data: { appointment: created.value } };
       });
-      if (!created.ok) return serviceDeny(created.error);
-      return { ok: true, data: { appointment: created.value } };
     }
 
     case "reschedule_appointment": {
@@ -232,12 +261,14 @@ async function dispatch(
       if (input.endsAt !== undefined && !endsAt) return deny("invalid_range");
       endsAt ??= new Date(startsAt.getTime() + (current.endsAt.getTime() - current.startsAt.getTime()));
 
-      const updated = await updateAppointment({
-        businessId, actor, id: appointmentId!,
-        fields: { startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString() },
+      return withKey(ctx, tool, idempotencyKey, input, async (tx) => {
+        const updated = await updateAppointment({
+          businessId, actor, id: appointmentId!,
+          fields: { startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString() },
+        }, tx);
+        if (!updated.ok) return serviceDeny(updated.error);
+        return { ok: true, data: { appointment: updated.value } };
       });
-      if (!updated.ok) return serviceDeny(updated.error);
-      return { ok: true, data: { appointment: updated.value } };
     }
 
     case "cancel_appointment": {
@@ -247,9 +278,11 @@ async function dispatch(
         : null;
       if (!current) return deny("not_found");
 
-      const cancelled = await cancelAppointment({ businessId, actor, id: appointmentId! });
-      if (!cancelled.ok) return serviceDeny(cancelled.error);
-      return { ok: true, data: { appointment: cancelled.value } };
+      return withKey(ctx, tool, idempotencyKey, input, async (tx) => {
+        const cancelled = await cancelAppointment({ businessId, actor, id: appointmentId! }, tx);
+        if (!cancelled.ok) return serviceDeny(cancelled.error);
+        return { ok: true, data: { appointment: cancelled.value } };
+      });
     }
 
     case "get_vehicle": {

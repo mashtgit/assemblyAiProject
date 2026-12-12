@@ -7,7 +7,7 @@ import type { BusinessConfig } from "./types";
 // Canonical CRM API contract (v1). The JSON block below is the committed
 // snapshot: update it only together with an intentional, recorded contract delta.
 const snapshotPath = fileURLToPath(
-  new URL("../../../docs/crm-api-contract-v1.md", import.meta.url),
+  new URL("../../docs/crm-api-contract-v1.md", import.meta.url),
 );
 
 function loadSnapshot(): Record<string, string> {

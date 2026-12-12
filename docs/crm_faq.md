@@ -6,11 +6,6 @@
 > (после программы crm-modernization-v2, backlog-closure и аудита).
 >
 > Сопутствующие документы:
-> - `docs/crm-final-report.md` — финальный отчёт программы (§14 спеки)
-> - `docs/crm-rollout-and-recovery.md` — деплой/откат/бэкапы/репетиции
-> - `docs/crm-api-contract-v1.md` — машинно проверяемый контракт API (38 путей)
-> - `docs/code-audit-2026-12-12.md` — аудит качества/безопасности и статус фиксов
-> - `docs/crm-verification-2026-12-09.md` — гейты G1–G8, baseline программы
 > - План программы (вне репозитория): `C:\Users\gel\.opencode\plan\2026-12-09_crm-modernization-final-plan-v2.md`;
 >   план backlog-closure: там же `2026-12-12_crm-backlog-closure.md`;
 >   ledger решений: `.superpowers/sdd/2026-12-09_crm-modernization-final-plan-v2/progress.md`

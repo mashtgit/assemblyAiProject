@@ -41,3 +41,6 @@ backend/voice-agent-example/
 
 # other
 skills-faq/
+
+# local-only documentation (kept out of git; API contract snapshot lives in frontend/docs/)
+/docs/

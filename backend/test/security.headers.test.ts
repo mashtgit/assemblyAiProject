@@ -12,6 +12,7 @@ async function buildApp(max = 3, frontendUrl = "https://callmax.pages.dev"): Pro
   await registerSecurity(app, { max, timeWindow: "1 minute", frontendUrl });
   app.get("/ping", async () => ({ ok: true }));
   app.post("/ping", async () => ({ ok: true }));
+  // (CSP report route is registered by registerSecurity itself)
   app.post("/twilio/voice", async () => ({ ok: true }));
   app.get("/media-stream", async () => ({ ok: true }));
   return app;
@@ -102,6 +103,18 @@ describe("security headers + rate-limit", () => {
     apps.push(app);
     const res = await app.inject({ method: "GET", url: "/ping", headers: { origin: "https://evil.example.com" } });
     expect(res.statusCode).toBe(200);
+  });
+
+  it("accepts CSP reports without auth (browser collector endpoint)", async () => {
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST",
+      url: "/csp-report",
+      headers: { "content-type": "application/csp-report", origin: "https://callmax.pages.dev" },
+      payload: JSON.stringify({ "csp-report": { "document-uri": "https://callmax.pages.dev/", "violated-directive": "script-src" } }),
+    });
+    expect(res.statusCode).toBe(204);
   });
 
   it("does not 429 Twilio/WS routes even after burst", async () => {

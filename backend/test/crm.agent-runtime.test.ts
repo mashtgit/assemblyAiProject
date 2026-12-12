@@ -176,6 +176,18 @@ describe("bridge CRM tool wiring", () => {
     await vi.waitFor(() => expect(ctx.ttsSpeaks.some((s) => s === "I found Dana.")).toBe(true));
   });
 
+  it("passes no idempotency key when the provider omitted the tool-call id", async () => {
+    const executeCrmTool = vi.fn(async () => ({ ok: true, data: {} }));
+    const ctx = baseDeps({ executeCrmTool } as Partial<BridgeDeps>);
+    ctx.rounds.push([
+      { type: "tool_call", id: "", name: "list_contacts", args: JSON.stringify({ q: "Dana" }) },
+    ]);
+    ctx.rounds.push([{ type: "text", text: "Done." }, { type: "done" }]);
+    await driveTurn(ctx, "who is Dana?");
+    await vi.waitFor(() => expect(executeCrmTool).toHaveBeenCalled());
+    expect(executeCrmTool.mock.calls[0][1].idempotencyKey).toBeUndefined();
+  });
+
   it("does not expose CRM tools when no executor is wired", async () => {
     const ctx = baseDeps();
     ctx.rounds.push([{ type: "text", text: "Hi." }, { type: "done" }]);

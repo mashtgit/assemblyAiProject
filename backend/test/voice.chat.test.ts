@@ -70,6 +70,21 @@ describe("streamChat", () => {
     });
   });
 
+  it("yields an empty id (never the tool name) when the provider omits tool-call ids", async () => {
+    const sse = [
+      'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"name":"create_contact","arguments":"{}"}}]}}]}\r\n\r\n',
+      "data: [DONE]\r\n\r\n",
+    ].join("");
+    globalThis.fetch = vi.fn(async () => new Response(streamBody([sse]))) as unknown as typeof fetch;
+    const events = await collect(streamChat({
+      llm: gateway,
+      messages: [{ role: "user", content: "hi" }],
+      tools: [{ type: "function" }],
+      signal: new AbortController().signal,
+    }));
+    expect(events).toContainEqual({ type: "tool_call", id: "", name: "create_contact", args: "{}" });
+  });
+
   it("uses Bearer auth for a custom OpenAI-compatible provider", async () => {
     let authorization = "";
     globalThis.fetch = vi.fn(async (_url: string | URL | Request, init?: RequestInit) => {

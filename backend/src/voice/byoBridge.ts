@@ -641,7 +641,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
           toolResult = deps.executeCrmTool && agent.agentId && agent.businessId
             ? await deps.executeCrmTool(
                 { agentId: agent.agentId, businessId: agent.businessId, callId: deps.callId, correlationId, principal: { kind: "agent", id: agent.agentId } },
-                { tool: pendingTool.name, input: toolInput, idempotencyKey: pendingTool.id },
+                { tool: pendingTool.name, input: toolInput, idempotencyKey: pendingTool.id || undefined },
               )
             : { ok: false, error: "unknown_tool" };
         } catch {

@@ -116,7 +116,10 @@ export async function* streamChat(opts: StreamOpts): AsyncGenerator<LlmEvent> {
   }
 
   for (const call of calls.values()) {
-    if (call.name) yield { type: "tool_call", id: call.id || call.name, name: call.name, args: call.args || "{}" };
+    // Never fall back to the tool NAME as the id: the bridge forwards it as
+    // the idempotency key, and a name-scoped key would block the agent's
+    // second mutation of the same tool forever (hash mismatch).
+    if (call.name) yield { type: "tool_call", id: call.id || "", name: call.name, args: call.args || "{}" };
   }
   yield { type: "done" };
 }

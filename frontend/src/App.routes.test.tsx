@@ -183,6 +183,74 @@ describe("module navigation", () => {
   });
 });
 
+describe("industry module pages", () => {
+  function crmFns() {
+    return h.crmProxy as unknown as Record<string, ReturnType<typeof vi.fn>>;
+  }
+
+  it("renders the treatments page for a beauty business when the module is allowed", async () => {
+    const crm = crmFns();
+    crm.listModules.mockResolvedValue({
+      modules: [
+        { key: "contacts", label: "Contacts", allowed: true, reason: "allowed" },
+        { key: "treatments", label: "Treatments", allowed: true, reason: "allowed" },
+      ],
+    });
+    crm.listTreatments.mockResolvedValue({
+      treatments: [{
+        id: "tr1", businessId: "b1", contactId: "c1", appointmentId: null,
+        employeeId: null, serviceId: null, notes: "Haircut done",
+        performedAt: "2026-12-10T10:00:00.000Z",
+        createdAt: "2026-12-10T10:00:00.000Z", updatedAt: "2026-12-10T10:00:00.000Z",
+      }],
+    });
+    crm.listEmployees.mockResolvedValue({ employees: [] });
+    crm.listServices.mockResolvedValue({ services: [] });
+    renderAt("/businesses/b1/crm/treatments");
+    expect(await screen.findByText(/Haircut done/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Treatments" }).getAttribute("href")).toBe(
+      "/businesses/b1/crm/treatments",
+    );
+  });
+
+  it("does not link treatments in nav when the module is denied", async () => {
+    const crm = crmFns();
+    crm.listModules.mockResolvedValue({
+      modules: [
+        { key: "contacts", label: "Contacts", allowed: true, reason: "allowed" },
+        { key: "treatments", label: "Treatments", allowed: false, reason: "not_in_plan" },
+      ],
+    });
+    renderAt("/businesses/b1/crm");
+    expect(await screen.findByRole("link", { name: "Contacts" })).toBeTruthy();
+    expect(screen.queryByRole("link", { name: "Treatments" })).toBeNull();
+  });
+
+  it("renders the repair-orders page for an auto business", async () => {
+    const crm = crmFns();
+    crm.listModules.mockResolvedValue({
+      modules: [
+        { key: "contacts", label: "Contacts", allowed: true, reason: "allowed" },
+        { key: "repair_orders", label: "Repair orders", allowed: true, reason: "allowed" },
+      ],
+    });
+    crm.listRepairOrders.mockResolvedValue({
+      repairOrders: [{
+        id: "ro1", businessId: "b2", contactId: "c2", vehicleId: "v1",
+        appointmentId: null, number: "WO-101", status: "open",
+        complaint: "Brakes noise", workSummary: null,
+        createdAt: "2026-12-11T09:00:00.000Z", updatedAt: "2026-12-11T09:00:00.000Z",
+      }],
+    });
+    crm.listVehicles.mockResolvedValue({ vehicles: [] });
+    renderAt("/businesses/b2/crm/repair-orders");
+    expect(await screen.findByText(/WO-101/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Repair orders" }).getAttribute("href")).toBe(
+      "/businesses/b2/crm/repair-orders",
+    );
+  });
+});
+
 describe("platform admin guard", () => {
   it("denies /admin to an ordinary user without an admin token", async () => {
     renderAt("/admin");

@@ -5,13 +5,14 @@ Machine-checked by `frontend/src/crm/api.contract.test.ts`: the JSON block below
 is parsed by the test, so **edit it only together with an intentional,
 recorded contract delta** (and note the delta in this file).
 
-- 30 `crmApi` methods ↔ 30 backend paths (1:1; backend routes are registered
+- 38 `crmApi` methods ↔ 38 backend paths (1:1; backend routes are registered
   under `/api/businesses…` in `backend/src/crm/routes/*`, `…/appointments|slots`
   in `backend/src/appointments/routes.ts`, `…/treatments|repair-orders` in
-  `backend/src/crm/modules/*` — the last two are backend-only, see deltas below).
+  `backend/src/crm/modules/*`).
 - Paths are the exact strings the contract test produces with fixed fixtures
   (`businessId=b1`, `agentId=a1`, `contactId=c1/ct1`, `employeeId=e1`,
-  `serviceId=s1`, `vehicleId=v1`, `appointmentId=ap1`).
+  `serviceId=s1`, `vehicleId=v1`, `treatmentId=tr1`, `repairOrderId=ro1`,
+  `appointmentId=ap1`).
 
 ```json
 {
@@ -39,6 +40,14 @@ recorded contract delta** (and note the delta in this file).
   "createVehicle": "POST /api/businesses/b1/vehicles",
   "updateVehicle": "PUT /api/businesses/b1/vehicles/v1",
   "deleteVehicle": "DELETE /api/businesses/b1/vehicles/v1",
+  "listTreatments": "GET /api/businesses/b1/treatments?contactId=ct1",
+  "createTreatment": "POST /api/businesses/b1/treatments",
+  "updateTreatment": "PUT /api/businesses/b1/treatments/tr1",
+  "deleteTreatment": "DELETE /api/businesses/b1/treatments/tr1",
+  "listRepairOrders": "GET /api/businesses/b1/repair-orders?contactId=ct1",
+  "createRepairOrder": "POST /api/businesses/b1/repair-orders",
+  "updateRepairOrder": "PUT /api/businesses/b1/repair-orders/ro1",
+  "deleteRepairOrder": "DELETE /api/businesses/b1/repair-orders/ro1",
   "listAppointments": "GET /api/businesses/b1/appointments?status=booked",
   "createAppointment": "POST /api/businesses/b1/appointments",
   "updateAppointment": "PUT /api/businesses/b1/appointments/ap1",
@@ -77,3 +86,8 @@ recorded contract delta** (and note the delta in this file).
   `PUT|DELETE /api/businesses/:businessId/repair-orders/:id`.
   `/api/admin/*` and agent-permissions paths also remain outside this contract by
   design (see deltas above). No contract paths were added or removed in Task 12.
+- 12.12.2026 — **+8 industry methods (Task B, backlog closure)**: the backend-only
+  treatments/repair-orders CRUD from the Task 7 delta above gained `crmApi` methods
+  (`listTreatments`/`createTreatment`/`updateTreatment`/`deleteTreatment`,
+  `listRepairOrders`/`createRepairOrder`/`updateRepairOrder`/`deleteRepairOrder`)
+  together with workspace pages; count 30→38. No existing path changed.

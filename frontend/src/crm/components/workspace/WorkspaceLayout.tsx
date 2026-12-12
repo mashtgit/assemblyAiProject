@@ -3,14 +3,15 @@ import { NavLink, useLocation, useNavigate } from "react-router-dom";
 import { crmApi, industryLabel } from "../../api";
 import type { Business } from "../../types";
 
-// Module keys that have a workspace page. Industry-specific modules
-// (vehicles/treatments/repair_orders) have no page yet and appear on the
-// Enabled modules page instead.
+// Module keys that have a workspace page (path segment after /crm/).
 const MODULE_PATHS: Record<string, string> = {
   contacts: "contacts",
   staff: "staff",
   services: "services",
+  vehicles: "vehicles",
   appointments: "appointments",
+  treatments: "treatments",
+  repair_orders: "repair-orders",
   journal: "journal",
 };
 

@@ -8,6 +8,9 @@ import AppointmentsTab from "../components/tabs/AppointmentsTab";
 import ContactsTab from "../components/tabs/ContactsTab";
 import JournalTab from "../components/tabs/JournalTab";
 import ParamsTab from "../components/tabs/ParamsTab";
+import RepairOrdersTab from "../components/tabs/RepairOrdersTab";
+import TreatmentsTab from "../components/tabs/TreatmentsTab";
+import VehiclesTab from "../components/tabs/VehiclesTab";
 import { EmployeesSection, ServicesSection } from "../components/tabs/StaffTab";
 import type { Business } from "../types";
 
@@ -50,6 +53,9 @@ export default function Workspace() {
         <Route path="staff" element={<EmployeesSection businessId={businessId} />} />
         <Route path="services" element={<ServicesSection businessId={businessId} />} />
         <Route path="appointments" element={<AppointmentsTab key={businessId} business={business} />} />
+        <Route path="vehicles" element={<VehiclesTab business={business} />} />
+        <Route path="treatments" element={<TreatmentsTab business={business} />} />
+        <Route path="repair-orders" element={<RepairOrdersTab business={business} />} />
         <Route path="journal" element={<JournalTab business={business} />} />
         <Route path="settings" element={<ParamsTab business={business} onUpdated={updateBusiness} />} />
         <Route path="modules" element={<ModulesPanel businessId={businessId} />} />

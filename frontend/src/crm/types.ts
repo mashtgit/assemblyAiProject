@@ -58,6 +58,33 @@ export interface Vehicle {
   updatedAt: string;
 }
 
+export interface TreatmentRecord {
+  id: string;
+  businessId: string;
+  contactId: string;
+  appointmentId: string | null;
+  employeeId: string | null;
+  serviceId: string | null;
+  notes: string | null;
+  performedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RepairOrder {
+  id: string;
+  businessId: string;
+  contactId: string;
+  vehicleId: string;
+  appointmentId: string | null;
+  number: string;
+  status: string;
+  complaint: string | null;
+  workSummary: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface Appointment {
   id: string;
   businessId: string;

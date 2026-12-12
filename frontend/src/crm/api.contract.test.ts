@@ -68,6 +68,16 @@ async function invokeAll(): Promise<void> {
   );
   await call("updateVehicle", () => crmApi.updateVehicle("b1", "v1", { make: "M" }));
   await call("deleteVehicle", () => crmApi.deleteVehicle("b1", "v1"));
+  await call("listTreatments", () => crmApi.listTreatments("b1", "ct1"));
+  await call("createTreatment", () => crmApi.createTreatment("b1", { contactId: "ct1" }));
+  await call("updateTreatment", () => crmApi.updateTreatment("b1", "tr1", { notes: "n" }));
+  await call("deleteTreatment", () => crmApi.deleteTreatment("b1", "tr1"));
+  await call("listRepairOrders", () => crmApi.listRepairOrders("b1", "ct1"));
+  await call("createRepairOrder", () =>
+    crmApi.createRepairOrder("b1", { contactId: "ct1", vehicleId: "v1", number: "N1" }),
+  );
+  await call("updateRepairOrder", () => crmApi.updateRepairOrder("b1", "ro1", { status: "done" }));
+  await call("deleteRepairOrder", () => crmApi.deleteRepairOrder("b1", "ro1"));
   await call("listAppointments", () => crmApi.listAppointments("b1", { status: "booked" }));
   await call("createAppointment", () =>
     crmApi.createAppointment("b1", {
@@ -84,10 +94,10 @@ async function invokeAll(): Promise<void> {
 }
 
 describe("crmApi contract v1", () => {
-  it("exposes exactly the 30 committed method names", async () => {
+  it("exposes exactly the 38 committed method names", async () => {
     const snapshot = loadSnapshot();
     await invokeAll();
-    expect(Object.keys(snapshot)).toHaveLength(30);
+    expect(Object.keys(snapshot)).toHaveLength(38);
     expect(Object.keys(crmApi).sort()).toEqual(Object.keys(snapshot).sort());
   });
 

@@ -286,6 +286,81 @@ describe("industry module pages", () => {
     renderAt("/businesses/b1/crm/treatments");
     expect(await screen.findByLabelText("Treatment appointment")).toBeTruthy();
   });
+
+  it("renders the vehicles page with the business fleet", async () => {
+    const crm = crmFns();
+    crm.listModules.mockResolvedValue({
+      modules: [{ key: "vehicles", label: "Vehicles", allowed: true, reason: "allowed" }],
+    });
+    crm.listVehicles.mockResolvedValue({
+      vehicles: [{
+        id: "v1", businessId: "b1", contactId: "c1", make: "Kia", model: "Rio",
+        plate: "A123BC", createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z",
+      }],
+    });
+    renderAt("/businesses/b1/crm/vehicles");
+    expect(await screen.findByText(/Kia Rio/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: "Vehicles" }).getAttribute("href")).toBe(
+      "/businesses/b1/crm/vehicles",
+    );
+  });
+
+  it("creates a treatment from the form", async () => {
+    const crm = crmFns();
+    crm.listModules.mockResolvedValue({
+      modules: [{ key: "treatments", label: "Treatments", allowed: true, reason: "allowed" }],
+    });
+    crm.listTreatments.mockResolvedValue({ treatments: [] });
+    crm.listEmployees.mockResolvedValue({ employees: [] });
+    crm.listServices.mockResolvedValue({ services: [] });
+    crm.listAppointments.mockResolvedValue({ appointments: [] });
+    crm.createTreatment.mockResolvedValue({
+      treatment: {
+        id: "tr9", businessId: "b1", contactId: "c1", appointmentId: null,
+        employeeId: null, serviceId: null, notes: "New note", performedAt: null,
+        createdAt: "2026-12-12T00:00:00.000Z", updatedAt: "2026-12-12T00:00:00.000Z",
+      },
+    });
+    renderAt("/businesses/b1/crm/treatments");
+    fireEvent.change(await screen.findByLabelText("Treatment contact"), { target: { value: "c1" } });
+    fireEvent.change(screen.getByLabelText("Treatment notes"), { target: { value: "New note" } });
+    fireEvent.click(screen.getByRole("button", { name: /add treatment/i }));
+    expect(await screen.findByText(/New note/)).toBeTruthy();
+    expect(crm.createTreatment).toHaveBeenCalledWith("b1", expect.objectContaining({
+      contactId: "c1", notes: "New note", performedAt: null,
+    }));
+  });
+});
+
+describe("create business wizard", () => {
+  it("walks industry → template → details → review and lands in the workspace", async () => {
+    const crm = h.crmProxy as unknown as Record<string, ReturnType<typeof vi.fn>>;
+    crm.listTemplates.mockResolvedValue({
+      templates: [{
+        id: "t1", key: "beauty-basic", name: "Beauty Basic", industryKey: "beauty_salon",
+        version: 1, versionId: "tv1",
+      }],
+    });
+    renderAt("/businesses/new");
+    fireEvent.click(await screen.findByLabelText(/beauty salon/i));
+    fireEvent.click(screen.getByRole("button", { name: /^continue$/i }));
+
+    fireEvent.click(await screen.findByLabelText(/beauty basic/i));
+    fireEvent.click(screen.getByRole("button", { name: /^continue$/i }));
+
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "My Salon" } });
+    fireEvent.click(screen.getByRole("button", { name: /^continue$/i }));
+
+    expect(await screen.findByText(/my salon/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /create business/i }));
+
+    expect(await screen.findByRole("heading", { name: "Alpha Spa" })).toBeTruthy();
+    expect(crm.createBusiness).toHaveBeenCalledWith(expect.objectContaining({
+      name: "My Salon",
+      industry: "beauty_salon",
+      templateVersionId: "tv1",
+    }));
+  });
 });
 
 describe("platform admin guard", () => {

@@ -29,7 +29,6 @@ export default function AgentPermissionsPanel({
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const [saved, setSaved] = useState(false);
 
   useEffect(() => {
     let active = true;
@@ -56,7 +55,6 @@ export default function AgentPermissionsPanel({
     setError("");
     try {
       await api.updateAgentPermissions(agentId, CRM_TOOL_NAMES.filter((n) => selected.has(n)));
-      setSaved(true);
       onClose();
     } catch (e) {
       setError(String((e as Error).message));
@@ -73,7 +71,6 @@ export default function AgentPermissionsPanel({
       <p className="mb-3 text-sm text-slate-500">
         Tools this agent may use on its bound business. Unchecked tools are denied.
       </p>
-      {saved && <div className="mb-3 rounded-lg bg-emerald-50 p-3 text-sm text-emerald-700">Permissions saved</div>}
       {error && <div className="mb-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</div>}
       {loading ? (
         <p className="text-sm text-slate-400">Loading permissions...</p>

@@ -39,9 +39,21 @@ describe("AgentPermissionsPanel", () => {
     await screen.findByLabelText("list_contacts");
     fireEvent.click(screen.getByLabelText("create_contact"));
     fireEvent.click(screen.getByRole("button", { name: /save permissions/i }));
-    expect(await screen.findByText(/permissions saved/i)).toBeTruthy();
-    expect(mocked.updateAgentPermissions).toHaveBeenCalledWith("a1", ["list_contacts", "create_contact"]);
+    await vi.waitFor(() => expect(mocked.updateAgentPermissions).toHaveBeenCalledWith("a1", ["list_contacts", "create_contact"]));
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("renders exactly the 9 registry tool names in order", async () => {
+    mocked.getAgentPermissions.mockResolvedValue({ actions: [] });
+    render(<AgentPermissionsPanel agentId="a1" onClose={() => {}} />);
+    const expected = [
+      "get_business", "list_contacts", "create_contact", "list_services", "list_slots",
+      "create_appointment", "reschedule_appointment", "cancel_appointment", "get_vehicle",
+    ];
+    for (const name of expected) {
+      expect(await screen.findByLabelText(name)).toBeTruthy();
+    }
+    expect(document.querySelectorAll('input[type="checkbox"]')).toHaveLength(9);
   });
 
   it("shows an error state and no save form when loading fails", async () => {

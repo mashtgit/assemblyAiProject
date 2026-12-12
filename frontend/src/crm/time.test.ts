@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dayKey, formatSlotLabel, isoToLocalInputValue, zonedDateTimeToIso } from "./time";
+import { dayKey, formatSlotLabel, inputValueToIso, isoToLocalInputValue, zonedDateTimeToIso } from "./time";
 
 const KYIV = "Europe/Kyiv";
 
@@ -34,5 +34,20 @@ describe("isoToLocalInputValue", () => {
   it("round-trips with zonedDateTimeToIso without shifting the instant", () => {
     const iso = "2026-07-15T07:45:00.000Z";
     expect(zonedDateTimeToIso(isoToLocalInputValue(iso, KYIV), KYIV)).toBe(iso);
+  });
+});
+
+describe("inputValueToIso", () => {
+  it("preserves the exact instant (incl. seconds) when the input is unchanged", () => {
+    const original = "2026-07-15T07:45:30.000Z";
+    expect(inputValueToIso(isoToLocalInputValue(original, KYIV), KYIV, original)).toBe(original);
+  });
+
+  it("converts a changed input in the zone", () => {
+    expect(inputValueToIso("2026-07-15T11:00", KYIV, "2026-07-15T07:45:30.000Z")).toBe("2026-07-15T08:00:00.000Z");
+  });
+
+  it("returns null for an empty input", () => {
+    expect(inputValueToIso("", KYIV, "2026-07-15T07:45:30.000Z")).toBeNull();
   });
 });

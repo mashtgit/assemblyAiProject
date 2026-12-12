@@ -31,20 +31,32 @@ export default function RepairOrdersTab({ business }: { business: Business }) {
       crmApi.listRepairOrders(businessId),
       crmApi.listContacts(businessId, ""),
       crmApi.listVehicles(businessId),
-      crmApi.listAppointments(businessId),
     ])
-      .then(([o, c, v, a]) => {
+      .then(([o, c, v]) => {
         if (!active) return;
         setOrders(o.repairOrders);
         setContacts(c.contacts);
         setVehicles(v.vehicles);
-        setAppointments(a.appointments ?? []);
         setLoaded(true);
       })
       .catch((e) => { if (active) setError(String((e as Error).message)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [businessId]);
+
+  // Appointment options are auxiliary: filtered to the chosen contact and
+  // loaded separately so a failure here never blanks the whole tab.
+  useEffect(() => {
+    let active = true;
+    if (!draft.contactId) {
+      setAppointments([]);
+      return;
+    }
+    crmApi.listAppointments(businessId, { contactId: draft.contactId })
+      .then((r) => { if (active) setAppointments(r.appointments ?? []); })
+      .catch(() => { if (active) setAppointments([]); });
+    return () => { active = false; };
+  }, [businessId, draft.contactId]);
 
   const contactName = (id: string) => contacts.find((c) => c.id === id)?.name ?? id;
   const vehicleName = (id: string) => {

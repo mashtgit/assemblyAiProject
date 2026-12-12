@@ -53,6 +53,17 @@ export function isoToLocalInputValue(iso: string, timeZone: string): string {
   return `${value("year")}-${value("month")}-${value("day")}T${value("hour")}:${value("minute")}`;
 }
 
+/**
+ * datetime-local input value → ISO instant in the zone. When the value is
+ * unchanged from the original instant's wall time, the original instant is
+ * returned verbatim so seconds/milliseconds survive an edit round-trip.
+ */
+export function inputValueToIso(value: string, timeZone: string, originalIso?: string | null): string | null {
+  if (!value) return null;
+  if (originalIso && value === isoToLocalInputValue(originalIso, timeZone)) return originalIso;
+  return zonedDateTimeToIso(value, timeZone);
+}
+
 export function zonedDateTimeToIso(value: string, timeZone: string): string {
   const [date, time] = value.split("T");
   const [year, month, day] = date.split("-").map(Number);

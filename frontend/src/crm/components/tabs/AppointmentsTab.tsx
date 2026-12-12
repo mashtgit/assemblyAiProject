@@ -11,14 +11,6 @@ type AppointmentFilters = { from?: string; to?: string; employeeId?: string; sta
 export default function AppointmentsTab({ business }: { business: Business }) {
   const timeZone = business.config.timezone;
   const [vehiclesEnabled, setVehiclesEnabled] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    crmApi.listModules(business.id)
-      .then((r) => { if (active) setVehiclesEnabled(r.modules.some((m) => m.key === "vehicles" && m.allowed)); })
-      .catch(() => { if (active) setVehiclesEnabled(false); });
-    return () => { active = false; };
-  }, [business.id]);
   const initialStatus = business.config.statuses.find((status) => status.kind === "active")?.key
     ?? business.config.statuses[0]?.key ?? "";
 
@@ -63,27 +55,28 @@ export default function AppointmentsTab({ business }: { business: Business }) {
     setReferenceLoading(true);
     setReferenceLoaded(false);
     setReferenceError("");
-    const vehiclesRequest = vehiclesEnabled
-      ? crmApi.listVehicles(business.id)
-      : Promise.resolve({ vehicles: [] });
-    Promise.all([
-      crmApi.listContacts(business.id),
-      crmApi.listEmployees(business.id),
-      crmApi.listServices(business.id),
-      vehiclesRequest,
-    ])
-      .then(([contactResult, employeeResult, serviceResult, vehicleResult]) => {
-        if (!active) return;
-        setContacts(contactResult.contacts);
-        setEmployees(employeeResult.employees);
-        setServices(serviceResult.services);
-        setVehicles(vehicleResult.vehicles);
-        setReferenceLoaded(true);
-      })
+    (async () => {
+      const [contactResult, employeeResult, serviceResult, modulesResult] = await Promise.all([
+        crmApi.listContacts(business.id),
+        crmApi.listEmployees(business.id),
+        crmApi.listServices(business.id),
+        crmApi.listModules(business.id).catch(() => null),
+      ]);
+      if (!active) return;
+      const allowed = modulesResult?.modules.some((m) => m.key === "vehicles" && m.allowed) ?? false;
+      setVehiclesEnabled(allowed);
+      const vehicleResult = allowed ? await crmApi.listVehicles(business.id) : { vehicles: [] as Vehicle[] };
+      if (!active) return;
+      setContacts(contactResult.contacts);
+      setEmployees(employeeResult.employees);
+      setServices(serviceResult.services);
+      setVehicles(vehicleResult.vehicles);
+      setReferenceLoaded(true);
+    })()
       .catch((e) => { if (active) setReferenceError(String((e as Error).message)); })
       .finally(() => { if (active) setReferenceLoading(false); });
     return () => { active = false; };
-  }, [business.id, vehiclesEnabled]);
+  }, [business.id]);
 
   useEffect(() => {
     let active = true;

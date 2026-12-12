@@ -363,6 +363,66 @@ describe("industry module pages", () => {
       contactId: "c1", notes: "New note", performedAt: null,
     }));
   });
+
+  it("edits a treatment and preserves the exact performedAt instant when untouched", async () => {
+    const crm = crmFns();
+    crm.listModules.mockResolvedValue({
+      modules: [{ key: "treatments", label: "Treatments", allowed: true, reason: "allowed" }],
+    });
+    crm.listTreatments.mockResolvedValue({
+      treatments: [{
+        id: "tr1", businessId: "b1", contactId: "c1", appointmentId: null,
+        employeeId: null, serviceId: null, notes: "Old note",
+        performedAt: "2026-12-10T10:15:30.000Z",
+        createdAt: "2026-12-10T10:15:30.000Z", updatedAt: "2026-12-10T10:15:30.000Z",
+      }],
+    });
+    crm.listEmployees.mockResolvedValue({ employees: [] });
+    crm.listServices.mockResolvedValue({ services: [] });
+    crm.listAppointments.mockResolvedValue({ appointments: [] });
+    crm.updateTreatment.mockResolvedValue({
+      treatment: {
+        id: "tr1", businessId: "b1", contactId: "c1", appointmentId: null,
+        employeeId: null, serviceId: null, notes: "Edited note",
+        performedAt: "2026-12-10T10:15:30.000Z",
+        createdAt: "2026-12-10T10:15:30.000Z", updatedAt: "2026-12-10T10:15:30.000Z",
+      },
+    });
+    renderAt("/businesses/b1/crm/treatments");
+    fireEvent.click(await screen.findByRole("button", { name: /^edit$/i }));
+    const notes = await screen.findByLabelText("Treatment notes") as HTMLInputElement;
+    expect(notes.value).toBe("Old note");
+    fireEvent.change(notes, { target: { value: "Edited note" } });
+    fireEvent.click(screen.getByRole("button", { name: /save treatment/i }));
+    expect(await screen.findByText(/Edited note/)).toBeTruthy();
+    expect(crm.updateTreatment).toHaveBeenCalledWith("b1", "tr1", expect.objectContaining({
+      notes: "Edited note",
+      performedAt: "2026-12-10T10:15:30.000Z",
+    }));
+  });
+
+  it("shows the server error when a repair order number is duplicated", async () => {
+    const crm = crmFns();
+    crm.listModules.mockResolvedValue({
+      modules: [{ key: "repair_orders", label: "Repair orders", allowed: true, reason: "allowed" }],
+    });
+    crm.listRepairOrders.mockResolvedValue({ repairOrders: [] });
+    crm.listVehicles.mockResolvedValue({
+      vehicles: [{
+        id: "v1", businessId: "b2", contactId: "c2", make: "Kia", model: "Rio",
+        plate: null, createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z",
+      }],
+    });
+    crm.listAppointments.mockResolvedValue({ appointments: [] });
+    crm.createRepairOrder.mockRejectedValue(new Error("HTTP 409: repair order number already exists"));
+    renderAt("/businesses/b2/crm/repair-orders");
+    await screen.findByRole("option", { name: /Kia Rio/ });
+    fireEvent.change(screen.getByLabelText("Repair order contact"), { target: { value: "c2" } });
+    fireEvent.change(screen.getByLabelText("Repair order vehicle"), { target: { value: "v1" } });
+    fireEvent.change(screen.getByLabelText("Repair order number"), { target: { value: "WO-999" } });
+    fireEvent.click(screen.getByRole("button", { name: /add repair order/i }));
+    expect(await screen.findByText(/already exists/i)).toBeTruthy();
+  });
 });
 
 describe("create business wizard", () => {

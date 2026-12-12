@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { Button } from "../../../theme";
 import { crmApi } from "../../api";
-import { dayKey, formatSlotLabel, isoToLocalInputValue, zonedDateTimeToIso } from "../../time";
+import { dayKey, formatSlotLabel, inputValueToIso, isoToLocalInputValue } from "../../time";
 import type { Appointment, Business, Contact, Employee, Service, TreatmentRecord } from "../../types";
 
 const inputClass = "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm";
@@ -33,21 +33,33 @@ export default function TreatmentsTab({ business }: { business: Business }) {
       crmApi.listContacts(businessId, ""),
       crmApi.listEmployees(businessId),
       crmApi.listServices(businessId),
-      crmApi.listAppointments(businessId),
     ])
-      .then(([t, c, e, s, a]) => {
+      .then(([t, c, e, s]) => {
         if (!active) return;
         setTreatments(t.treatments);
         setContacts(c.contacts);
         setEmployees(e.employees);
         setServices(s.services);
-        setAppointments(a.appointments ?? []);
         setLoaded(true);
       })
       .catch((e) => { if (active) setError(String((e as Error).message)); })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [businessId]);
+
+  // Appointment options are auxiliary: filtered to the chosen contact and
+  // loaded separately so a failure here never blanks the whole tab.
+  useEffect(() => {
+    let active = true;
+    if (!draft.contactId) {
+      setAppointments([]);
+      return;
+    }
+    crmApi.listAppointments(businessId, { contactId: draft.contactId })
+      .then((r) => { if (active) setAppointments(r.appointments ?? []); })
+      .catch(() => { if (active) setAppointments([]); });
+    return () => { active = false; };
+  }, [businessId, draft.contactId]);
 
   const nameOf = (items: { id: string; name: string }[], id: string | null) =>
     id ? items.find((i) => i.id === id)?.name ?? id : null;
@@ -75,7 +87,7 @@ export default function TreatmentsTab({ business }: { business: Business }) {
       employeeId: draft.employeeId || null,
       serviceId: draft.serviceId || null,
       notes: draft.notes.trim() || null,
-      performedAt: draft.performedAt ? zonedDateTimeToIso(draft.performedAt, timeZone) : null,
+      performedAt: draft.performedAt ? inputValueToIso(draft.performedAt, timeZone, editing?.performedAt ?? null) : null,
     };
     try {
       const result = editing

@@ -35,6 +35,10 @@ describe("TemplatesPage", () => {
         lifecycle = "published";
         return { ok: true, status: 200, json: async () => ({ template: { id: "t1", lifecycle } }) };
       }
+      if (url.endsWith("/api/admin/templates/t1/archive") && method === "PATCH") {
+        lifecycle = "archived";
+        return { ok: true, status: 200, json: async () => ({ template: { id: "t1", lifecycle } }) };
+      }
       return { ok: false, status: 404, json: async () => ({ error: "not found" }) };
     });
     vi.stubGlobal("fetch", fetchMock);
@@ -50,5 +54,13 @@ describe("TemplatesPage", () => {
     expect((publishCall?.[1] as RequestInit | undefined)?.method).toBe("PATCH");
     const headers = (publishCall?.[1] as RequestInit | undefined)?.headers as Record<string, string>;
     expect(headers.authorization).toBe("Bearer test-admin-token");
+
+    fireEvent.click(await screen.findByRole("button", { name: /^archive$/i }));
+    expect(await screen.findByText(/archived/)).toBeTruthy();
+    const archiveCall = fetchMock.mock.calls.find(([u]) => String(u).endsWith("/api/admin/templates/t1/archive"));
+    expect(archiveCall).toBeTruthy();
+    expect((archiveCall?.[1] as RequestInit | undefined)?.method).toBe("PATCH");
+    expect(screen.queryByRole("button", { name: /^publish$/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /^archive$/i })).toBeNull();
   });
 });

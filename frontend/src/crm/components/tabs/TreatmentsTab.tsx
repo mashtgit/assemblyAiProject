@@ -2,17 +2,20 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { Button } from "../../../theme";
 import { crmApi } from "../../api";
-import type { Business, Contact, Employee, Service, TreatmentRecord } from "../../types";
+import { dayKey, formatSlotLabel, isoToLocalInputValue, zonedDateTimeToIso } from "../../time";
+import type { Appointment, Business, Contact, Employee, Service, TreatmentRecord } from "../../types";
 
 const inputClass = "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm";
-const emptyDraft = { contactId: "", employeeId: "", serviceId: "", notes: "", performedAt: "" };
+const emptyDraft = { contactId: "", appointmentId: "", employeeId: "", serviceId: "", notes: "", performedAt: "" };
 
 export default function TreatmentsTab({ business }: { business: Business }) {
   const businessId = business.id;
+  const timeZone = business.config.timezone;
   const [treatments, setTreatments] = useState<TreatmentRecord[]>([]);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [services, setServices] = useState<Service[]>([]);
+  const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -30,13 +33,15 @@ export default function TreatmentsTab({ business }: { business: Business }) {
       crmApi.listContacts(businessId, ""),
       crmApi.listEmployees(businessId),
       crmApi.listServices(businessId),
+      crmApi.listAppointments(businessId),
     ])
-      .then(([t, c, e, s]) => {
+      .then(([t, c, e, s, a]) => {
         if (!active) return;
         setTreatments(t.treatments);
         setContacts(c.contacts);
         setEmployees(e.employees);
         setServices(s.services);
+        setAppointments(a.appointments ?? []);
         setLoaded(true);
       })
       .catch((e) => { if (active) setError(String((e as Error).message)); })
@@ -51,10 +56,11 @@ export default function TreatmentsTab({ business }: { business: Business }) {
     setEditing(treatment);
     setDraft({
       contactId: treatment.contactId,
+      appointmentId: treatment.appointmentId ?? "",
       employeeId: treatment.employeeId ?? "",
       serviceId: treatment.serviceId ?? "",
       notes: treatment.notes ?? "",
-      performedAt: treatment.performedAt ? treatment.performedAt.slice(0, 16) : "",
+      performedAt: treatment.performedAt ? isoToLocalInputValue(treatment.performedAt, timeZone) : "",
     });
     setError("");
   }
@@ -65,10 +71,11 @@ export default function TreatmentsTab({ business }: { business: Business }) {
     setError("");
     const data = {
       contactId: draft.contactId,
+      appointmentId: draft.appointmentId || null,
       employeeId: draft.employeeId || null,
       serviceId: draft.serviceId || null,
       notes: draft.notes.trim() || null,
-      performedAt: draft.performedAt ? new Date(draft.performedAt).toISOString() : null,
+      performedAt: draft.performedAt ? zonedDateTimeToIso(draft.performedAt, timeZone) : null,
     };
     try {
       const result = editing
@@ -134,6 +141,10 @@ export default function TreatmentsTab({ business }: { business: Business }) {
         <select aria-label="Treatment contact" required value={draft.contactId} onChange={(e) => setDraft({ ...draft, contactId: e.target.value })} className={inputClass}>
           <option value="" disabled>Select contact</option>
           {contacts.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </select>
+        <select aria-label="Treatment appointment" value={draft.appointmentId} onChange={(e) => setDraft({ ...draft, appointmentId: e.target.value })} className={inputClass}>
+          <option value="">No appointment</option>
+          {appointments.map((a) => <option key={a.id} value={a.id}>{dayKey(a.startsAt, timeZone)} {formatSlotLabel(a.startsAt, timeZone)}</option>)}
         </select>
         <input aria-label="Treatment performed at" type="datetime-local" value={draft.performedAt} onChange={(e) => setDraft({ ...draft, performedAt: e.target.value })} className={inputClass} />
         <select aria-label="Treatment employee" value={draft.employeeId} onChange={(e) => setDraft({ ...draft, employeeId: e.target.value })} className={inputClass}>

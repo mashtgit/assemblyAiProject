@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dayKey, formatSlotLabel } from "./time";
+import { dayKey, formatSlotLabel, isoToLocalInputValue, zonedDateTimeToIso } from "./time";
 
 const KYIV = "Europe/Kyiv";
 
@@ -22,5 +22,17 @@ describe("formatSlotLabel", () => {
   it("uses the offset in effect on the Kyiv DST transition day", () => {
     expect(formatSlotLabel("2026-03-29T00:30:00.000Z", KYIV)).toBe("02:30");
     expect(formatSlotLabel("2026-03-29T01:30:00.000Z", KYIV)).toBe("04:30");
+  });
+});
+
+describe("isoToLocalInputValue", () => {
+  it("converts a UTC instant to the wall time in the zone (winter UTC+2, summer UTC+3)", () => {
+    expect(isoToLocalInputValue("2026-01-15T08:00:00.000Z", KYIV)).toBe("2026-01-15T10:00");
+    expect(isoToLocalInputValue("2026-07-15T07:00:00.000Z", KYIV)).toBe("2026-07-15T10:00");
+  });
+
+  it("round-trips with zonedDateTimeToIso without shifting the instant", () => {
+    const iso = "2026-07-15T07:45:00.000Z";
+    expect(zonedDateTimeToIso(isoToLocalInputValue(iso, KYIV), KYIV)).toBe(iso);
   });
 });

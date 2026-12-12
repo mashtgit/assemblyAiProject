@@ -48,17 +48,17 @@ export default function Workspace() {
   return (
     <WorkspaceLayout business={business} businesses={businesses}>
       <Routes>
-        <Route index element={<OverviewPanel business={business} businessCount={businesses.length} />} />
+        <Route index element={<OverviewPanel key={businessId} business={business} businessCount={businesses.length} />} />
         <Route path="contacts" element={<ContactsTab key={businessId} business={business} />} />
-        <Route path="staff" element={<EmployeesSection businessId={businessId} />} />
-        <Route path="services" element={<ServicesSection businessId={businessId} />} />
+        <Route path="staff" element={<EmployeesSection key={businessId} businessId={businessId} />} />
+        <Route path="services" element={<ServicesSection key={businessId} businessId={businessId} />} />
         <Route path="appointments" element={<AppointmentsTab key={businessId} business={business} />} />
-        <Route path="vehicles" element={<VehiclesTab business={business} />} />
-        <Route path="treatments" element={<TreatmentsTab business={business} />} />
-        <Route path="repair-orders" element={<RepairOrdersTab business={business} />} />
-        <Route path="journal" element={<JournalTab business={business} />} />
-        <Route path="settings" element={<ParamsTab business={business} onUpdated={updateBusiness} />} />
-        <Route path="modules" element={<ModulesPanel businessId={businessId} />} />
+        <Route path="vehicles" element={<VehiclesTab key={businessId} business={business} />} />
+        <Route path="treatments" element={<TreatmentsTab key={businessId} business={business} />} />
+        <Route path="repair-orders" element={<RepairOrdersTab key={businessId} business={business} />} />
+        <Route path="journal" element={<JournalTab key={businessId} business={business} />} />
+        <Route path="settings" element={<ParamsTab key={businessId} business={business} onUpdated={updateBusiness} />} />
+        <Route path="modules" element={<ModulesPanel key={businessId} businessId={businessId} />} />
         <Route path="*" element={<Navigate to="." replace />} />
       </Routes>
     </WorkspaceLayout>

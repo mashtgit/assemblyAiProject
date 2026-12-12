@@ -2,16 +2,19 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Pencil, Plus, Trash2 } from "lucide-react";
 import { Button } from "../../../theme";
 import { crmApi } from "../../api";
-import type { Business, Contact, RepairOrder, Vehicle } from "../../types";
+import { dayKey, formatSlotLabel } from "../../time";
+import type { Appointment, Business, Contact, RepairOrder, Vehicle } from "../../types";
 
 const inputClass = "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm";
-const emptyDraft = { contactId: "", vehicleId: "", number: "", status: "open", complaint: "", workSummary: "" };
+const emptyDraft = { contactId: "", vehicleId: "", appointmentId: "", number: "", status: "open", complaint: "", workSummary: "" };
 
 export default function RepairOrdersTab({ business }: { business: Business }) {
   const businessId = business.id;
+  const timeZone = business.config.timezone;
   const [orders, setOrders] = useState<RepairOrder[]>([]);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
+  const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -28,12 +31,14 @@ export default function RepairOrdersTab({ business }: { business: Business }) {
       crmApi.listRepairOrders(businessId),
       crmApi.listContacts(businessId, ""),
       crmApi.listVehicles(businessId),
+      crmApi.listAppointments(businessId),
     ])
-      .then(([o, c, v]) => {
+      .then(([o, c, v, a]) => {
         if (!active) return;
         setOrders(o.repairOrders);
         setContacts(c.contacts);
         setVehicles(v.vehicles);
+        setAppointments(a.appointments ?? []);
         setLoaded(true);
       })
       .catch((e) => { if (active) setError(String((e as Error).message)); })
@@ -52,6 +57,7 @@ export default function RepairOrdersTab({ business }: { business: Business }) {
     setDraft({
       contactId: order.contactId,
       vehicleId: order.vehicleId,
+      appointmentId: order.appointmentId ?? "",
       number: order.number,
       status: order.status,
       complaint: order.complaint ?? "",
@@ -67,6 +73,7 @@ export default function RepairOrdersTab({ business }: { business: Business }) {
     const data = {
       contactId: draft.contactId,
       vehicleId: draft.vehicleId,
+      appointmentId: draft.appointmentId || null,
       number: draft.number.trim(),
       status: draft.status.trim() || "open",
       complaint: draft.complaint.trim() || null,
@@ -135,6 +142,10 @@ export default function RepairOrdersTab({ business }: { business: Business }) {
         <select aria-label="Repair order vehicle" required value={draft.vehicleId} onChange={(e) => setDraft({ ...draft, vehicleId: e.target.value })} className={inputClass}>
           <option value="" disabled>Select vehicle</option>
           {vehicles.map((v) => <option key={v.id} value={v.id}>{v.make} {v.model}</option>)}
+        </select>
+        <select aria-label="Repair order appointment" value={draft.appointmentId} onChange={(e) => setDraft({ ...draft, appointmentId: e.target.value })} className={inputClass}>
+          <option value="">No appointment</option>
+          {appointments.map((a) => <option key={a.id} value={a.id}>{dayKey(a.startsAt, timeZone)} {formatSlotLabel(a.startsAt, timeZone)}</option>)}
         </select>
         <input aria-label="Repair order number" required maxLength={50} value={draft.number} onChange={(e) => setDraft({ ...draft, number: e.target.value })} className={inputClass} placeholder="Number" />
         <input aria-label="Repair order status" maxLength={30} value={draft.status} onChange={(e) => setDraft({ ...draft, status: e.target.value })} className={inputClass} placeholder="Status" />

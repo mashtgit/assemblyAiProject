@@ -249,6 +249,43 @@ describe("industry module pages", () => {
       "/businesses/b2/crm/repair-orders",
     );
   });
+
+  it("clears the treatment draft when switching business", async () => {
+    const crm = crmFns();
+    crm.listModules.mockResolvedValue({
+      modules: [
+        { key: "contacts", label: "Contacts", allowed: true, reason: "allowed" },
+        { key: "treatments", label: "Treatments", allowed: true, reason: "allowed" },
+      ],
+    });
+    crm.listTreatments.mockResolvedValue({ treatments: [] });
+    crm.listEmployees.mockResolvedValue({ employees: [] });
+    crm.listServices.mockResolvedValue({ services: [] });
+    crm.listAppointments.mockResolvedValue({ appointments: [] });
+    renderAt("/businesses/b1/crm/treatments");
+    const notes = await screen.findByLabelText("Treatment notes") as HTMLInputElement;
+    fireEvent.change(notes, { target: { value: "draft from Alpha" } });
+    expect(notes.value).toBe("draft from Alpha");
+
+    fireEvent.change(screen.getByLabelText("Switch business"), { target: { value: "b2" } });
+
+    await waitFor(() => expect((screen.getByLabelText("Treatment notes") as HTMLInputElement).value).toBe(""));
+  });
+
+  it("treatments form offers an optional appointment link", async () => {
+    const crm = crmFns();
+    crm.listModules.mockResolvedValue({
+      modules: [{ key: "treatments", label: "Treatments", allowed: true, reason: "allowed" }],
+    });
+    crm.listTreatments.mockResolvedValue({ treatments: [] });
+    crm.listEmployees.mockResolvedValue({ employees: [] });
+    crm.listServices.mockResolvedValue({ services: [] });
+    crm.listAppointments.mockResolvedValue({
+      appointments: [{ id: "ap1", startsAt: "2026-12-20T10:00:00.000Z" }],
+    });
+    renderAt("/businesses/b1/crm/treatments");
+    expect(await screen.findByLabelText("Treatment appointment")).toBeTruthy();
+  });
 });
 
 describe("platform admin guard", () => {

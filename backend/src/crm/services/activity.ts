@@ -28,10 +28,14 @@ export function sanitize(metadata: Record<string, unknown> | undefined): Record<
 /**
  * Best-effort journal write: a failed insert must never break (or roll back)
  * the mutation that produced the event, so errors are swallowed here.
+ * Inside a caller transaction the insert is confined to a savepoint: a DB-side
+ * failure aborts the transaction, and without the savepoint the caller's
+ * COMMIT silently becomes a ROLLBACK while the caller still reports success.
  */
 export async function recordActivity(input: ActivityInput, tx?: Prisma.TransactionClient): Promise<void> {
   const db = tx ?? prisma;
   try {
+    if (tx) await tx.$executeRawUnsafe("SAVEPOINT record_activity");
     await db.activity.create({
       data: {
         businessId: input.businessId,
@@ -43,7 +47,13 @@ export async function recordActivity(input: ActivityInput, tx?: Prisma.Transacti
         metadata: sanitize(input.metadata) as Prisma.InputJsonObject | undefined,
       },
     });
+    if (tx) await tx.$executeRawUnsafe("RELEASE SAVEPOINT record_activity");
   } catch (e) {
+    if (tx) {
+      try {
+        await tx.$executeRawUnsafe("ROLLBACK TO SAVEPOINT record_activity");
+      } catch { /* transaction already gone; the warning below is the record */ }
+    }
     // best-effort: losing a journal row beats losing the mutation — but never silently
     console.warn(JSON.stringify({
       event: "recordActivity_failed",

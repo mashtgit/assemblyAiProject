@@ -28,6 +28,7 @@ vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
 Object.assign(mockPrisma, {
   $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(mockPrisma)),
   $executeRaw: vi.fn(async () => 1),
+  $executeRawUnsafe: vi.fn(async () => 1),
 });
 
 async function buildApp(): Promise<FastifyInstance> {
@@ -95,6 +96,19 @@ describe("recordActivity", () => {
       businessId: "b1", eventType: "contact.created", actorType: "user", actorId: "u1",
       entityType: "contact", entityId: "c1",
     })).resolves.toBeUndefined();
+  });
+
+  it("confines a failed journal write to a savepoint when inside a caller transaction", async () => {
+    const tx = {
+      activity: { create: vi.fn().mockRejectedValue(new Error("journal insert failed")) },
+      $executeRawUnsafe: vi.fn(async () => 1),
+    };
+    await expect(recordActivity({
+      businessId: "b1", eventType: "appointment.created", actorType: "user", actorId: "u1",
+      entityType: "appointment", entityId: "ap1",
+    }, tx as never)).resolves.toBeUndefined();
+    const sqls = tx.$executeRawUnsafe.mock.calls.map((c: unknown[]) => String(c[0]));
+    expect(sqls).toEqual(["SAVEPOINT record_activity", "ROLLBACK TO SAVEPOINT record_activity"]);
   });
 });
 

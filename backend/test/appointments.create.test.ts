@@ -24,6 +24,7 @@ vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
 Object.assign(mockPrisma, {
   $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(mockPrisma)),
   $executeRaw: vi.fn(async () => 1),
+  $executeRawUnsafe: vi.fn(async () => 1),
 });
 
 async function buildApp(): Promise<FastifyInstance> {

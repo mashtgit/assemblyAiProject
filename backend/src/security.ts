@@ -24,10 +24,43 @@ export function shouldSkipRateLimit(url: string): boolean {
   );
 }
 
+function originAllowed(origin: string, frontendOrigin: { origin: string; isLocal: boolean }): boolean {
+  if (origin === frontendOrigin.origin) return true;
+  if (!frontendOrigin.isLocal) return false;
+  try {
+    const u = new URL(origin);
+    return u.protocol === "http:" && (u.hostname === "localhost" || u.hostname === "127.0.0.1");
+  } catch {
+    return false;
+  }
+}
+
 export async function registerSecurity(
   app: FastifyInstance,
-  opts?: { max?: number; timeWindow?: string },
+  opts?: { max?: number; timeWindow?: string; frontendUrl?: string },
 ): Promise<void> {
+  // CSRF: the session cookie is SameSite=None in prod (Pages ↔ Railway are
+  // different sites), so browsers attach it cross-site. CORS only stops
+  // reading responses, not sending simple (form) POSTs. Reject mutating
+  // requests whose Origin is present but not the frontend's. Requests with
+  // no Origin (curl, Twilio webhooks) are server-to-server and pass.
+  if (opts?.frontendUrl) {
+    let frontendOrigin: { origin: string; isLocal: boolean } | null = null;
+    try {
+      const u = new URL(opts.frontendUrl);
+      frontendOrigin = { origin: u.origin, isLocal: u.hostname === "localhost" || u.hostname === "127.0.0.1" };
+    } catch { /* unparsable frontendUrl: skip the check rather than lock everyone out */ }
+    if (frontendOrigin) {
+      const allowed = frontendOrigin;
+      app.addHook("onRequest", async (req, reply) => {
+        if (req.method === "GET" || req.method === "HEAD" || req.method === "OPTIONS") return;
+        const origin = req.headers.origin;
+        if (origin && !originAllowed(origin, allowed)) {
+          await reply.code(403).send({ error: "forbidden origin" });
+        }
+      });
+    }
+  }
   // ponytail: Pages (callmax.pages.dev) грузит <audio> с Railway — helmet по
   // умолчанию шлёт CORP same-origin и браузер блочит 200 OK (ERR_BLOCKED_BY_RESPONSE).
   // cross-origin чинит Play; остальное (куки-авторизация) не меняется.

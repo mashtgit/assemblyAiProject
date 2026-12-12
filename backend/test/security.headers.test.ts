@@ -9,8 +9,9 @@ import {
 
 async function buildApp(max = 3): Promise<FastifyInstance> {
   const app = Fastify();
-  await registerSecurity(app, { max, timeWindow: "1 minute" });
+  await registerSecurity(app, { max, timeWindow: "1 minute", frontendUrl: "https://callmax.pages.dev" });
   app.get("/ping", async () => ({ ok: true }));
+  app.post("/ping", async () => ({ ok: true }));
   app.post("/twilio/voice", async () => ({ ok: true }));
   app.get("/media-stream", async () => ({ ok: true }));
   return app;
@@ -58,6 +59,38 @@ describe("security headers + rate-limit", () => {
     expect(shouldSkipRateLimit("/media-stream?callId=1&agentId=2")).toBe(true);
     expect(shouldSkipRateLimit("/api/calls")).toBe(false);
     expect(shouldSkipRateLimit("/ping")).toBe(false);
+  });
+
+  it("rejects mutating requests from a foreign Origin (CSRF)", async () => {
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST",
+      url: "/ping",
+      headers: { origin: "https://evil.example.com", "content-type": "application/x-www-form-urlencoded" },
+      payload: "a=1",
+    });
+    expect(res.statusCode).toBe(403);
+  });
+
+  it("allows mutating requests from the frontend Origin and without any Origin", async () => {
+    const app = await buildApp();
+    apps.push(app);
+    const fromFrontend = await app.inject({
+      method: "POST",
+      url: "/ping",
+      headers: { origin: "https://callmax.pages.dev" },
+    });
+    expect(fromFrontend.statusCode).toBe(200);
+    const noOrigin = await app.inject({ method: "POST", url: "/ping" });
+    expect(noOrigin.statusCode).toBe(200);
+  });
+
+  it("does not block safe methods from foreign Origins", async () => {
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({ method: "GET", url: "/ping", headers: { origin: "https://evil.example.com" } });
+    expect(res.statusCode).toBe(200);
   });
 
   it("does not 429 Twilio/WS routes even after burst", async () => {

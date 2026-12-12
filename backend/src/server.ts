@@ -35,7 +35,7 @@ async function main() {
     credentials: true,
     methods: ["GET", "HEAD", "PUT", "PATCH", "POST", "DELETE", "OPTIONS"],
   });
-  await registerSecurity(app);
+  await registerSecurity(app, { frontendUrl: config.frontendUrl });
   await app.register(cookie);
   await app.register(formbody);
   await app.register(websocket, {

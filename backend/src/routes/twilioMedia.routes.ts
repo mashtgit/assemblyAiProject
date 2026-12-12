@@ -669,7 +669,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       app.log.info({ callId }, "Twilio ws closed");
       if (hookApi) hookApi.onClose();
       else if (callId && authenticatedStart) {
-        prisma.call.updateMany({ where: { id: callId, status: "in-progress" }, data: { status: "completed" } }).catch(() => {});
+        prisma.call.updateMany({ where: { id: callId, status: "in-progress" }, data: { status: "completed" } }).catch((e) => { app.log.warn({ callId, err: String(e) }, "call completion write failed"); });
       }
     });
 
@@ -835,7 +835,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
           }, 1500).unref?.();
         },
         onSttBegin(sessionId) {
-          prisma.call.update({ where: { id: callId }, data: { assemblySessionId: sessionId } }).catch(() => {});
+          prisma.call.update({ where: { id: callId }, data: { assemblySessionId: sessionId } }).catch((e) => { app.log.warn({ callId, err: String(e) }, "call sessionId write failed"); });
         },
       });
 
@@ -852,7 +852,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
         onStart() {
           if (pendingStartInfo?.streamSid) streamSid = pendingStartInfo.streamSid;
           if (pendingStartInfo?.callSid) {
-            prisma.call.update({ where: { id: callId }, data: { twilioCallSid: pendingStartInfo.callSid } }).catch(() => {});
+            prisma.call.update({ where: { id: callId }, data: { twilioCallSid: pendingStartInfo.callSid } }).catch((e) => { app.log.warn({ callId, err: String(e) }, "call twilioSid write failed"); });
           }
           pendingStartInfo = null;
           for (const b64 of pendingAudio.splice(0)) {

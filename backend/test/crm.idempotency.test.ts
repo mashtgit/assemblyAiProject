@@ -12,7 +12,6 @@ const { mockPrisma, mockContacts, mockAppointments } = vi.hoisted(() => ({
     service: { findMany: vi.fn(), findFirst: vi.fn() },
     appointment: { findFirst: vi.fn() },
     agentIdempotencyKey: { findUnique: vi.fn(), create: vi.fn(), update: vi.fn() },
-    outboxEvent: { create: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
     $transaction: vi.fn(),
   },
   mockContacts: { createContact: vi.fn() },
@@ -30,7 +29,6 @@ vi.mock("../src/crm/services/appointments.js", () => mockAppointments);
 
 import { executeCrmTool, type AgentRuntimeContext } from "../src/crm/agent/tools/executor.js";
 import { withIdempotency } from "../src/crm/services/idempotency.js";
-import { enqueueOutbox, runOutboxAttempt } from "../src/crm/services/outbox.js";
 
 const ctx: AgentRuntimeContext = {
   agentId: "a1",
@@ -211,12 +209,11 @@ describe("withIdempotency - dedupe", () => {
   });
 });
 
-describe("withIdempotency - atomicity with the outbox", () => {
-  it("runs the mutation and the outbox enqueue inside one transaction", async () => {
+describe("withIdempotency - atomicity", () => {
+  it("runs the mutation inside one transaction and completes the key there", async () => {
     let inTx = false;
     const observed: boolean[] = [];
-    const fn = vi.fn(async (tx: typeof mockPrisma) => {
-      await enqueueOutbox(tx, { businessId: "b1", topic: "appointment_reminder", payload: { id: "ap1" } });
+    const fn = vi.fn(async () => {
       observed.push(inTx);
       return { ok: true };
     });
@@ -233,66 +230,9 @@ describe("withIdempotency - atomicity with the outbox", () => {
     await withIdempotency(ctx, "create_appointment", "k1", input, fn);
 
     expect(observed).toEqual([true]);
-    expect(mockPrisma.outboxEvent.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ topic: "appointment_reminder", status: "pending", attempts: 0 }),
-    });
     expect(mockPrisma.agentIdempotencyKey.update).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ status: "completed" }) }),
     );
-  });
-
-  it("does not complete the idempotency row when the mutation fails after an outbox enqueue", async () => {
-    const fn = vi.fn(async (tx: typeof mockPrisma) => {
-      await enqueueOutbox(tx, { topic: "notify", payload: {} });
-      throw new Error("mutation failed");
-    });
-    mockPrisma.agentIdempotencyKey.findUnique.mockResolvedValue(null);
-
-    await expect(withIdempotency(ctx, "create_contact", "k1", input, fn)).rejects.toThrow(
-      "mutation failed",
-    );
-    expect(mockPrisma.agentIdempotencyKey.update).not.toHaveBeenCalled();
-    // Rollback of both rows is Prisma-guaranteed inside one $transaction.
-  });
-});
-
-describe("outbox - durable retry state", () => {
-  it("persists attempts, error and the next attempt time when a delivery fails", async () => {
-    mockPrisma.outboxEvent.findUnique.mockResolvedValue({
-      id: "o1", status: "pending", attempts: 0, nextAttemptAt: new Date(), lastError: null,
-    });
-    const deliver = vi.fn().mockRejectedValue(new Error("sms provider down"));
-
-    await expect(runOutboxAttempt("o1", deliver)).rejects.toThrow("sms provider down");
-
-    expect(mockPrisma.outboxEvent.update).toHaveBeenCalledWith(
-      expect.objectContaining({
-        where: { id: "o1" },
-        data: expect.objectContaining({
-          attempts: 1,
-          lastError: "sms provider down",
-          status: "pending",
-          nextAttemptAt: expect.any(Date),
-        }),
-      }),
-    );
-    const data = mockPrisma.outboxEvent.update.mock.calls[0][0].data as { nextAttemptAt: Date };
-    expect(data.nextAttemptAt.getTime()).toBeGreaterThan(Date.now());
-  });
-
-  it("marks the event delivered when the attempt succeeds", async () => {
-    mockPrisma.outboxEvent.findUnique.mockResolvedValue({
-      id: "o1", status: "pending", attempts: 0, nextAttemptAt: new Date(), lastError: null,
-    });
-    const deliver = vi.fn().mockResolvedValue(undefined);
-
-    await runOutboxAttempt("o1", deliver);
-
-    expect(deliver).toHaveBeenCalledTimes(1);
-    expect(mockPrisma.outboxEvent.update).toHaveBeenCalledWith({
-      where: { id: "o1" },
-      data: expect.objectContaining({ status: "delivered", attempts: 1, lastError: null }),
-    });
   });
 });
 

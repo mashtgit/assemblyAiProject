@@ -64,8 +64,8 @@ function replay<T>(
 /**
  * Runs `fn` at most once per (principal, action, key, payload).
  *
- * The mutation, the completed idempotency row and any outbox rows enqueued by
- * `fn` commit in ONE transaction. Failure rolls everything back, so an
+ * The mutation and the completed idempotency row commit in ONE transaction.
+ * Failure rolls everything back, so an
  * explicit retry re-executes (the retry policy for failed operations). A
  * concurrent duplicate loses the unique race (P2002) and replays the winner's
  * stored result instead of running the mutation again.

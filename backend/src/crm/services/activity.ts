@@ -43,7 +43,13 @@ export async function recordActivity(input: ActivityInput, tx?: Prisma.Transacti
         metadata: sanitize(input.metadata) as Prisma.InputJsonObject | undefined,
       },
     });
-  } catch {
-    // best-effort: losing a journal row beats losing the mutation
+  } catch (e) {
+    // best-effort: losing a journal row beats losing the mutation — but never silently
+    console.warn(JSON.stringify({
+      event: "recordActivity_failed",
+      eventType: input.eventType,
+      businessId: input.businessId,
+      error: String(e),
+    }));
   }
 }

@@ -385,18 +385,28 @@ the live voice call (owner manual step, already tracked).
 | 7 Dead outbox | ✅ removed | `efec562` — `outbox.ts` deleted (table stays, harmless), outbox tests removed, `recordActivity` now logs failures |
 | 8 Swallowed call writes | ✅ fixed | `efec562` — warn logs on the 3 fire-and-forget Call writes |
 | 9 Backend audit vulns | ⚠️ partial | `9e58441` — `ws` bumped, `google-auth-library` 9→10 (uuid/gaxios moderates gone), full suite green. Remaining 4 high are Prisma-internal (`effect`, `deepmerge-ts`, `@prisma/config`, `prisma`) and need a Prisma 6→7 major upgrade — deliberately not forced in this pass |
-| 10 Missing tests | ✅ fixed | `3928ff3` — wizard walk, vehicles page, treatment save flow, admin TemplatesPage publish flow |
+| 10 Missing tests | ✅ fixed | `3928ff3` — wizard walk, vehicles page, treatment save flow, admin TemplatesPage publish flow; review pass added treatment edit, repair-order duplicate-409, and archive flows |
 | 11 Dead saved banner | ✅ fixed | `4539415` — banner state deleted; panel test updated |
 | 12 Unbounded lists | ✅ verified already capped | contacts/employees/services/vehicles `take: 100`, appointments 500, journal 200 — report corrected above |
 | 13 Session revocation | accepted | Stateless HMAC by design; `SESSION_TTL_SECONDS` env knob exists (default 7d) |
 | 14 No CSP | ✅ mitigated | `c13f21a` — report-only CSP + nosniff/referrer headers via Pages `_headers`; tighten to enforcing after reviewing reports |
 | 15 Grok stub | skipped (by design) | Provider stubs are the documented adapter architecture (`catalog.ts`); deletion is a cross-cutting refactor with no security/correctness gain |
-| 16 config.modules mirror | skipped (documented shortcut) | Removal touches the business-config contract + frontend validators; separate migration, not a drive-by |
+| 16 config.modules mirror | ✅ fixed (after appendix was written) | `400f76c` — owner-directed vehicles cleanup removed the mirror entirely (types, validators, PUT strip, ParamsTab checkbox, DB data) |
 | 17 Tool-name duplication | ✅ guarded | `4539415` — panel test pins exactly the 9 registry names in order |
 | 18 ON UPDATE CASCADE | skipped (harmless) | Prisma default in an already-applied, checksum-locked migration; FK target ids never update |
 
-Full verification after fixes: backend 71 files/818 tests (+1 skipped by
-design in unit mode) — `npm test` green; integration 3 files/13 tests
-green (race test runs only under the integration config, which forces
-`DATABASE_URL=TEST_DATABASE_URL`); frontend 15 files/77 tests green;
-both builds exit 0.
+Full verification after fixes: backend 71 files/815 tests passed +1 skipped
+(816 total, race test skipped by design in unit mode) — `npm test` green;
+integration 3 files/13 tests green (race test runs only under the integration
+config, which forces `DATABASE_URL=TEST_DATABASE_URL`); frontend 15 files/84
+tests green; both builds exit 0.
+
+**Post-fix code review (requesting-code-review, 2026-12-12):** range
+`23388b3...617aab2` reviewed; appendix claims verified against HEAD with
+two real regressions found and subsequently fixed — C1 journal-write-inside-
+transaction phantom-commit risk → savepoint-confined journal writes
+(`0cba850`), I1 idempotency key degrading to tool name → empty-id guard
+(`befa3fd`); plus reviewer minors folded in (64-bit lock key, idempotency
+tx timeout, CSRF guard hardening, legacy `modules` strip on create paths,
+clearable `performedAt`, contact-filtered appointment selects, single-pass
+reference loads, edit/409/archive tests, CSP report collector).

@@ -105,6 +105,15 @@ export const api = {
     request<{ ok: true }>(`/api/agents/${id}`, { method: "DELETE" }),
   publishAgent: (id: string) =>
     request<{ agent: Agent; warnings?: string[] }>(`/api/agents/${id}/publish`, { method: "POST" }),
+  // CRM tool grants for an agent (owner-only; deny-by-default, full replace).
+  getAgentPermissions: (id: string) =>
+    request<{ actions: string[] }>(`/api/agents/${id}/permissions`),
+  updateAgentPermissions: (id: string, actions: string[]) =>
+    request<{ actions: string[] }>(`/api/agents/${id}/permissions`, {
+      method: "PUT",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ actions }),
+    }),
 
   // Platform TTS registry (seed-only) + voice catalog
   getTtsConfigs: () => request<{ configs: TtsConfig[] }>("/api/tts-configs"),

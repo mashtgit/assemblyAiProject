@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Button } from "../../theme";
 import { api, type Agent, type TtsConfig, type TtsProvider } from "../../lib/api";
 import NumberConnect from "../../components/NumberConnect";
+import AgentPermissionsPanel from "./AgentPermissionsPanel";
 import { validateE164 } from "../../lib/validators";
 
 type PoolRow = { id: string; phoneNumber: string; label: string | null; status: string; mine: boolean };
@@ -50,6 +51,7 @@ export default function Agents() {
   const [viewJson, setViewJson] = useState<{ name: string; json: unknown } | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [confirmDel, setConfirmDel] = useState<Agent | null>(null);
+  const [permissionsAgent, setPermissionsAgent] = useState<Agent | null>(null);
 
   // form state
   const [name, setName] = useState("");
@@ -380,6 +382,7 @@ export default function Agents() {
                         <Button size="sm" variant="secondary" onClick={() => publish(a.id)} title="Validate the LLM and activate the agent">Activate</Button>
                       )}
                       <Button size="sm" variant="ghost" onClick={() => editAgent(a)}>Edit</Button>
+                      <Button size="sm" variant="ghost" onClick={() => setPermissionsAgent(a)}>Permissions</Button>
                       <Button size="sm" variant="ghost" onClick={() => setConfirmDel(a)}>Delete</Button>
                     </td>
                   </tr>
@@ -387,6 +390,15 @@ export default function Agents() {
               </tbody>
             </table>
           </div>
+          {permissionsAgent && (
+            <div className="p-4 border-t border-slate-200">
+              <AgentPermissionsPanel
+                agentId={permissionsAgent.id}
+                agentName={permissionsAgent.name}
+                onClose={() => setPermissionsAgent(null)}
+              />
+            </div>
+          )}
         </div>
       ) : (
         <div className="flex flex-wrap gap-4 p-5 border rounded-xl bg-white">

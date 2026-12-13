@@ -37,11 +37,21 @@ export default function TemplatesPage() {
     }
   }
 
-  async function transition(template: AdminTemplate, action: "publish" | "archive") {
+  async function transition(templateId: string, versionId: string, action: "publish" | "archive") {
     setError("");
     try {
-      if (action === "publish") await adminApi.publishTemplate(template.id);
-      else await adminApi.archiveTemplate(template.id);
+      if (action === "publish") await adminApi.publishVersion(templateId, versionId);
+      else await adminApi.archiveVersion(templateId, versionId);
+      load();
+    } catch (e) {
+      setError(String((e as Error).message));
+    }
+  }
+
+  async function newVersion(templateId: string) {
+    setError("");
+    try {
+      await adminApi.createVersion(templateId);
       load();
     } catch (e) {
       setError(String((e as Error).message));
@@ -80,23 +90,38 @@ export default function TemplatesPage() {
       {loading && <p className="text-sm text-slate-400">Loading...</p>}
       <ul className="grid gap-3">
         {templates.map((t) => (
-          <li key={t.id} className="flex items-center justify-between rounded-xl border border-slate-200 bg-white p-4">
-            <div>
-              <p className="font-semibold">{t.name} <span className="text-sm font-normal text-slate-500">({t.key})</span></p>
-              <p className="text-xs text-slate-500">{t.industryKey} · v{t.version ?? "—"} · {t.lifecycle}</p>
+          <li key={t.id} className="rounded-xl border border-slate-200 bg-white p-4">
+            <div className="flex items-center justify-between">
+              <div>
+                <p className="font-semibold">{t.name} <span className="text-sm font-normal text-slate-500">({t.key})</span></p>
+                <p className="text-xs text-slate-500">{t.industryKey}</p>
+              </div>
+              <button type="button" onClick={() => void newVersion(t.id)} className="rounded-lg bg-slate-100 px-3 py-1.5 text-sm font-medium hover:bg-slate-200">
+                New version
+              </button>
             </div>
-            <div className="flex gap-2">
-              {t.lifecycle === "draft" && (
-                <button type="button" onClick={() => void transition(t, "publish")} className="rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-dark">
-                  Publish
-                </button>
-              )}
-              {t.lifecycle !== "archived" && (
-                <button type="button" onClick={() => void transition(t, "archive")} className="rounded-lg bg-slate-100 px-3 py-1.5 text-sm font-medium hover:bg-slate-200">
-                  Archive
-                </button>
-              )}
-            </div>
+            <ul className="mt-3 grid gap-2 border-t border-slate-100 pt-3">
+              {t.versions.map((v) => (
+                <li key={v.id} className="flex items-center justify-between gap-3">
+                  <p className="text-xs text-slate-500">
+                    <span>v{v.version} · {v.lifecycle}</span>
+                    <span className="ml-3">modules: {v.modules.length}</span>
+                  </p>
+                  <div className="flex gap-2">
+                    {v.lifecycle === "draft" && (
+                      <button type="button" onClick={() => void transition(t.id, v.id, "publish")} className="rounded-lg bg-primary px-3 py-1.5 text-sm font-medium text-white hover:bg-primary-dark">
+                        Publish
+                      </button>
+                    )}
+                    {v.lifecycle !== "archived" && (
+                      <button type="button" onClick={() => void transition(t.id, v.id, "archive")} className="rounded-lg bg-slate-100 px-3 py-1.5 text-sm font-medium hover:bg-slate-200">
+                        Archive
+                      </button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
           </li>
         ))}
       </ul>

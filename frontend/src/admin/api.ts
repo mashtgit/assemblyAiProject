@@ -33,31 +33,56 @@ export async function adminRequest<T>(path: string, init?: RequestInit): Promise
   return res.json() as Promise<T>;
 }
 
+export type AdminTemplateVersion = {
+  id: string;
+  version: number;
+  lifecycle: string;
+  config: unknown;
+  modules: { moduleKey: string; enabled: boolean }[];
+};
+
 export type AdminTemplate = {
   id: string;
   key: string;
   name: string;
   industryKey: string;
+  /** Latest version's lifecycle: version state, not template state. */
   lifecycle: string;
   version: number | null;
   versionId: string | null;
+  versions: AdminTemplateVersion[];
 };
+
+type TemplateModuleInput = { moduleKey: string; enabled: boolean };
 
 export const adminApi = {
   listTemplates: () => adminRequest<{ templates: AdminTemplate[] }>("/api/admin/templates"),
-  createTemplate: (data: { key: string; name: string; industryKey: string }) =>
+  createTemplate: (data: {
+    key: string;
+    name: string;
+    industryKey: string;
+    config?: unknown;
+    modules?: TemplateModuleInput[];
+  }) =>
     adminRequest<{ template: AdminTemplate }>("/api/admin/templates", {
       method: "POST",
       body: JSON.stringify(data),
     }),
-  publishTemplate: (id: string) =>
-    adminRequest<{ template: AdminTemplate }>(`/api/admin/templates/${encodeURIComponent(id)}/publish`, {
-      method: "PATCH",
-    }),
-  archiveTemplate: (id: string) =>
-    adminRequest<{ template: AdminTemplate }>(`/api/admin/templates/${encodeURIComponent(id)}/archive`, {
-      method: "PATCH",
-    }),
+  createVersion: (id: string, data?: { config?: unknown; modules?: TemplateModuleInput[] }) =>
+    adminRequest<{ version: AdminTemplateVersion }>(
+      `/api/admin/templates/${encodeURIComponent(id)}/versions`,
+      { method: "POST", body: JSON.stringify(data ?? {}) },
+    ),
+  publishVersion: (id: string, versionId: string) =>
+    adminRequest<{ version: AdminTemplateVersion }>(
+      `/api/admin/templates/${encodeURIComponent(id)}/versions/${encodeURIComponent(versionId)}/publish`,
+      { method: "PATCH" },
+    ),
+  archiveVersion: (id: string, versionId: string) =>
+    adminRequest<{ version: AdminTemplateVersion }>(
+      `/api/admin/templates/${encodeURIComponent(id)}/versions/${encodeURIComponent(versionId)}/archive`,
+      { method: "PATCH" },
+    ),
   listIndustries: () =>
     adminRequest<{ industries: { key: string; name: string }[] }>("/api/admin/industries"),
   listModules: () =>

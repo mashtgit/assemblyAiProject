@@ -105,7 +105,6 @@ export const templatesRoutes: FastifyPluginAsync<{ config: Config }> = async (ap
       });
       await tx.crmTemplateModule.createMany({
         data: modules.map((m) => ({
-          templateId: template.id,
           versionId: version.id,
           moduleKey: m.moduleKey,
           enabled: m.enabled,
@@ -156,7 +155,6 @@ export const templatesRoutes: FastifyPluginAsync<{ config: Config }> = async (ap
       });
       await tx.crmTemplateModule.createMany({
         data: modules.map((m) => ({
-          templateId: id,
           versionId: created.id,
           moduleKey: m.moduleKey,
           enabled: m.enabled,

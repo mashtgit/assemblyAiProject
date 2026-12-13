@@ -149,8 +149,8 @@ describe("POST /api/admin/templates", () => {
     // Defaults come from industry x default plan, and every row is version-scoped.
     expect(mockPrisma.crmTemplateModule.createMany).toHaveBeenCalledWith({
       data: expect.arrayContaining([
-        expect.objectContaining({ templateId: "t1", versionId: "v1", moduleKey: "contacts", enabled: true }),
-        expect.objectContaining({ templateId: "t1", versionId: "v1", moduleKey: "treatments", enabled: true }),
+        expect.objectContaining({ versionId: "v1", moduleKey: "contacts", enabled: true }),
+        expect.objectContaining({ versionId: "v1", moduleKey: "treatments", enabled: true }),
       ]),
     });
     expect(mockPrisma.crmTemplateModule.createMany.mock.calls[0][0].data).toHaveLength(6);
@@ -260,8 +260,8 @@ describe("POST /api/admin/templates/:id/versions", () => {
     });
     expect(mockPrisma.crmTemplateModule.createMany).toHaveBeenCalledWith({
       data: [
-        { moduleKey: "contacts", enabled: true, templateId: "t1", versionId: "v2" },
-        { moduleKey: "treatments", enabled: true, templateId: "t1", versionId: "v2" },
+        { moduleKey: "contacts", enabled: true, versionId: "v2" },
+        { moduleKey: "treatments", enabled: true, versionId: "v2" },
       ],
     });
     expect(mockPrisma.business.update).not.toHaveBeenCalled();

@@ -91,6 +91,11 @@ describeWithDb("CRM core migration integrity", () => {
     expect(await columnNames("CrmTemplateModule")).toContain("versionId");
   });
 
+  it("removes legacy template-level lifecycle fields", async () => {
+    expect(await columnNames("CrmTemplate")).not.toContain("lifecycle");
+    expect(await columnNames("CrmTemplateModule")).not.toContain("templateId");
+  });
+
   it("keeps all 17 original tables", async () => {
     const rows = await prisma.$queryRawUnsafe<{ table_name: string }[]>(
       "select table_name from information_schema.tables where table_schema = 'public'",

@@ -580,12 +580,10 @@ model CrmTemplate {
   key         String            @unique
   name        String
   industryKey String
-  lifecycle   String            @default("draft") // draft | published | archived
   createdAt   DateTime          @default(now())
   updatedAt   DateTime          @updatedAt
   industry    Industry          @relation(fields: [industryKey], references: [key], onDelete: Restrict)
   versions    CrmTemplateVersion[]
-  modules     CrmTemplateModule[]
 }
 
 // Неизменяемая версия конфига шаблона; конфиг копируется в бизнес при создании.
@@ -606,12 +604,10 @@ model CrmTemplateVersion {
 
 // Модуль-дефолты версии шаблона: копируются в BusinessModule при applyTemplate.
 model CrmTemplateModule {
-  templateId String
   versionId  String
   moduleKey  String
   enabled    Boolean   @default(true)
   createdAt  DateTime  @default(now())
-  template   CrmTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
   version    CrmTemplateVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
   module     CrmModule   @relation(fields: [moduleKey], references: [key], onDelete: Cascade)
 

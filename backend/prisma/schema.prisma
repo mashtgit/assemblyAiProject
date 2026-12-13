@@ -594,23 +594,28 @@ model CrmTemplateVersion {
   templateId     String
   version        Int
   config         Json
+  lifecycle      String            @default("draft") // draft | published | archived
   createdAt      DateTime          @default(now())
   template       CrmTemplate       @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  modules        CrmTemplateModule[]
   businessTemplates BusinessTemplate[]
 
   @@unique([templateId, version])
+  @@index([lifecycle])
 }
 
-// Модуль-дефолты шаблона: копируются в BusinessModule при applyTemplate.
+// Модуль-дефолты версии шаблона: копируются в BusinessModule при applyTemplate.
 model CrmTemplateModule {
   templateId String
+  versionId  String
   moduleKey  String
   enabled    Boolean   @default(true)
   createdAt  DateTime  @default(now())
   template   CrmTemplate @relation(fields: [templateId], references: [id], onDelete: Cascade)
+  version    CrmTemplateVersion @relation(fields: [versionId], references: [id], onDelete: Cascade)
   module     CrmModule   @relation(fields: [moduleKey], references: [key], onDelete: Cascade)
 
-  @@id([templateId, moduleKey])
+  @@id([versionId, moduleKey])
 }
 
 // Какая версия шаблона была применена бизнесу (одна на бизнес).

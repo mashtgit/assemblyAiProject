@@ -78,6 +78,19 @@ describeWithDb("CRM core migration integrity", () => {
     await prisma?.$disconnect();
   });
 
+  async function columnNames(table: string): Promise<string[]> {
+    const rows = await prisma.$queryRawUnsafe<{ column_name: string }[]>(
+      "select column_name from information_schema.columns where table_schema = 'public' and table_name = $1",
+      table,
+    );
+    return rows.map((r) => r.column_name);
+  }
+
+  it("has version-scoped template lifecycle and module defaults", async () => {
+    expect(await columnNames("CrmTemplateVersion")).toContain("lifecycle");
+    expect(await columnNames("CrmTemplateModule")).toContain("versionId");
+  });
+
   it("keeps all 17 original tables", async () => {
     const rows = await prisma.$queryRawUnsafe<{ table_name: string }[]>(
       "select table_name from information_schema.tables where table_schema = 'public'",

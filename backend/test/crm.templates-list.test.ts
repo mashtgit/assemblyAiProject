@@ -35,13 +35,34 @@ const apps: FastifyInstance[] = [];
 const session = signSession({ userId: "u1" }, SECRET, 3600);
 const adminHeaders = { authorization: `Bearer ${ADMIN_TOKEN}` };
 
+const TEMPLATE_CONFIG = { statuses: [{ key: "booked", label: "Booked", kind: "active" }] };
+
 const publishedRow = {
   id: "t1",
   key: "spa",
   name: "Spa",
   industryKey: "beauty_salon",
   lifecycle: "published",
-  versions: [{ id: "v2", version: 2 }],
+  versions: [
+    {
+      id: "v2",
+      version: 2,
+      lifecycle: "published",
+      config: TEMPLATE_CONFIG,
+      modules: [{ moduleKey: "contacts", enabled: true }],
+    },
+  ],
+};
+
+const draftRow = {
+  id: "t2",
+  key: "garage",
+  name: "Garage",
+  industryKey: "auto_service",
+  lifecycle: "draft",
+  versions: [
+    { id: "v1", version: 1, lifecycle: "draft", config: TEMPLATE_CONFIG, modules: [] },
+  ],
 };
 
 beforeEach(() => {
@@ -105,17 +126,7 @@ describe("GET /api/admin/templates", () => {
   });
 
   it("lists every template with lifecycle and latest version", async () => {
-    mockPrisma.crmTemplate.findMany.mockResolvedValue([
-      publishedRow,
-      {
-        id: "t2",
-        key: "garage",
-        name: "Garage",
-        industryKey: "auto_service",
-        lifecycle: "draft",
-        versions: [{ id: "v1", version: 1 }],
-      },
-    ]);
+    mockPrisma.crmTemplate.findMany.mockResolvedValue([publishedRow, draftRow]);
     const app = await buildAdminApp();
     apps.push(app);
     const res = await app.inject({ method: "GET", url: "/api/admin/templates", headers: adminHeaders });
@@ -130,6 +141,15 @@ describe("GET /api/admin/templates", () => {
           lifecycle: "published",
           version: 2,
           versionId: "v2",
+          versions: [
+            {
+              id: "v2",
+              version: 2,
+              lifecycle: "published",
+              config: TEMPLATE_CONFIG,
+              modules: [{ moduleKey: "contacts", enabled: true }],
+            },
+          ],
         },
         {
           id: "t2",
@@ -139,12 +159,15 @@ describe("GET /api/admin/templates", () => {
           lifecycle: "draft",
           version: 1,
           versionId: "v1",
+          versions: [
+            { id: "v1", version: 1, lifecycle: "draft", config: TEMPLATE_CONFIG, modules: [] },
+          ],
         },
       ],
     });
     expect(mockPrisma.crmTemplate.findMany).toHaveBeenCalledWith({
       orderBy: { createdAt: "asc" },
-      include: { versions: { orderBy: { version: "desc" }, take: 1 } },
+      include: { versions: { orderBy: { version: "desc" }, include: { modules: true } } },
     });
   });
 });

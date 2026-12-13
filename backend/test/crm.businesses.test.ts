@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { signSession } from "../src/auth/session.js";
 import type { Config } from "../src/config.js";
 import { crmRoutes } from "../src/crm/index.js";
+import { MODULE_KEYS } from "../src/crm/services/authorization.js";
 import { templateConfig, type BusinessConfig } from "../src/crm/templates/index.js";
 
 const SECRET = "test-secret";
@@ -80,7 +81,8 @@ describe("GET /api/businesses", () => {
 describe("POST /api/businesses", () => {
   it("creates the business and an owner membership with the industry template config", async () => {
     mockPrisma.business.create.mockResolvedValue({ id: "b1", name: "My salon" });
-    const modules = ["contacts", "staff", "services", "appointments", "journal", "vehicles"];
+    // Real post-cleanup beauty template defaults: no vehicles row at all.
+    const BEAUTY_MODULES = ["contacts", "staff", "services", "appointments", "journal", "treatments"];
     const version = {
       id: "v1", version: 1, templateId: "t1", lifecycle: "published",
       config: templateConfig("beauty_salon", "UTC"),
@@ -90,12 +92,12 @@ describe("POST /api/businesses", () => {
     mockPrisma.crmTemplateVersion.findUnique.mockResolvedValue(version);
     mockPrisma.business.findUnique.mockResolvedValue({
       industry: "beauty_salon", planId: "default",
-      plan: { modules: modules.map((moduleKey) => ({ moduleKey })) },
+      plan: { modules: MODULE_KEYS.map((moduleKey) => ({ moduleKey })) },
     });
     mockPrisma.crmTemplateModule.findMany.mockResolvedValue(
-      modules.map((moduleKey) => ({ moduleKey, enabled: moduleKey !== "vehicles" })),
+      BEAUTY_MODULES.map((moduleKey) => ({ moduleKey, enabled: true })),
     );
-    mockPrisma.industryModule.findMany.mockResolvedValue(modules.map((moduleKey) => ({ moduleKey })));
+    mockPrisma.industryModule.findMany.mockResolvedValue(BEAUTY_MODULES.map((moduleKey) => ({ moduleKey })));
     const app = await buildApp();
     apps.push(app);
     const res = await app.inject({

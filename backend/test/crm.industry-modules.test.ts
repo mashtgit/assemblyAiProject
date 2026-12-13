@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { signSession } from "../src/auth/session.js";
 import type { Config } from "../src/config.js";
 import { crmRoutes } from "../src/crm/index.js";
+import { MODULE_KEYS } from "../src/crm/services/authorization.js";
 import { templateConfig } from "../src/crm/templates/index.js";
 
 const SECRET = "test-secret";
@@ -17,7 +18,7 @@ const { mockPrisma } = vi.hoisted(() => ({
     contact: { findFirst: vi.fn() },
     employee: { findFirst: vi.fn() },
     service: { findFirst: vi.fn() },
-    vehicle: { findFirst: vi.fn() },
+    vehicle: { findFirst: vi.fn(), findMany: vi.fn() },
     appointment: { findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
     treatmentRecord: { findMany: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
     repairOrder: { findMany: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
@@ -25,22 +26,22 @@ const { mockPrisma } = vi.hoisted(() => ({
 }));
 vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
 
-const ALL_MODULES = [
-  "contacts", "staff", "services", "appointments", "journal", "vehicles", "treatments", "repair_orders",
-];
+// Real post-cleanup matrix (vehicles_cleanup / cross_module_cleanup):
+// treatments is beauty-only; vehicles and repair_orders are auto-only.
+const BEAUTY_MODULES = ["contacts", "staff", "services", "appointments", "journal", "treatments"];
+const AUTO_MODULES = ["contacts", "staff", "services", "appointments", "journal", "vehicles", "repair_orders"];
 
-// Policy facts: entitled by the default plan; compatible = own industry's
-// extension only; activation can be flipped off per module for deny tests.
+// Policy facts: entitled by the default plan (every catalog module);
+// compatible + activated = own industry's rows only; activation can be
+// flipped off per module for deny tests.
 function setPolicy(industry: string, disabled: string[] = []) {
+  const compatible = industry === "beauty_salon" ? BEAUTY_MODULES : AUTO_MODULES;
   mockPrisma.business.findUnique.mockResolvedValue({
     industry,
     planId: "default",
-    businessModules: ALL_MODULES.map((moduleKey) => ({ moduleKey, enabled: !disabled.includes(moduleKey) })),
-    plan: { modules: ALL_MODULES.map((moduleKey) => ({ moduleKey })) },
+    businessModules: compatible.map((moduleKey) => ({ moduleKey, enabled: !disabled.includes(moduleKey) })),
+    plan: { modules: MODULE_KEYS.map((moduleKey) => ({ moduleKey })) },
   });
-  const compatible = ALL_MODULES.filter(
-    (m) => !(industry === "beauty_salon" && m === "repair_orders") && !(industry === "auto_service" && m === "treatments"),
-  );
   mockPrisma.industryModule.findMany.mockResolvedValue(compatible.map((moduleKey) => ({ moduleKey })));
 }
 
@@ -79,6 +80,18 @@ const treatmentPayload = {
   contactId: "c1", employeeId: "e1", serviceId: "s1", appointmentId: "ap1",
   notes: "Haircut + color", performedAt: "2026-12-11T10:00:00.000Z",
 };
+
+describe("post-cleanup compatibility matrix", () => {
+  it("denies vehicles for a beauty_salon business — vehicles is auto-only", async () => {
+    setPolicy("beauty_salon");
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({ method: "GET", url: "/api/businesses/b1/vehicles", headers });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: "vehicles module disabled" });
+    expect(mockPrisma.vehicle.findMany).not.toHaveBeenCalled();
+  });
+});
 
 describe("treatments (beauty extension)", () => {
   beforeEach(() => setPolicy("beauty_salon"));

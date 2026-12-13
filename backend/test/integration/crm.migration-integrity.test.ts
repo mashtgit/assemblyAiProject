@@ -96,6 +96,37 @@ describeWithDb("CRM core migration integrity", () => {
     expect(await columnNames("CrmTemplateModule")).not.toContain("templateId");
   });
 
+  it("backfills seeded versions as published with their industry module defaults", async () => {
+    const versions = await prisma.$queryRawUnsafe<{ id: string; templateId: string; lifecycle: string }[]>(
+      `SELECT id, "templateId", lifecycle FROM "CrmTemplateVersion" ORDER BY id`,
+    );
+    expect(versions).toEqual([
+      { id: "tplv_auto_service_1", templateId: "tpl_auto_service", lifecycle: "published" },
+      { id: "tplv_beauty_salon_1", templateId: "tpl_beauty_salon", lifecycle: "published" },
+    ]);
+    const modules = await prisma.$queryRawUnsafe<{ versionId: string; moduleKey: string; enabled: boolean }[]>(
+      `SELECT "versionId", "moduleKey", enabled FROM "CrmTemplateModule" ORDER BY "versionId", "moduleKey"`,
+    );
+    const byVersion = (vid: string) => modules.filter((m) => m.versionId === vid).map((m) => m.moduleKey);
+    expect(byVersion("tplv_beauty_salon_1")).toEqual(
+      ["appointments", "contacts", "journal", "services", "staff", "treatments"],
+    );
+    expect(byVersion("tplv_auto_service_1")).toEqual(
+      ["appointments", "contacts", "journal", "repair_orders", "services", "staff", "vehicles"],
+    );
+    expect(modules.every((m) => m.enabled)).toBe(true);
+  });
+
+  it("keys CrmTemplateModule by (versionId, moduleKey)", async () => {
+    const rows = await prisma.$queryRawUnsafe<{ col: string }[]>(
+      `SELECT a.attname AS col FROM pg_index i
+       JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
+       WHERE i.indrelid = '"CrmTemplateModule"'::regclass AND i.indisprimary
+       ORDER BY array_position(i.indkey, a.attnum)`,
+    );
+    expect(rows.map((r) => r.col)).toEqual(["versionId", "moduleKey"]);
+  });
+
   it("keeps all 17 original tables", async () => {
     const rows = await prisma.$queryRawUnsafe<{ table_name: string }[]>(
       "select table_name from information_schema.tables where table_schema = 'public'",

@@ -16,6 +16,7 @@ const { mockPrisma } = vi.hoisted(() => {
     crmTemplateVersion: {
       create: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn(),
       findUnique: vi.fn(),
       findFirst: vi.fn(),
       findMany: vi.fn(),
@@ -170,6 +171,19 @@ describe("POST /api/admin/templates", () => {
     expect(mockPrisma.crmTemplate.create).not.toHaveBeenCalled();
   });
 
+  it("409s when a concurrent create with the same key commits first (P2002)", async () => {
+    mockPrisma.crmTemplate.findUnique.mockResolvedValue(null);
+    mockPrisma.crmTemplate.create.mockRejectedValue(Object.assign(new Error("dup"), { code: "P2002" }));
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/admin/templates", headers: adminHeaders,
+      payload: { key: "spa", name: "Spa", industryKey: "beauty_salon" },
+    });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ code: "template_key_exists", field: "key" });
+  });
+
   it("400s a module set that is incompatible with the industry", async () => {
     mockPrisma.crmTemplate.findUnique.mockResolvedValue(null);
     const app = await buildApp();
@@ -183,6 +197,25 @@ describe("POST /api/admin/templates", () => {
     });
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({ code: "module_incompatible", field: "vehicles" });
+    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("400s a module row whose enabled is not a boolean", async () => {
+    mockPrisma.crmTemplate.findUnique.mockResolvedValue(null);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/admin/templates", headers: adminHeaders,
+      payload: {
+        key: "spa", name: "Spa", industryKey: "beauty_salon",
+        modules: [
+          { moduleKey: "contacts", enabled: true },
+          { moduleKey: "staff", enabled: "false" },
+        ],
+      },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "invalid_template_module" });
     expect(mockPrisma.$transaction).not.toHaveBeenCalled();
   });
 
@@ -301,6 +334,7 @@ describe("PATCH /api/admin/templates/:id/versions/:versionId/publish", () => {
       modules: BEAUTY_MODULES.map((moduleKey) => ({ moduleKey, enabled: true })),
       ...overrides,
     });
+    mockPrisma.crmTemplateVersion.updateMany.mockResolvedValue({ count: 1 });
     mockPrisma.crmTemplateVersion.update.mockResolvedValue({ id: "v2", lifecycle: "published" });
   }
 
@@ -312,9 +346,23 @@ describe("PATCH /api/admin/templates/:id/versions/:versionId/publish", () => {
       method: "PATCH", url: "/api/admin/templates/t1/versions/v2/publish", headers: adminHeaders,
     });
     expect(res.statusCode).toBe(200);
-    expect(mockPrisma.crmTemplateVersion.update).toHaveBeenCalledWith({
-      where: { id: "v2" }, data: { lifecycle: "published" },
+    expect(mockPrisma.crmTemplateVersion.updateMany).toHaveBeenCalledWith({
+      where: { id: "v2", lifecycle: "draft" }, data: { lifecycle: "published" },
     });
+    expect(mockPrisma.crmTemplateVersion.update).not.toHaveBeenCalled();
+  });
+
+  it("409s when a concurrent archive wins the publish race", async () => {
+    draftVersion();
+    // The version was archived after our read: the conditional write matches nothing.
+    mockPrisma.crmTemplateVersion.updateMany.mockResolvedValue({ count: 0 });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PATCH", url: "/api/admin/templates/t1/versions/v2/publish", headers: adminHeaders,
+    });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ code: "invalid_transition" });
   });
 
   it("409s publishing a version that is not a draft", async () => {
@@ -381,6 +429,7 @@ describe("PATCH /api/admin/templates/:id/versions/:versionId/archive", () => {
     mockPrisma.crmTemplateVersion.findUnique.mockResolvedValue({
       id: "v1", templateId: "t1", version: 1, lifecycle: "published",
     });
+    mockPrisma.crmTemplateVersion.updateMany.mockResolvedValue({ count: 1 });
     mockPrisma.crmTemplateVersion.update.mockResolvedValue({ id: "v1", lifecycle: "archived" });
     const app = await buildApp();
     apps.push(app);
@@ -388,9 +437,24 @@ describe("PATCH /api/admin/templates/:id/versions/:versionId/archive", () => {
       method: "PATCH", url: "/api/admin/templates/t1/versions/v1/archive", headers: adminHeaders,
     });
     expect(res.statusCode).toBe(200);
-    expect(mockPrisma.crmTemplateVersion.update).toHaveBeenCalledWith({
-      where: { id: "v1" }, data: { lifecycle: "archived" },
+    expect(mockPrisma.crmTemplateVersion.updateMany).toHaveBeenCalledWith({
+      where: { id: "v1", lifecycle: { not: "archived" } }, data: { lifecycle: "archived" },
     });
+    expect(mockPrisma.crmTemplateVersion.update).not.toHaveBeenCalled();
+  });
+
+  it("409s when a concurrent archive already won", async () => {
+    mockPrisma.crmTemplateVersion.findUnique.mockResolvedValue({
+      id: "v1", templateId: "t1", version: 1, lifecycle: "published",
+    });
+    mockPrisma.crmTemplateVersion.updateMany.mockResolvedValue({ count: 0 });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PATCH", url: "/api/admin/templates/t1/versions/v1/archive", headers: adminHeaders,
+    });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ code: "invalid_transition" });
   });
 
   it("409s archiving an already archived version", async () => {

@@ -42,7 +42,6 @@ const publishedRow = {
   key: "spa",
   name: "Spa",
   industryKey: "beauty_salon",
-  lifecycle: "published",
   versions: [
     {
       id: "v2",
@@ -59,7 +58,6 @@ const draftRow = {
   key: "garage",
   name: "Garage",
   industryKey: "auto_service",
-  lifecycle: "draft",
   versions: [
     { id: "v1", version: 1, lifecycle: "draft", config: TEMPLATE_CONFIG, modules: [] },
   ],

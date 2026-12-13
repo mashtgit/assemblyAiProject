@@ -54,12 +54,18 @@ export async function validateTemplateModules(
   if (raw.length === 0) {
     return { error: "template must not have an empty module set", code: "empty_template_modules", field: "modules" };
   }
+  if (raw.length > 100) {
+    return { error: "modules array too large", code: "modules_too_large", field: "modules" };
+  }
 
   const seen = new Set<string>();
   for (const row of raw) {
     const key = (row as { moduleKey?: unknown } | null)?.moduleKey;
     if (typeof key !== "string" || key.length === 0) {
       return { error: "invalid module key", code: "unknown_module", field: "modules" };
+    }
+    if (typeof (row as { enabled?: unknown }).enabled !== "boolean") {
+      return { error: "module enabled must be a boolean", code: "invalid_template_module", field: "modules" };
     }
     if (seen.has(key)) {
       return { error: `duplicate template module: ${key}`, code: "duplicate_template_module", field: key };

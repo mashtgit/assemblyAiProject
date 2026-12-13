@@ -15,7 +15,7 @@ import {
 function toModuleInputs(raw: unknown): TemplateModuleInput[] {
   return (raw as Array<{ moduleKey: string; enabled?: unknown }>).map((row) => ({
     moduleKey: row.moduleKey,
-    enabled: row.enabled !== false,
+    enabled: row.enabled === true,
   }));
 }
 
@@ -88,31 +88,44 @@ export const templatesRoutes: FastifyPluginAsync<{ config: Config }> = async (ap
     if (body.modules === undefined) {
       modules = await deriveTemplateModules(prisma, industryKey);
     } else {
-      const moduleError = await validateTemplateModules(prisma, industryKey, body.modules);
-      if (moduleError) return reply.code(400).send(configErrorBody(moduleError));
+      // Validate the raw payload first: toModuleInputs coerces values.
+      const rawError = await validateTemplateModules(prisma, industryKey, body.modules);
+      if (rawError) return reply.code(400).send(configErrorBody(rawError));
       modules = toModuleInputs(body.modules);
     }
+    // Validate the final set regardless of source: derived/copy paths must
+    // not persist a draft that can never be published.
+    const moduleError = await validateTemplateModules(prisma, industryKey, modules);
+    if (moduleError) return reply.code(400).send(configErrorBody(moduleError));
 
-    const created = await prisma.$transaction(async (tx) => {
-      const template = await tx.crmTemplate.create({ data: { key, name, industryKey } });
-      const version = await tx.crmTemplateVersion.create({
-        data: {
-          templateId: template.id,
-          version: 1,
-          lifecycle: "draft",
-          config: config as Prisma.InputJsonValue,
-        },
+    try {
+      const created = await prisma.$transaction(async (tx) => {
+        const template = await tx.crmTemplate.create({ data: { key, name, industryKey } });
+        const version = await tx.crmTemplateVersion.create({
+          data: {
+            templateId: template.id,
+            version: 1,
+            lifecycle: "draft",
+            config: config as Prisma.InputJsonValue,
+          },
+        });
+        await tx.crmTemplateModule.createMany({
+          data: modules.map((m) => ({
+            versionId: version.id,
+            moduleKey: m.moduleKey,
+            enabled: m.enabled,
+          })),
+        });
+        return { template, version };
       });
-      await tx.crmTemplateModule.createMany({
-        data: modules.map((m) => ({
-          versionId: version.id,
-          moduleKey: m.moduleKey,
-          enabled: m.enabled,
-        })),
-      });
-      return { template, version };
-    });
-    return created;
+      return created;
+    } catch (err) {
+      // Concurrent duplicate key: preflight above cannot see uncommitted rows.
+      if ((err as { code?: string }).code === "P2002") {
+        return reply.code(409).send({ error: "template key already exists", code: "template_key_exists", field: "key" });
+      }
+      throw err;
+    }
   });
 
   // Explicit new draft: copies the latest version's config and module defaults
@@ -143,6 +156,9 @@ export const templatesRoutes: FastifyPluginAsync<{ config: Config }> = async (ap
       if (moduleError) return reply.code(400).send(configErrorBody(moduleError));
       modules = toModuleInputs(body.modules);
     }
+    // Copied defaults are revalidated too: never persist an unpublishable draft.
+    const finalModuleError = await validateTemplateModules(prisma, template.industryKey, modules);
+    if (finalModuleError) return reply.code(400).send(configErrorBody(finalModuleError));
 
     const version = await prisma.$transaction(async (tx) => {
       const created = await tx.crmTemplateVersion.create({
@@ -201,10 +217,15 @@ export const templatesRoutes: FastifyPluginAsync<{ config: Config }> = async (ap
     );
     if (moduleError) return reply.code(409).send(publishErrorBody(moduleError));
 
-    const updated = await prisma.crmTemplateVersion.update({
-      where: { id: versionId },
+    // Conditional write: a concurrent archive must not be undone by this publish.
+    const published = await prisma.crmTemplateVersion.updateMany({
+      where: { id: versionId, lifecycle: "draft" },
       data: { lifecycle: "published" },
     });
+    if (published.count === 0) {
+      return reply.code(409).send({ error: "only draft versions can be published", code: "invalid_transition" });
+    }
+    const updated = await prisma.crmTemplateVersion.findUnique({ where: { id: versionId } });
     return { version: updated };
   });
 
@@ -217,10 +238,15 @@ export const templatesRoutes: FastifyPluginAsync<{ config: Config }> = async (ap
     if (version.lifecycle === "archived") {
       return reply.code(409).send({ error: "template version is already archived", code: "invalid_transition" });
     }
-    const updated = await prisma.crmTemplateVersion.update({
-      where: { id: versionId },
+    // Conditional write: archived is terminal, a concurrent archive wins once.
+    const archived = await prisma.crmTemplateVersion.updateMany({
+      where: { id: versionId, lifecycle: { not: "archived" } },
       data: { lifecycle: "archived" },
     });
+    if (archived.count === 0) {
+      return reply.code(409).send({ error: "template version is already archived", code: "invalid_transition" });
+    }
+    const updated = await prisma.crmTemplateVersion.findUnique({ where: { id: versionId } });
     return { version: updated };
   });
 };

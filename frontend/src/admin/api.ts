@@ -55,8 +55,15 @@ export type AdminTemplate = {
 
 type TemplateModuleInput = { moduleKey: string; enabled: boolean };
 
+/** Version row returned by create/publish/archive: no modules relation included. */
+type AdminTemplateVersionSummary = Omit<AdminTemplateVersion, "modules">;
+
 export const adminApi = {
   listTemplates: () => adminRequest<{ templates: AdminTemplate[] }>("/api/admin/templates"),
+  listVersions: (id: string) =>
+    adminRequest<{ versions: AdminTemplateVersion[] }>(
+      `/api/admin/templates/${encodeURIComponent(id)}/versions`,
+    ),
   createTemplate: (data: {
     key: string;
     name: string;
@@ -64,22 +71,25 @@ export const adminApi = {
     config?: unknown;
     modules?: TemplateModuleInput[];
   }) =>
-    adminRequest<{ template: AdminTemplate }>("/api/admin/templates", {
+    adminRequest<{
+      template: { id: string; key: string; name: string; industryKey: string };
+      version: AdminTemplateVersionSummary;
+    }>("/api/admin/templates", {
       method: "POST",
       body: JSON.stringify(data),
     }),
   createVersion: (id: string, data?: { config?: unknown; modules?: TemplateModuleInput[] }) =>
-    adminRequest<{ version: AdminTemplateVersion }>(
+    adminRequest<{ version: AdminTemplateVersionSummary }>(
       `/api/admin/templates/${encodeURIComponent(id)}/versions`,
       { method: "POST", body: JSON.stringify(data ?? {}) },
     ),
   publishVersion: (id: string, versionId: string) =>
-    adminRequest<{ version: AdminTemplateVersion }>(
+    adminRequest<{ version: AdminTemplateVersionSummary }>(
       `/api/admin/templates/${encodeURIComponent(id)}/versions/${encodeURIComponent(versionId)}/publish`,
       { method: "PATCH" },
     ),
   archiveVersion: (id: string, versionId: string) =>
-    adminRequest<{ version: AdminTemplateVersion }>(
+    adminRequest<{ version: AdminTemplateVersionSummary }>(
       `/api/admin/templates/${encodeURIComponent(id)}/versions/${encodeURIComponent(versionId)}/archive`,
       { method: "PATCH" },
     ),

@@ -220,7 +220,7 @@ describe("POST /api/businesses (template-based creation)", () => {
     expect(mockPrisma.business.create).not.toHaveBeenCalled();
   });
 
-  it("aborts the transaction when the owner member insert fails", async () => {
+  it("runs in one $transaction and stops later writes when the owner member insert fails", async () => {
     mockPrisma.businessMember.create.mockRejectedValue(new Error("member insert failed"));
     const app = await buildApp();
     apps.push(app);
@@ -235,7 +235,7 @@ describe("POST /api/businesses (template-based creation)", () => {
     expect(mockPrisma.businessTemplate.create).not.toHaveBeenCalled();
   });
 
-  it("aborts the transaction when the template seed fails", async () => {
+  it("runs in one $transaction and stops later writes when the template seed fails", async () => {
     mockPrisma.crmTemplateModule.findMany.mockRejectedValue(new Error("seed failed"));
     const app = await buildApp();
     apps.push(app);

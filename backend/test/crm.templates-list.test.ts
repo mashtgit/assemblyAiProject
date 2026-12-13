@@ -105,10 +105,56 @@ describe("GET /api/templates", () => {
       ],
     });
     expect(mockPrisma.crmTemplate.findMany).toHaveBeenCalledWith({
-      where: { lifecycle: "published" },
+      where: { versions: { some: { lifecycle: "published" } } },
       orderBy: { createdAt: "asc" },
-      include: { versions: { orderBy: { version: "desc" }, take: 1 } },
+      include: {
+        versions: {
+          where: { lifecycle: "published" },
+          orderBy: [{ version: "desc" }, { createdAt: "desc" }],
+          take: 1,
+        },
+      },
     });
+  });
+
+  it("does not expose a draft version of a published template", async () => {
+    // The query asks for published versions only, so a draft sibling of the
+    // latest version never reaches the customer.
+    mockPrisma.crmTemplate.findMany.mockResolvedValue([
+      { ...publishedRow, versions: [publishedRow.versions[0]] },
+    ]);
+    const app = await buildCrmApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/templates",
+      headers: { cookie: `session=${session}` },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json().templates[0]).toMatchObject({ version: 2, versionId: "v2" });
+    expect(mockPrisma.crmTemplate.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({
+        include: expect.objectContaining({
+          versions: expect.objectContaining({ where: { lifecycle: "published" } }),
+        }),
+      }),
+    );
+  });
+
+  it("keeps templates with only draft versions out of the customer list", async () => {
+    mockPrisma.crmTemplate.findMany.mockResolvedValue([]);
+    const app = await buildCrmApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "GET",
+      url: "/api/templates",
+      headers: { cookie: `session=${session}` },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ templates: [] });
+    expect(mockPrisma.crmTemplate.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { versions: { some: { lifecycle: "published" } } } }),
+    );
   });
 });
 

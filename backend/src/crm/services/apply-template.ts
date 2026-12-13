@@ -18,7 +18,7 @@ export async function applyTemplate(
     include: { template: true },
   });
   if (!version) throw new Error("template version not found");
-  if (version.template.lifecycle !== "published") throw new Error("template not published");
+  if (version.lifecycle !== "published") throw new Error("template version not published");
 
   const business = await tx.business.findUnique({
     where: { id: businessId },
@@ -34,7 +34,7 @@ export async function applyTemplate(
   }
 
   const defaults = await tx.crmTemplateModule.findMany({
-    where: { templateId: version.templateId },
+    where: { versionId: templateVersionId },
   });
   const entitled = new Set(
     business.planId && business.plan ? business.plan.modules.map((m) => m.moduleKey) : [],

@@ -338,9 +338,9 @@ describe("POST /api/businesses seeds the entitlement", () => {
       plan: { modules: MODULE_KEYS.map((moduleKey) => ({ moduleKey })) },
     });
     const version = {
-      id: "v1", version: 1, templateId: "t1",
+      id: "v1", version: 1, templateId: "t1", lifecycle: "published",
       config: templateConfig("beauty_salon", "UTC"),
-      template: { id: "t1", industryKey: "beauty_salon", lifecycle: "published" },
+      template: { id: "t1", industryKey: "beauty_salon" },
     };
     mockPrisma.crmTemplateVersion.findFirst.mockResolvedValue(version);
     mockPrisma.crmTemplateVersion.findUnique.mockResolvedValue(version);

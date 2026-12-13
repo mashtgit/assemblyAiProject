@@ -50,9 +50,10 @@ function publishedVersion() {
   return {
     id: "v1",
     version: 1,
+    lifecycle: "published",
     config: TEMPLATE_CONFIG,
     templateId: "t1",
-    template: { id: "t1", key: "beauty", industryKey: "beauty_salon", lifecycle: "published" },
+    template: { id: "t1", key: "beauty", industryKey: "beauty_salon" },
   };
 }
 
@@ -105,8 +106,8 @@ describe("POST /api/businesses (template-based creation)", () => {
     // auto-resolved the latest published version for the industry
     expect(mockPrisma.crmTemplateVersion.findFirst).toHaveBeenCalledWith(
       expect.objectContaining({
-        where: { template: { industryKey: "beauty_salon", lifecycle: "published" } },
-        orderBy: { version: "desc" },
+        where: { lifecycle: "published", template: { industryKey: "beauty_salon" } },
+        orderBy: [{ createdAt: "desc" }, { version: "desc" }],
       }),
     );
     expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
@@ -169,10 +170,26 @@ describe("POST /api/businesses (template-based creation)", () => {
     expect(mockPrisma.$transaction).not.toHaveBeenCalled();
   });
 
-  it("400s an explicit version that is not a published template of this industry", async () => {
+  it("400s an explicit version that is not published", async () => {
     mockPrisma.crmTemplateVersion.findUnique.mockResolvedValue({
       ...publishedVersion(),
-      template: { ...publishedVersion().template, lifecycle: "draft" },
+      lifecycle: "draft",
+    });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/businesses", headers,
+      payload: { name: "N", industry: "beauty_salon", timezone: "UTC", templateVersionId: "v1" },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "no_published_template" });
+    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+  });
+
+  it("400s an explicit version from another industry", async () => {
+    mockPrisma.crmTemplateVersion.findUnique.mockResolvedValue({
+      ...publishedVersion(),
+      template: { ...publishedVersion().template, industryKey: "auto_service" },
     });
     const app = await buildApp();
     apps.push(app);
@@ -247,14 +264,25 @@ describe("applyTemplate", () => {
     expect(mockPrisma.crmTemplate.update).not.toHaveBeenCalled();
   });
 
-  it("rejects an unpublished template", async () => {
+  it("rejects an unpublished version", async () => {
     mockPrisma.crmTemplateVersion.findUnique.mockResolvedValue({
       ...publishedVersion(),
-      template: { ...publishedVersion().template, lifecycle: "draft" },
+      lifecycle: "draft",
     });
     await expect(applyTemplate(mockPrisma as never, "b1", "v1")).rejects.toThrow(/not published/);
     expect(mockPrisma.businessModule.createMany).not.toHaveBeenCalled();
     expect(mockPrisma.businessTemplate.create).not.toHaveBeenCalled();
+  });
+
+  it("reads module defaults by versionId", async () => {
+    mockPrisma.crmTemplateVersion.findUnique.mockResolvedValue(publishedVersion());
+    await applyTemplate(mockPrisma as never, "b1", "v2");
+    expect(mockPrisma.crmTemplateModule.findMany).toHaveBeenCalledWith(
+      expect.objectContaining({ where: { versionId: "v2" } }),
+    );
+    expect(mockPrisma.crmTemplateModule.findMany).not.toHaveBeenCalledWith(
+      expect.objectContaining({ where: { templateId: expect.anything() } }),
+    );
   });
 
   it("rejects a template from another industry", async () => {

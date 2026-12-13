@@ -82,9 +82,9 @@ describe("POST /api/businesses", () => {
     mockPrisma.business.create.mockResolvedValue({ id: "b1", name: "My salon" });
     const modules = ["contacts", "staff", "services", "appointments", "journal", "vehicles"];
     const version = {
-      id: "v1", version: 1, templateId: "t1",
+      id: "v1", version: 1, templateId: "t1", lifecycle: "published",
       config: templateConfig("beauty_salon", "UTC"),
-      template: { id: "t1", industryKey: "beauty_salon", lifecycle: "published" },
+      template: { id: "t1", industryKey: "beauty_salon" },
     };
     mockPrisma.crmTemplateVersion.findFirst.mockResolvedValue(version);
     mockPrisma.crmTemplateVersion.findUnique.mockResolvedValue(version);

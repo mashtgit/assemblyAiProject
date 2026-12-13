@@ -21,13 +21,20 @@ export const businessesRoutes: FastifyPluginAsync<{ config: Config }> = async (a
     return { businesses };
   });
 
-  // Published templates for the Create-New-CRM wizard: the customer picks a
-  // version explicitly; POST /api/businesses still validates it is published.
+  // Published template versions for the Create-New-CRM wizard: one row per
+  // template, always the newest published version; POST /api/businesses
+  // re-checks the chosen version is published.
   app.get("/api/templates", { preHandler: guard }, async () => {
     const templates = await prisma.crmTemplate.findMany({
-      where: { lifecycle: "published" },
+      where: { versions: { some: { lifecycle: "published" } } },
       orderBy: { createdAt: "asc" },
-      include: { versions: { orderBy: { version: "desc" }, take: 1 } },
+      include: {
+        versions: {
+          where: { lifecycle: "published" },
+          orderBy: [{ version: "desc" }, { createdAt: "desc" }],
+          take: 1,
+        },
+      },
     });
     return {
       templates: templates.map((template) => ({
@@ -66,11 +73,11 @@ export const businessesRoutes: FastifyPluginAsync<{ config: Config }> = async (a
           include: { template: true },
         })
       : await prisma.crmTemplateVersion.findFirst({
-          where: { template: { industryKey: industry, lifecycle: "published" } },
-          orderBy: { version: "desc" },
+          where: { lifecycle: "published", template: { industryKey: industry } },
+          orderBy: [{ createdAt: "desc" }, { version: "desc" }],
           include: { template: true },
         });
-    if (!version || version.template.lifecycle !== "published" || version.template.industryKey !== industry) {
+    if (!version || version.lifecycle !== "published" || version.template.industryKey !== industry) {
       return reply.code(400).send({
         error: "no published template for this industry",
         code: "no_published_template",

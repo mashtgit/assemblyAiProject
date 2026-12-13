@@ -5,12 +5,16 @@ export type ConfigError = { error: string; code?: string; field?: string };
 
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
 
-export function validateConfig(raw: unknown): ConfigError | null {
-  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+function isPlainObject(raw: unknown): raw is Record<string, unknown> {
+  return raw !== null && typeof raw === "object" && !Array.isArray(raw);
+}
+
+function validateConfigShape(raw: unknown, requireTimezone: boolean): ConfigError | null {
+  if (!isPlainObject(raw)) {
     return { error: "config must be an object", field: "config" };
   }
   const config = raw as Partial<BusinessConfig>;
-  if (typeof config.timezone !== "string" || !isValidTimezone(config.timezone)) {
+  if (requireTimezone && (typeof config.timezone !== "string" || !isValidTimezone(config.timezone))) {
     return { error: "invalid timezone", code: "invalid_timezone", field: "timezone" };
   }
   if (!Array.isArray(config.statuses) || config.statuses.length === 0) {
@@ -49,6 +53,22 @@ export function validateConfig(raw: unknown): ConfigError | null {
     }
   }
   return null;
+}
+
+export function validateConfig(raw: unknown): ConfigError | null {
+  return validateConfigShape(raw, true);
+}
+
+/** Template configs are stored without a timezone and must not carry the legacy modules mirror. */
+export function validateTemplateConfig(raw: unknown): ConfigError | null {
+  if (isPlainObject(raw) && "modules" in raw) {
+    return {
+      error: "template config must not carry a modules mirror",
+      code: "legacy_modules",
+      field: "modules",
+    };
+  }
+  return validateConfigShape(raw, false);
 }
 
 export function isValidTimezone(timezone: string): boolean {

@@ -232,9 +232,9 @@ describe("PUT /api/businesses/:businessId/config", () => {
     const newConfig = {
       ...currentConfig,
       statuses: [
-        { key: "booked", label: "Booked", kind: "active", isFinal: false, sortOrder: 0 },
-        { key: "arrived", label: "Arrived", kind: "active", isFinal: false, sortOrder: 1 },
-        { key: "done", label: "Done", kind: "completed", isFinal: true, sortOrder: 2 },
+        { key: "booked", label: "Booked", kind: "active" },
+        { key: "arrived", label: "Arrived", kind: "active" },
+        { key: "done", label: "Done", kind: "completed" },
       ],
     };
     mockPrisma.businessMember.findFirst.mockResolvedValue(membership(currentConfig));

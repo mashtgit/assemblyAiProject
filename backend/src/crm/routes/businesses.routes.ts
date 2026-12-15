@@ -175,11 +175,11 @@ export const businessesRoutes: FastifyPluginAsync<{ config: Config }> = async (a
         where: { businessId, key: { notIn: [...newKeys] } },
       });
       for (const [index, status] of config.statuses.entries()) {
-        const statusEx = status as { isFinal?: boolean; sortOrder?: number };
+        const isFinal = status.kind === "completed" || status.kind === "cancelled";
         await tx.appointmentStatus.upsert({
           where: { businessId_key: { businessId, key: status.key } },
-          update: { label: status.label, kind: status.kind, isFinal: statusEx.isFinal, sortOrder: statusEx.sortOrder ?? index },
-          create: { businessId, key: status.key, label: status.label, kind: status.kind, isFinal: statusEx.isFinal, sortOrder: statusEx.sortOrder ?? index },
+          update: { label: status.label, kind: status.kind, isFinal, sortOrder: index },
+          create: { businessId, key: status.key, label: status.label, kind: status.kind, isFinal, sortOrder: index },
         });
       }
 

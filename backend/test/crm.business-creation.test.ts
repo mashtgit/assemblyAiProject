@@ -28,6 +28,7 @@ const { mockPrisma } = vi.hoisted(() => {
     crmTemplateModule: { findMany: vi.fn() },
     industryModule: { findMany: vi.fn() },
     appointment: { count: vi.fn() },
+    appointmentStatus: { createMany: vi.fn() },
     agent: { findFirst: vi.fn(), findMany: vi.fn(), count: vi.fn() },
   };
   // tx = client in tests: Prisma's transactional guarantees are structural here.
@@ -155,6 +156,23 @@ describe("POST /api/businesses (template-based creation)", () => {
     expect(mockPrisma.crmTemplateVersion.findFirst).not.toHaveBeenCalled();
     expect(mockPrisma.businessTemplate.create).toHaveBeenCalledWith({
       data: { businessId: "b1", versionId: "v1" },
+    });
+  });
+
+  it("seeds AppointmentStatus rows when a business is created", async () => {
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/businesses", headers,
+      payload: { name: "My salon", industry: "beauty_salon", timezone: "Europe/Kyiv" },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.appointmentStatus.createMany).toHaveBeenCalledWith({
+      data: expect.arrayContaining([
+        expect.objectContaining({ businessId: "b1", key: "booked", kind: "active", isFinal: false }),
+        expect.objectContaining({ businessId: "b1", key: "done", kind: "completed", isFinal: true }),
+        expect.objectContaining({ businessId: "b1", key: "cancelled", kind: "cancelled", isFinal: true }),
+      ]),
     });
   });
 

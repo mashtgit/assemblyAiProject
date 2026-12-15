@@ -25,6 +25,7 @@ const { mockPrisma } = vi.hoisted(() => {
     businessModule: { createMany: vi.fn() },
     businessTemplate: { create: vi.fn() },
     industryModule: { findMany: vi.fn() },
+    appointmentStatus: { createMany: vi.fn() },
   };
   prisma.$transaction = vi.fn(async (fn: (tx: typeof prisma) => Promise<unknown>) => fn(prisma));
   return { mockPrisma: prisma };

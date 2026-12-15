@@ -54,4 +54,11 @@ export async function applyTemplate(
     data: defaults.map((d) => ({ businessId, moduleKey: d.moduleKey, enabled: d.enabled })),
   });
   await tx.businessTemplate.create({ data: { businessId, versionId: templateVersionId } });
+  await tx.appointmentStatus.createMany({
+    data: [
+      { businessId, key: "booked", label: "Booked", kind: "active", isFinal: false, sortOrder: 1 },
+      { businessId, key: "done", label: "Done", kind: "completed", isFinal: true, sortOrder: 2 },
+      { businessId, key: "cancelled", label: "Cancelled", kind: "cancelled", isFinal: true, sortOrder: 3 },
+    ],
+  });
 }

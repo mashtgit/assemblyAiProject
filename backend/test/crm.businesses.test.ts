@@ -25,7 +25,7 @@ const { mockPrisma } = vi.hoisted(() => {
     businessModule: { createMany: vi.fn() },
     businessTemplate: { create: vi.fn() },
     industryModule: { findMany: vi.fn() },
-    appointmentStatus: { createMany: vi.fn() },
+    appointmentStatus: { createMany: vi.fn(), upsert: vi.fn(), deleteMany: vi.fn() },
   };
   prisma.$transaction = vi.fn(async (fn: (tx: typeof prisma) => Promise<unknown>) => fn(prisma));
   return { mockPrisma: prisma };
@@ -225,6 +225,30 @@ describe("PUT /api/businesses/:businessId/config", () => {
     expect(mockPrisma.business.update).toHaveBeenCalledWith({
       where: { id: "b1" }, data: { config },
     });
+  });
+
+  it("syncs AppointmentStatus table when business config statuses change", async () => {
+    const currentConfig = validConfig();
+    const newConfig = {
+      ...currentConfig,
+      statuses: [
+        { key: "booked", label: "Booked", kind: "active" },
+        { key: "arrived", label: "Arrived", kind: "active" },
+      ],
+    };
+    mockPrisma.businessMember.findFirst.mockResolvedValue(membership(currentConfig));
+    mockPrisma.appointment.count.mockResolvedValue(0);
+    mockPrisma.business.update.mockResolvedValue({ id: "b1", config: newConfig });
+    mockPrisma.appointmentStatus.deleteMany.mockResolvedValue({ count: 2 });
+    mockPrisma.appointmentStatus.upsert.mockResolvedValue({ id: "s1", key: "booked" });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await put(app, newConfig);
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.appointmentStatus.deleteMany).toHaveBeenCalledWith({
+      where: { businessId: "b1", key: { notIn: ["booked", "arrived"] } },
+    });
+    expect(mockPrisma.appointmentStatus.upsert).toHaveBeenCalledTimes(2);
   });
 
   it("400s on an invalid status kind", async () => {

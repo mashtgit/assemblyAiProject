@@ -33,7 +33,7 @@ const { mockPrisma } = vi.hoisted(() => {
     crmTemplateModule: { findMany: vi.fn() },
     vehicle: { findMany: vi.fn() },
     appointment: { count: vi.fn() },
-    appointmentStatus: { createMany: vi.fn() },
+    appointmentStatus: { createMany: vi.fn(), upsert: vi.fn(), deleteMany: vi.fn() },
   };
   prisma.$transaction = vi.fn(async (fn: (tx: typeof prisma) => Promise<unknown>) => fn(prisma));
   return { mockPrisma: prisma };

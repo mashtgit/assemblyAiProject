@@ -168,6 +168,19 @@ export const businessesRoutes: FastifyPluginAsync<{ config: Config }> = async (a
     }
 
     const business = await prisma.business.update({ where: { id: businessId }, data: { config } });
+
+    // Keep the AppointmentStatus catalog in sync with the config statuses.
+    await prisma.appointmentStatus.deleteMany({
+      where: { businessId, key: { notIn: [...newKeys] } },
+    });
+    for (const status of config.statuses) {
+      await prisma.appointmentStatus.upsert({
+        where: { businessId_key: { businessId, key: status.key } },
+        update: { label: status.label, kind: status.kind, isFinal: false },
+        create: { businessId, key: status.key, label: status.label, kind: status.kind, isFinal: false, sortOrder: 0 },
+      });
+    }
+
     return { business };
   });
 

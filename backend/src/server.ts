@@ -4,6 +4,7 @@ import formbody from "@fastify/formbody";
 import websocket from "@fastify/websocket";
 import Fastify from "fastify";
 import { loadConfig } from "./config.js";
+import { registerErrorMapping } from "./error-mapping.js";
 import { registerSecurity } from "./security.js";
 import { agentsRoutes } from "./routes/agents.routes.js";
 import { ttsConfigsRoutes } from "./routes/ttsConfigs.routes.js";
@@ -19,6 +20,7 @@ import { twilioMediaRoutes } from "./routes/twilioMedia.routes.js";
 async function main() {
   const config = loadConfig();
   const app = Fastify({ logger: true });
+  registerErrorMapping(app);
   app.log.info(
     {
       aaiApiKeyConfigured: Boolean(config.assemblyAiApiKey),

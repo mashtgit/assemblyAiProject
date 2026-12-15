@@ -177,6 +177,33 @@ describe("POST /api/businesses (template-based creation)", () => {
     });
   });
 
+  it("seeds custom template statuses instead of hardcoded defaults", async () => {
+    const customVersion = {
+      ...publishedVersion(),
+      config: {
+        ...TEMPLATE_CONFIG,
+        statuses: [
+          { key: "booked", label: "Booked", kind: "active" },
+          { key: "checked_in", label: "Checked In", kind: "active" },
+          { key: "done", label: "Done", kind: "completed" },
+        ],
+      },
+    };
+    mockPrisma.crmTemplateVersion.findFirst.mockResolvedValue(customVersion);
+    mockPrisma.crmTemplateVersion.findUnique.mockResolvedValue(customVersion);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/businesses", headers,
+      payload: { name: "My salon", industry: "beauty_salon", timezone: "Europe/Kyiv" },
+    });
+    expect(res.statusCode).toBe(200);
+    const createData = mockPrisma.appointmentStatus.createMany.mock.calls.at(-1)?.[0].data as Array<{ key: string; kind: string; isFinal: boolean; sortOrder: number }>;
+    expect(createData.map((s) => s.key)).toEqual(["booked", "checked_in", "done"]);
+    expect(createData.map((s) => s.key)).not.toContain("cancelled");
+    expect(createData.find((s) => s.key === "done")).toMatchObject({ kind: "completed", isFinal: true, sortOrder: 2 });
+  });
+
   it("400s when no published template exists for the industry", async () => {
     mockPrisma.crmTemplateVersion.findFirst.mockResolvedValue(null);
     const app = await buildApp();

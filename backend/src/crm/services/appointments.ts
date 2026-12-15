@@ -34,9 +34,12 @@ function ctxFor(businessId: string, actor: Actor): BusinessContext {
   return { businessId, userId: actor.id, role: actor.kind };
 }
 
-function validStatus(config: unknown, status: string): boolean {
-  const statuses = (config as { statuses?: { key?: unknown }[] } | null)?.statuses;
-  return Array.isArray(statuses) && statuses.some((s) => s && typeof s.key === "string" && s.key === status);
+async function loadAllowedStatuses(businessId: string): Promise<Set<string>> {
+  const rows = await prisma.appointmentStatus.findMany({
+    where: { businessId },
+    select: { key: true },
+  });
+  return new Set(rows.map((r) => r.key));
 }
 
 /** Wall-clock check in the business timezone; ranges never span midnight (validators reject end <= start). */
@@ -153,9 +156,17 @@ export async function createAppointment(input: {
     return reject(404, "vehicle not found", "vehicle_not_found", "vehicleId");
   }
 
+  if (contactId && vehicleId) {
+    const vehicle = await prisma.vehicle.findUnique({ where: { id: vehicleId } });
+    if (vehicle?.contactId !== contactId) {
+      return reject(400, "vehicle does not belong to contact", "vehicle_contact_mismatch", "vehicleId");
+    }
+  }
+
   const status = typeof input.status === "string" ? input.status : "";
   const cfg = await loadConfig(businessId, input.config) as BusinessConfig | null;
-  if (!validStatus(cfg, status)) {
+  const allowedStatuses = await loadAllowedStatuses(businessId);
+  if (!allowedStatuses.has(status)) {
     return reject(400, "invalid status", "invalid_status", "status");
   }
 
@@ -267,10 +278,29 @@ export async function updateAppointment(input: {
       data.vehicleId = vehicleId;
     }
   }
+
+  const effectiveContactId = data.contactId ?? current.contactId;
+  const effectiveVehicleId = data.vehicleId ?? current.vehicleId;
+  if (effectiveContactId && effectiveVehicleId) {
+    const vehicle = await prisma.vehicle.findUnique({ where: { id: effectiveVehicleId } });
+    if (vehicle?.contactId !== effectiveContactId) {
+      return reject(400, "vehicle does not belong to contact", "vehicle_contact_mismatch", "vehicleId");
+    }
+  }
+
   if ("status" in body) {
     const status = typeof body.status === "string" ? body.status : "";
-    if (!validStatus(await loadConfig(businessId, input.config), status)) {
+    const allowedStatuses = await loadAllowedStatuses(businessId);
+    if (!allowedStatuses.has(status)) {
       return reject(400, "invalid status", "invalid_status", "status");
+    }
+    // Cannot transition away from a final status.
+    const currentStatus = await prisma.appointmentStatus.findFirst({
+      where: { businessId, key: current.status },
+      select: { isFinal: true },
+    });
+    if (currentStatus?.isFinal && status !== current.status) {
+      return reject(400, "status transition not allowed", "status_transition_not_allowed", "status");
     }
     data.status = status;
   }
@@ -357,9 +387,16 @@ export async function cancelAppointment(input: {
   if (!current) {
     return reject(404, "appointment not found");
   }
+  const cancelled = await prisma.appointmentStatus.findFirst({
+    where: { businessId, kind: "cancelled" },
+    select: { key: true },
+  });
+  if (!cancelled) {
+    return reject(400, "no cancelled status configured for this business", "no_cancelled_status", "status");
+  }
   try {
     const appointment = await db.appointment.update({
-      where: { id, businessId }, data: { status: "cancelled" },
+      where: { id, businessId }, data: { status: cancelled.key },
     });
     await recordActivity({
       businessId, eventType: "appointment.cancelled", actorType: actor.kind, actorId: actor.id,

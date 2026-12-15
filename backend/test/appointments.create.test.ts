@@ -16,9 +16,10 @@ const { mockPrisma } = vi.hoisted(() => ({
     contact: { findFirst: vi.fn() },
     employee: { findFirst: vi.fn() },
     service: { findFirst: vi.fn() },
-    vehicle: { findFirst: vi.fn() },
+    vehicle: { findFirst: vi.fn(), findUnique: vi.fn() },
     business: { findUnique: vi.fn() },
     industryModule: { findMany: vi.fn() },
+    appointmentStatus: { findMany: vi.fn() },
     appointment: { count: vi.fn(), create: vi.fn(), findMany: vi.fn(), findUnique: vi.fn() },
   },
 }));
@@ -80,6 +81,13 @@ function stubMember() {
   mockPrisma.businessMember.findFirst.mockResolvedValue(membership());
   mockPrisma.contact.findFirst.mockResolvedValue({ id: "c1" });
   mockPrisma.employee.findFirst.mockResolvedValue({ id: "e1" });
+  mockPrisma.service.findFirst.mockResolvedValue({ id: "s1" });
+  mockPrisma.vehicle.findFirst.mockResolvedValue({ id: "v1", contactId: "c1" });
+  mockPrisma.appointmentStatus.findMany.mockResolvedValue([
+    { key: "booked", kind: "active", isFinal: false },
+    { key: "done", kind: "completed", isFinal: true },
+    { key: "cancelled", kind: "cancelled", isFinal: true },
+  ]);
   mockPrisma.appointment.count.mockResolvedValue(0);
   mockPrisma.appointment.create.mockImplementation(async ({ data }: { data: unknown }) => ({ id: "ap1", ...(data as object) }));
 }
@@ -134,6 +142,22 @@ describe("POST /api/businesses/:businessId/appointments", () => {
         source: "manual", note: "first visit",
       },
     });
+  });
+
+  it("400s when the vehicle belongs to a different contact", async () => {
+    stubMember();
+    mockPrisma.vehicle.findFirst.mockResolvedValue({ id: "v1", contactId: "c2" });
+    mockPrisma.vehicle.findUnique.mockResolvedValue({ id: "v1", contactId: "c2" });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await post(app, body({ vehicleId: "v1" }));
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({
+      error: "vehicle does not belong to contact",
+      code: "vehicle_contact_mismatch",
+      field: "vehicleId",
+    });
+    expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
   });
 
   it("400s when the manual time is before opening hours", async () => {

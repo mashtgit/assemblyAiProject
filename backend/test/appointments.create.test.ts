@@ -106,6 +106,21 @@ describe("POST /api/businesses/:businessId/appointments", () => {
     });
   });
 
+  it("400s when the manual time is before opening hours", async () => {
+    stubMember();
+    const app = await buildApp();
+    apps.push(app);
+    const res = await post(app, body({
+      startsAt: "2026-12-10T05:00:00.000Z", // 07:00 Kyiv, opens 09:00
+      endsAt: "2026-12-10T06:00:00.000Z",
+    }));
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({
+      error: "outside working hours", code: "outside_working_hours", field: "startsAt",
+    });
+    expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
+  });
+
   it("409s on a conflicting slot and creates when free", async () => {
     stubMember();
     mockPrisma.appointment.count.mockResolvedValueOnce(1);

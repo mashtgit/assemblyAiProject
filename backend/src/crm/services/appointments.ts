@@ -39,6 +39,32 @@ function validStatus(config: unknown, status: string): boolean {
   return Array.isArray(statuses) && statuses.some((s) => s && typeof s.key === "string" && s.key === status);
 }
 
+/** Wall-clock check in the business timezone; ranges never span midnight (validators reject end <= start). */
+function withinWorkingHours(config: BusinessConfig, startsAt: Date, endsAt: Date): boolean {
+  const partsOf = (d: Date) => new Intl.DateTimeFormat("en-CA", {
+    timeZone: config.timezone, year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+  }).formatToParts(d);
+  const num = (p: Intl.DateTimeFormatPart[], t: string) =>
+    Number(p.find((part) => part.type === t)?.value);
+  const dayOf = (p: Intl.DateTimeFormatPart[]) =>
+    `${num(p, "year")}-${num(p, "month")}-${num(p, "day")}`;
+  const from = partsOf(startsAt);
+  const to = partsOf(endsAt);
+  if (dayOf(from) !== dayOf(to)) return false;
+  const minutes = (p: Intl.DateTimeFormatPart[]) => num(p, "hour") * 60 + num(p, "minute");
+  const fromMin = minutes(from);
+  const toMin = minutes(to);
+  const label = new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: config.timezone })
+    .format(startsAt);
+  const ranges = config.workingHours[weekdayByLabel[label] ?? "mon"] ?? [];
+  return ranges.some((range) => {
+    const [sh, sm] = range.start.split(":").map(Number);
+    const [eh, em] = range.end.split(":").map(Number);
+    return fromMin >= sh * 60 + sm && toMin <= eh * 60 + em;
+  });
+}
+
 /** Route callers pass the membership config; other callers load it by business. */
 async function loadConfig(businessId: string, provided: unknown): Promise<unknown> {
   if (provided !== undefined) return provided;
@@ -128,7 +154,8 @@ export async function createAppointment(input: {
   }
 
   const status = typeof input.status === "string" ? input.status : "";
-  if (!validStatus(await loadConfig(businessId, input.config), status)) {
+  const cfg = await loadConfig(businessId, input.config) as BusinessConfig | null;
+  if (!validStatus(cfg, status)) {
     return reject(400, "invalid status", "invalid_status", "status");
   }
 
@@ -136,6 +163,9 @@ export async function createAppointment(input: {
   const endsAt = parseDate(input.endsAt);
   if (!startsAt || !endsAt || endsAt <= startsAt) {
     return reject(400, "invalid range", "invalid_range", "startsAt");
+  }
+  if (cfg?.workingHours && !withinWorkingHours(cfg, startsAt, endsAt)) {
+    return reject(400, "outside working hours", "outside_working_hours", "startsAt");
   }
 
   const note = typeof input.note === "string" ? input.note.trim() || null : null;
@@ -262,6 +292,14 @@ export async function updateAppointment(input: {
   const endsAt = data.endsAt ?? current.endsAt;
   if (endsAt <= startsAt) {
     return reject(400, "invalid range", "invalid_range", "startsAt");
+  }
+  // Only a time change is gated: a status/note-only update must keep working on
+  // appointments that were booked before this rule existed.
+  if (data.startsAt !== undefined || data.endsAt !== undefined) {
+    const cfg = await loadConfig(businessId, input.config) as BusinessConfig | null;
+    if (cfg?.workingHours && !withinWorkingHours(cfg, startsAt, endsAt)) {
+      return reject(400, "outside working hours", "outside_working_hours", "startsAt");
+    }
   }
   if ("note" in body) {
     data.note = typeof body.note === "string" ? body.note.trim() || null : null;

@@ -185,6 +185,31 @@ describe("PUT /api/businesses/:businessId/appointments/:id", () => {
     expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
   });
 
+  it("400s a reschedule outside working hours", async () => {
+    stubMember();
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", {
+      startsAt: "2026-12-10T05:00:00.000Z", endsAt: "2026-12-10T06:00:00.000Z",
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "outside_working_hours" });
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+  });
+
+  it("still allows a status-only update on an appointment outside hours", async () => {
+    stubMember();
+    mockPrisma.appointment.findUnique.mockResolvedValue(existing({
+      startsAt: new Date("2026-12-10T05:00:00.000Z"),
+      endsAt: new Date("2026-12-10T06:00:00.000Z"),
+    }));
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { status: "done" });
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.appointment.count).not.toHaveBeenCalled();
+  });
+
   it("updates a free slot and excludes the appointment itself from the conflict count", async () => {
     stubMember();
     const app = await buildApp();

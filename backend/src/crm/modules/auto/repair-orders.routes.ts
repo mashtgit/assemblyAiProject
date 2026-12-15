@@ -95,6 +95,11 @@ export const repairOrdersRoutes: FastifyPluginAsync<{ config: Config }> = async 
     if (!await assertSameBusiness(membership, "vehicle", vehicleId)) return reply.code(404).send(REF_ERRORS.vehicle);
     if (!await assertSameBusiness(membership, "appointment", appointmentId)) return reply.code(404).send(REF_ERRORS.appointment);
 
+    const vehicle = await prisma.vehicle.findUnique({ where: { id: vehicleId } });
+    if (vehicle?.contactId !== contactId) {
+      return reply.code(400).send({ error: "vehicle does not belong to contact", code: "vehicle_contact_mismatch", field: "vehicleId" });
+    }
+
     try {
       const repairOrder = await prisma.repairOrder.create({
         data: { businessId, contactId, vehicleId, appointmentId, number, status, complaint, workSummary },
@@ -156,6 +161,13 @@ export const repairOrdersRoutes: FastifyPluginAsync<{ config: Config }> = async 
     if (data.contactId !== undefined && !await assertSameBusiness(membership, "contact", data.contactId)) return reply.code(404).send(REF_ERRORS.contact);
     if (data.vehicleId !== undefined && !await assertSameBusiness(membership, "vehicle", data.vehicleId)) return reply.code(404).send(REF_ERRORS.vehicle);
     if (data.appointmentId && !await assertSameBusiness(membership, "appointment", data.appointmentId)) return reply.code(404).send(REF_ERRORS.appointment);
+
+    if (data.contactId !== undefined && data.vehicleId !== undefined) {
+      const vehicle = await prisma.vehicle.findUnique({ where: { id: data.vehicleId } });
+      if (vehicle?.contactId !== data.contactId) {
+        return reply.code(400).send({ error: "vehicle does not belong to contact", code: "vehicle_contact_mismatch", field: "vehicleId" });
+      }
+    }
 
     try {
       const repairOrder = await prisma.repairOrder.update({ where: { id, businessId }, data });

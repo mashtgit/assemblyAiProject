@@ -16,7 +16,7 @@ const { mockPrisma } = vi.hoisted(() => ({
     contact: { findFirst: vi.fn() },
     employee: { findFirst: vi.fn() },
     service: { findFirst: vi.fn() },
-    vehicle: { findFirst: vi.fn() },
+    vehicle: { findFirst: vi.fn(), findUnique: vi.fn() },
     business: { findUnique: vi.fn() },
     industryModule: { findMany: vi.fn() },
     appointment: {
@@ -224,6 +224,23 @@ describe("PUT /api/businesses/:businessId/appointments/:id", () => {
     const res = await update(app, "ap1", { status: "done" });
     expect(res.statusCode).toBe(200);
     expect(mockPrisma.appointment.count).not.toHaveBeenCalled();
+  });
+
+  it("400s when the updated vehicle belongs to a different contact", async () => {
+    stubMember();
+    mockPrisma.appointment.findUnique.mockResolvedValue(existing());
+    mockPrisma.vehicle.findFirst.mockResolvedValue({ id: "v2", contactId: "c2" });
+    mockPrisma.vehicle.findUnique.mockResolvedValue({ id: "v2", contactId: "c2" });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { vehicleId: "v2" });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({
+      error: "vehicle does not belong to contact",
+      code: "vehicle_contact_mismatch",
+      field: "vehicleId",
+    });
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
   });
 
   it("updates a free slot and excludes the appointment itself from the conflict count", async () => {

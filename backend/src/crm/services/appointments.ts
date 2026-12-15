@@ -153,6 +153,13 @@ export async function createAppointment(input: {
     return reject(404, "vehicle not found", "vehicle_not_found", "vehicleId");
   }
 
+  if (contactId && vehicleId) {
+    const vehicle = await prisma.vehicle.findUnique({ where: { id: vehicleId } });
+    if (vehicle?.contactId !== contactId) {
+      return reject(400, "vehicle does not belong to contact", "vehicle_contact_mismatch", "vehicleId");
+    }
+  }
+
   const status = typeof input.status === "string" ? input.status : "";
   const cfg = await loadConfig(businessId, input.config) as BusinessConfig | null;
   if (!validStatus(cfg, status)) {
@@ -267,6 +274,16 @@ export async function updateAppointment(input: {
       data.vehicleId = vehicleId;
     }
   }
+
+  const effectiveContactId = data.contactId ?? current.contactId;
+  const effectiveVehicleId = data.vehicleId ?? current.vehicleId;
+  if (effectiveContactId && effectiveVehicleId) {
+    const vehicle = await prisma.vehicle.findUnique({ where: { id: effectiveVehicleId } });
+    if (vehicle?.contactId !== effectiveContactId) {
+      return reject(400, "vehicle does not belong to contact", "vehicle_contact_mismatch", "vehicleId");
+    }
+  }
+
   if ("status" in body) {
     const status = typeof body.status === "string" ? body.status : "";
     if (!validStatus(await loadConfig(businessId, input.config), status)) {

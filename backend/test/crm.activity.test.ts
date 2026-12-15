@@ -21,6 +21,11 @@ function stubPolicy() {
     plan: { modules: MODULES.map((moduleKey) => ({ moduleKey })) },
   });
   mockPrisma.industryModule.findMany.mockResolvedValue(MODULES.map((moduleKey) => ({ moduleKey })));
+  mockPrisma.appointmentStatus.findMany.mockResolvedValue([
+    { key: "booked", kind: "active", isFinal: false },
+    { key: "done", kind: "completed", isFinal: true },
+    { key: "cancelled", kind: "cancelled", isFinal: true },
+  ]);
 }
 
 const { mockPrisma } = vi.hoisted(() => ({
@@ -33,6 +38,7 @@ const { mockPrisma } = vi.hoisted(() => ({
     service: { findFirst: vi.fn() },
     vehicle: { findFirst: vi.fn() },
     appointment: { findFirst: vi.fn(), create: vi.fn(), count: vi.fn(), findMany: vi.fn() },
+    appointmentStatus: { findMany: vi.fn() },
     call: { findMany: vi.fn() },
     activity: { create: vi.fn(), findMany: vi.fn() },
   },

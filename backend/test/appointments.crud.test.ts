@@ -5,6 +5,7 @@ import { signSession } from "../src/auth/session.js";
 import type { Config } from "../src/config.js";
 import { crmRoutes } from "../src/crm/index.js";
 import { MODULE_KEYS } from "../src/crm/services/authorization.js";
+import { cancelAppointment, type Actor } from "../src/crm/services/appointments.js";
 import { templateConfig, type BusinessConfig } from "../src/crm/templates/index.js";
 
 const SECRET = "test-secret";
@@ -19,6 +20,7 @@ const { mockPrisma } = vi.hoisted(() => ({
     vehicle: { findFirst: vi.fn(), findUnique: vi.fn() },
     business: { findUnique: vi.fn() },
     industryModule: { findMany: vi.fn() },
+    appointmentStatus: { findMany: vi.fn(), findFirst: vi.fn() },
     appointment: {
       count: vi.fn(), create: vi.fn(), findMany: vi.fn(),
       findUnique: vi.fn(), update: vi.fn(), delete: vi.fn(),
@@ -43,6 +45,11 @@ function stubPolicy() {
     plan: { modules: MODULES.map((moduleKey) => ({ moduleKey })) },
   });
   mockPrisma.industryModule.findMany.mockResolvedValue(MODULES.map((moduleKey) => ({ moduleKey })));
+  mockPrisma.appointmentStatus.findMany.mockResolvedValue([
+    { key: "booked", kind: "active", isFinal: false },
+    { key: "done", kind: "completed", isFinal: true },
+    { key: "cancelled", kind: "cancelled", isFinal: true },
+  ]);
 }
 
 async function buildApp(): Promise<FastifyInstance> {
@@ -320,6 +327,51 @@ describe("PUT /api/businesses/:businessId/appointments/:id", () => {
     expect(missing.json()).toEqual({ error: "appointment not found" });
     const broken = await update(app, "ap1", { status: "done" });
     expect(broken.statusCode).toBe(500);
+  });
+
+  it("400s when transitioning from a final status", async () => {
+    stubMember();
+    mockPrisma.appointment.findUnique.mockResolvedValue(existing({ status: "done" }));
+    mockPrisma.appointmentStatus.findFirst.mockResolvedValue({ isFinal: true });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { status: "booked" });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "status_transition_not_allowed" });
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+  });
+});
+
+describe("cancelAppointment (service)", () => {
+  const actor: Actor = { kind: "user", id: "u1" };
+
+  it("400s when no cancelled status exists in the business AppointmentStatus table", async () => {
+    mockPrisma.appointmentStatus.findMany.mockResolvedValue([
+      { key: "booked", kind: "active", isFinal: false },
+      { key: "done", kind: "completed", isFinal: true },
+    ]);
+    mockPrisma.appointmentStatus.findFirst.mockResolvedValue(null);
+    mockPrisma.appointment.findUnique.mockResolvedValue(existing({ status: "booked" }));
+    const result = await cancelAppointment({ businessId: "b1", actor, id: "ap1" });
+    expect(result.ok).toBe(false);
+    expect(result.error.code).toBe("no_cancelled_status");
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+  });
+
+  it("uses the cancelled status key from the AppointmentStatus table", async () => {
+    mockPrisma.appointmentStatus.findMany.mockResolvedValue([
+      { key: "booked", kind: "active", isFinal: false },
+      { key: "cancelled", kind: "cancelled", isFinal: true },
+    ]);
+    mockPrisma.appointmentStatus.findFirst.mockResolvedValue({ key: "cancelled" });
+    mockPrisma.appointment.findUnique.mockResolvedValue(existing({ status: "booked" }));
+    mockPrisma.appointment.update.mockResolvedValue({ id: "ap1", status: "cancelled" });
+    const result = await cancelAppointment({ businessId: "b1", actor, id: "ap1" });
+    expect(result.ok).toBe(true);
+    expect(mockPrisma.appointment.update).toHaveBeenCalledWith({
+      where: { id: "ap1", businessId: "b1" },
+      data: { status: "cancelled" },
+    });
   });
 });
 

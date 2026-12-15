@@ -19,6 +19,7 @@ const { mockPrisma } = vi.hoisted(() => ({
     vehicle: { findFirst: vi.fn(), findUnique: vi.fn() },
     business: { findUnique: vi.fn() },
     industryModule: { findMany: vi.fn() },
+    appointmentStatus: { findMany: vi.fn() },
     appointment: { count: vi.fn(), create: vi.fn(), findMany: vi.fn(), findUnique: vi.fn() },
   },
 }));
@@ -82,6 +83,11 @@ function stubMember() {
   mockPrisma.employee.findFirst.mockResolvedValue({ id: "e1" });
   mockPrisma.service.findFirst.mockResolvedValue({ id: "s1" });
   mockPrisma.vehicle.findFirst.mockResolvedValue({ id: "v1", contactId: "c1" });
+  mockPrisma.appointmentStatus.findMany.mockResolvedValue([
+    { key: "booked", kind: "active", isFinal: false },
+    { key: "done", kind: "completed", isFinal: true },
+    { key: "cancelled", kind: "cancelled", isFinal: true },
+  ]);
   mockPrisma.appointment.count.mockResolvedValue(0);
   mockPrisma.appointment.create.mockImplementation(async ({ data }: { data: unknown }) => ({ id: "ap1", ...(data as object) }));
 }

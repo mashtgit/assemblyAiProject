@@ -26,6 +26,7 @@ function stubPolicy() {
     { key: "done", kind: "completed", isFinal: true },
     { key: "cancelled", kind: "cancelled", isFinal: true },
   ]);
+  mockPrisma.appointmentStatus.findFirst.mockResolvedValue({ isFinal: false });
 }
 
 const { mockPrisma } = vi.hoisted(() => ({
@@ -38,7 +39,7 @@ const { mockPrisma } = vi.hoisted(() => ({
     service: { findFirst: vi.fn() },
     vehicle: { findFirst: vi.fn() },
     appointment: { findFirst: vi.fn(), create: vi.fn(), count: vi.fn(), findMany: vi.fn() },
-    appointmentStatus: { findMany: vi.fn() },
+    appointmentStatus: { findMany: vi.fn(), findFirst: vi.fn() },
     call: { findMany: vi.fn() },
     activity: { create: vi.fn(), findMany: vi.fn() },
   },

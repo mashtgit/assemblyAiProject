@@ -20,7 +20,7 @@ const { mockPrisma } = vi.hoisted(() => ({
     service: { findFirst: vi.fn() },
     vehicle: { findFirst: vi.fn(), create: vi.fn() },
     appointment: { count: vi.fn(), create: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
-    appointmentStatus: { findMany: vi.fn() },
+    appointmentStatus: { findMany: vi.fn(), findFirst: vi.fn() },
   },
 }));
 vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
@@ -79,6 +79,7 @@ function stubRefs() {
     { key: "done", kind: "completed", isFinal: true },
     { key: "cancelled", kind: "cancelled", isFinal: true },
   ]);
+  mockPrisma.appointmentStatus.findFirst.mockResolvedValue({ isFinal: false });
 }
 
 beforeEach(() => {

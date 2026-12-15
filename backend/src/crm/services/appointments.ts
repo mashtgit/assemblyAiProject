@@ -175,6 +175,13 @@ export async function createAppointment(input: {
   if (!allowedStatuses.has(status)) {
     return reject(400, "invalid status", "invalid_status", "status");
   }
+  const targetStatus = await prisma.appointmentStatus.findFirst({
+    where: { businessId, key: status },
+    select: { isFinal: true },
+  });
+  if (targetStatus?.isFinal) {
+    return reject(400, "cannot create appointment in final status", "status_transition_not_allowed", "status");
+  }
 
   const startsAt = parseDate(input.startsAt);
   const endsAt = parseDate(input.endsAt);

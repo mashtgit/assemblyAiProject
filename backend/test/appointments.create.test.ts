@@ -19,7 +19,7 @@ const { mockPrisma } = vi.hoisted(() => ({
     vehicle: { findFirst: vi.fn(), findUnique: vi.fn() },
     business: { findUnique: vi.fn() },
     industryModule: { findMany: vi.fn() },
-    appointmentStatus: { findMany: vi.fn() },
+    appointmentStatus: { findMany: vi.fn(), findFirst: vi.fn() },
     appointment: { count: vi.fn(), create: vi.fn(), findMany: vi.fn(), findUnique: vi.fn() },
   },
 }));
@@ -216,6 +216,17 @@ describe("POST /api/businesses/:businessId/appointments", () => {
     expect(res.statusCode).toBe(400);
     expect(res.json().code).toBe("invalid_status");
     expect(mockPrisma.appointment.count).not.toHaveBeenCalled();
+    expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
+  });
+
+  it("400s when creating directly in a final status", async () => {
+    stubMember();
+    mockPrisma.appointmentStatus.findFirst.mockResolvedValue({ isFinal: true });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await post(app, body({ status: "done" }));
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "status_transition_not_allowed" });
     expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
   });
 

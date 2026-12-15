@@ -5,6 +5,7 @@ import { signSession } from "../src/auth/session.js";
 import type { Config } from "../src/config.js";
 import { crmRoutes } from "../src/crm/index.js";
 import { templateConfig } from "../src/crm/templates/index.js";
+import { MODULE_KEYS } from "../src/crm/services/authorization.js";
 
 const SECRET = "test-secret";
 const cfg = { sessionSecret: SECRET } as unknown as Config;
@@ -16,13 +17,29 @@ const SEVEN_DAYS_AGO = new Date("2026-11-29T22:00:00.000Z");
 const { mockPrisma } = vi.hoisted(() => ({
   mockPrisma: {
     businessMember: { findFirst: vi.fn() },
-    business: { count: vi.fn() },
+    business: { count: vi.fn(), findUnique: vi.fn() },
+    industryModule: { findMany: vi.fn() },
     activity: { findMany: vi.fn() },
     call: { findMany: vi.fn() },
     appointment: { findMany: vi.fn() },
   },
 }));
 vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
+
+// Module policy: compatible + entitled + activated, so the gated journal route stays reachable.
+const MODULES = MODULE_KEYS.map((key) => key);
+function policyFacts(disabled: string[] = []) {
+  return {
+    industry: "beauty_salon",
+    planId: "default",
+    businessModules: MODULES.map((moduleKey) => ({ moduleKey, enabled: !disabled.includes(moduleKey) })),
+    plan: { modules: MODULES.map((moduleKey) => ({ moduleKey })) },
+  };
+}
+function stubPolicy(disabled: string[] = []) {
+  mockPrisma.business.findUnique.mockResolvedValue(policyFacts(disabled));
+  mockPrisma.industryModule.findMany.mockResolvedValue(MODULES.map((moduleKey) => ({ moduleKey })));
+}
 
 async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify();
@@ -68,6 +85,7 @@ function stubData(businessCount = 1) {
   mockPrisma.businessMember.findFirst.mockResolvedValue(membership);
   mockPrisma.business.count.mockResolvedValue(businessCount);
   mockPrisma.activity.findMany.mockResolvedValue(activityRows);
+  stubPolicy();
 }
 
 function list(app: FastifyInstance, query = "", auth = true) {
@@ -105,6 +123,18 @@ afterEach(async () => {
 });
 
 describe("GET /api/businesses/:businessId/journal", () => {
+  it("404s when the journal module is disabled", async () => {
+    stubData();
+    stubPolicy(["journal"]);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await list(app);
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: "journal module disabled" });
+    expect(mockPrisma.business.count).not.toHaveBeenCalled();
+    expect(mockPrisma.activity.findMany).not.toHaveBeenCalled();
+  });
+
   it("requires a session and 404s for a non-member before any data access", async () => {
     stubData();
     mockPrisma.businessMember.findFirst.mockResolvedValue(null);

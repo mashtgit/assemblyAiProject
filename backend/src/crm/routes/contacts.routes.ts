@@ -5,6 +5,7 @@ import { prisma } from "../../db/client.js";
 import { createContact, parseName, parsePhone } from "../services/contacts.js";
 import { serviceErrorBody } from "../services/service-result.js";
 import { requireMembership } from "../services/membership.js";
+import { moduleDenied } from "../services/policy.js";
 import { recordActivity } from "../services/activity.js";
 
 export const contactsRoutes: FastifyPluginAsync<{ config: Config }> = async (app, { config }) => {
@@ -16,6 +17,8 @@ export const contactsRoutes: FastifyPluginAsync<{ config: Config }> = async (app
     if (!membership) {
       return reply.code(404).send({ error: "business not found" });
     }
+    const denied = await moduleDenied(membership, req.userId!, "contacts", "read");
+    if (denied) return reply.code(404).send(denied);
 
     const { q } = req.query as { q?: unknown };
     const search = typeof q === "string" ? q.trim() : "";
@@ -41,6 +44,8 @@ export const contactsRoutes: FastifyPluginAsync<{ config: Config }> = async (app
     if (!membership) {
       return reply.code(404).send({ error: "business not found" });
     }
+    const denied = await moduleDenied(membership, req.userId!, "contacts", "write");
+    if (denied) return reply.code(404).send(denied);
 
     const body = (req.body ?? {}) as Record<string, unknown>;
     const result = await createContact({
@@ -59,6 +64,8 @@ export const contactsRoutes: FastifyPluginAsync<{ config: Config }> = async (app
     if (!membership) {
       return reply.code(404).send({ error: "business not found" });
     }
+    const denied = await moduleDenied(membership, req.userId!, "contacts", "write");
+    if (denied) return reply.code(404).send(denied);
 
     const body = (req.body ?? {}) as Record<string, unknown>;
     const data: { name?: string; phone?: string; note?: string | null } = {};
@@ -101,6 +108,8 @@ export const contactsRoutes: FastifyPluginAsync<{ config: Config }> = async (app
     if (!membership) {
       return reply.code(404).send({ error: "business not found" });
     }
+    const denied = await moduleDenied(membership, req.userId!, "contacts", "write");
+    if (denied) return reply.code(404).send(denied);
 
     const count = await prisma.appointment.count({ where: { businessId, contactId: id } });
     if (count > 0) {

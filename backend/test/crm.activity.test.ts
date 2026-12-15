@@ -6,14 +6,28 @@ import type { Config } from "../src/config.js";
 import { crmRoutes } from "../src/crm/index.js";
 import { recordActivity } from "../src/crm/services/activity.js";
 import { templateConfig } from "../src/crm/templates/index.js";
+import { MODULE_KEYS } from "../src/crm/services/authorization.js";
 
 const SECRET = "test-secret";
 const cfg = { sessionSecret: SECRET } as unknown as Config;
 
+// Module policy: compatible + entitled + activated, so gated routes stay reachable.
+const MODULES = MODULE_KEYS.map((key) => key);
+function stubPolicy() {
+  mockPrisma.business.findUnique.mockResolvedValue({
+    industry: "beauty_salon",
+    planId: "default",
+    businessModules: MODULES.map((moduleKey) => ({ moduleKey, enabled: true })),
+    plan: { modules: MODULES.map((moduleKey) => ({ moduleKey })) },
+  });
+  mockPrisma.industryModule.findMany.mockResolvedValue(MODULES.map((moduleKey) => ({ moduleKey })));
+}
+
 const { mockPrisma } = vi.hoisted(() => ({
   mockPrisma: {
     businessMember: { findFirst: vi.fn() },
-    business: { count: vi.fn() },
+    business: { count: vi.fn(), findUnique: vi.fn() },
+    industryModule: { findMany: vi.fn() },
     contact: { findFirst: vi.fn(), create: vi.fn() },
     employee: { findFirst: vi.fn() },
     service: { findFirst: vi.fn() },
@@ -61,6 +75,7 @@ beforeEach(() => {
   mockPrisma.vehicle.findFirst.mockResolvedValue({ id: "v1" });
   mockPrisma.appointment.count.mockResolvedValue(0);
   mockPrisma.activity.create.mockResolvedValue({ id: "act1" });
+  stubPolicy();
 });
 afterEach(async () => {
   while (apps.length) await apps.pop()?.close();

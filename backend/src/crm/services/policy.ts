@@ -105,3 +105,19 @@ export async function requireModuleAccess(
   const access = await evaluateOne(await loadFacts(ctx), ctx, actor, moduleKey, action, permission);
   if (!access.allowed) throw new ModuleAccessDenied(access.reason);
 }
+
+/** Route guard: null when the module is usable, else the route's 404 body. */
+export async function moduleDenied(
+  membership: BusinessContext,
+  userId: string,
+  moduleKey: ModuleKey,
+  action: ModuleAction,
+): Promise<{ error: string } | null> {
+  try {
+    await requireModuleAccess(membership, { kind: "user", id: userId }, moduleKey, action);
+    return null;
+  } catch (e) {
+    if (e instanceof ModuleAccessDenied) return { error: `${moduleKey} module disabled` };
+    throw e;
+  }
+}

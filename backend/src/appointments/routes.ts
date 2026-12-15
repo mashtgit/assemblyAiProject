@@ -2,6 +2,7 @@ import type { FastifyPluginAsync } from "fastify";
 import { authGuard } from "../auth/middleware.js";
 import type { Config } from "../config.js";
 import { requireMembership } from "../crm/services/membership.js";
+import { moduleDenied } from "../crm/services/policy.js";
 import { recordActivity } from "../crm/services/activity.js";
 import {
   createAppointment,
@@ -32,6 +33,8 @@ export const appointmentsRoutes: FastifyPluginAsync<{ config: Config }> = async 
     if (!membership) {
       return reply.code(404).send({ error: "business not found" });
     }
+    const denied = await moduleDenied(membership, req.userId!, "appointments", "write");
+    if (denied) return reply.code(404).send(denied);
 
     const body = (req.body ?? {}) as Record<string, unknown>;
     const result = await createAppointment({
@@ -52,6 +55,8 @@ export const appointmentsRoutes: FastifyPluginAsync<{ config: Config }> = async 
     if (!membership) {
       return reply.code(404).send({ error: "business not found" });
     }
+    const denied = await moduleDenied(membership, req.userId!, "appointments", "read");
+    if (denied) return reply.code(404).send(denied);
 
     const query = req.query as Record<string, unknown>;
     const result = await listFreeSlots({
@@ -70,6 +75,8 @@ export const appointmentsRoutes: FastifyPluginAsync<{ config: Config }> = async 
     if (!membership) {
       return reply.code(404).send({ error: "business not found" });
     }
+    const denied = await moduleDenied(membership, req.userId!, "appointments", "read");
+    if (denied) return reply.code(404).send(denied);
 
     const query = req.query as Record<string, unknown>;
     const from = parseDate(query.from);
@@ -97,6 +104,8 @@ export const appointmentsRoutes: FastifyPluginAsync<{ config: Config }> = async 
     if (!membership) {
       return reply.code(404).send({ error: "business not found" });
     }
+    const denied = await moduleDenied(membership, req.userId!, "appointments", "write");
+    if (denied) return reply.code(404).send(denied);
 
     const body = (req.body ?? {}) as Record<string, unknown>;
     const result = await updateAppointment({
@@ -115,6 +124,8 @@ export const appointmentsRoutes: FastifyPluginAsync<{ config: Config }> = async 
     if (!membership) {
       return reply.code(404).send({ error: "business not found" });
     }
+    const denied = await moduleDenied(membership, req.userId!, "appointments", "write");
+    if (denied) return reply.code(404).send(denied);
 
     const appointment = await prisma.appointment.findUnique({ where: { id, businessId } });
     if (!appointment) {

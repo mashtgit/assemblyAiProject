@@ -4,6 +4,7 @@ import type { Config } from "../../config.js";
 import { prisma } from "../../db/client.js";
 import { addDays, zonedWallToUtc } from "../../appointments/slots.js";
 import { requireMembership } from "../services/membership.js";
+import { moduleDenied } from "../services/policy.js";
 import type { BusinessConfig } from "../templates/index.js";
 
 export type JournalEvent = {
@@ -30,6 +31,8 @@ export const journalRoutes: FastifyPluginAsync<{ config: Config }> = async (app,
     if (!membership) {
       return reply.code(404).send({ error: "business not found" });
     }
+    const denied = await moduleDenied(membership, req.userId!, "journal", "read");
+    if (denied) return reply.code(404).send(denied);
 
     const userId = req.userId!;
     const businessCount = await prisma.business.count({

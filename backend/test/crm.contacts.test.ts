@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { signSession } from "../src/auth/session.js";
 import type { Config } from "../src/config.js";
 import { crmRoutes } from "../src/crm/index.js";
+import { MODULE_KEYS } from "../src/crm/services/authorization.js";
 
 const SECRET = "test-secret";
 const cfg = { sessionSecret: SECRET } as unknown as Config;
@@ -12,9 +13,26 @@ const { mockPrisma } = vi.hoisted(() => {
   const businessMember = { findFirst: vi.fn() };
   const contact = { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() };
   const appointment = { count: vi.fn() };
-  return { mockPrisma: { businessMember, contact, appointment } };
+  const business = { findUnique: vi.fn() };
+  const industryModule = { findMany: vi.fn() };
+  return { mockPrisma: { businessMember, contact, appointment, business, industryModule } };
 });
 vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
+
+// Module policy: compatible + entitled + activated, so gated routes stay reachable.
+const MODULES = MODULE_KEYS.map((key) => key);
+function policyFacts(disabled: string[] = []) {
+  return {
+    industry: "beauty_salon",
+    planId: "default",
+    businessModules: MODULES.map((moduleKey) => ({ moduleKey, enabled: !disabled.includes(moduleKey) })),
+    plan: { modules: MODULES.map((moduleKey) => ({ moduleKey })) },
+  };
+}
+function stubPolicy() {
+  mockPrisma.business.findUnique.mockResolvedValue(policyFacts());
+  mockPrisma.industryModule.findMany.mockResolvedValue(MODULES.map((moduleKey) => ({ moduleKey })));
+}
 
 async function buildApp(): Promise<FastifyInstance> {
   const app = Fastify();
@@ -36,12 +54,33 @@ beforeEach(() => {
     for (const fn of Object.values(model)) (fn as { mockReset: () => void }).mockReset();
   }
   mockPrisma.businessMember.findFirst.mockResolvedValue(membership);
+  stubPolicy();
 });
 afterEach(async () => {
   while (apps.length) await apps.pop()?.close();
 });
 
 describe("contacts isolation", () => {
+  it("404s on GET when the contacts module is disabled", async () => {
+    mockPrisma.business.findUnique.mockResolvedValue(policyFacts(["contacts"]));
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({ method: "GET", url: "/api/businesses/b1/contacts", headers });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: "contacts module disabled" });
+    expect(mockPrisma.contact.findMany).not.toHaveBeenCalled();
+  });
+
+  it("still answers business not found for a non-member before the module check", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue(null);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({ method: "GET", url: "/api/businesses/b1/contacts", headers });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: "business not found" });
+    expect(mockPrisma.business.findUnique).not.toHaveBeenCalled();
+  });
+
   it("404s on GET for a non-member without reading contacts", async () => {
     mockPrisma.businessMember.findFirst.mockResolvedValue(null);
     const app = await buildApp();

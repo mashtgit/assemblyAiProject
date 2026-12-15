@@ -3,6 +3,7 @@ import { authGuard } from "../../auth/middleware.js";
 import type { Config } from "../../config.js";
 import { prisma } from "../../db/client.js";
 import { requireMembership } from "../services/membership.js";
+import { moduleDenied } from "../services/policy.js";
 import { recordActivity } from "../services/activity.js";
 
 function parseName(raw: unknown): string | null {
@@ -23,6 +24,8 @@ export const employeesRoutes: FastifyPluginAsync<{ config: Config }> = async (ap
     if (!membership) {
       return reply.code(404).send({ error: "business not found" });
     }
+    const denied = await moduleDenied(membership, req.userId!, "staff", "read");
+    if (denied) return reply.code(404).send(denied);
 
     const employees = await prisma.employee.findMany({
       where: { businessId },
@@ -38,6 +41,8 @@ export const employeesRoutes: FastifyPluginAsync<{ config: Config }> = async (ap
     if (!membership) {
       return reply.code(404).send({ error: "business not found" });
     }
+    const denied = await moduleDenied(membership, req.userId!, "staff", "write");
+    if (denied) return reply.code(404).send(denied);
 
     const body = (req.body ?? {}) as Record<string, unknown>;
     const name = parseName(body.name);
@@ -60,6 +65,8 @@ export const employeesRoutes: FastifyPluginAsync<{ config: Config }> = async (ap
     if (!membership) {
       return reply.code(404).send({ error: "business not found" });
     }
+    const denied = await moduleDenied(membership, req.userId!, "staff", "write");
+    if (denied) return reply.code(404).send(denied);
 
     const body = (req.body ?? {}) as Record<string, unknown>;
     const data: { name?: string; specialization?: string | null } = {};
@@ -98,6 +105,8 @@ export const employeesRoutes: FastifyPluginAsync<{ config: Config }> = async (ap
     if (!membership) {
       return reply.code(404).send({ error: "business not found" });
     }
+    const denied = await moduleDenied(membership, req.userId!, "staff", "write");
+    if (denied) return reply.code(404).send(denied);
 
     const count = await prisma.appointment.count({ where: { businessId, employeeId: id } });
     if (count > 0) {

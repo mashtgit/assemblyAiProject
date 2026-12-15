@@ -4,12 +4,8 @@ import type { Config } from "../../config.js";
 import { prisma } from "../../db/client.js";
 import { requireMembership } from "../services/membership.js";
 import { moduleDenied } from "../services/policy.js";
+import { parseName } from "../services/name.js";
 import { recordActivity } from "../services/activity.js";
-
-function parseName(raw: unknown): string | null {
-  const name = typeof raw === "string" ? raw.trim() : "";
-  return name.length >= 1 && name.length <= 100 ? name : null;
-}
 
 function parseDuration(raw: unknown): number | null {
   return typeof raw === "number" && Number.isInteger(raw) && raw >= 5 && raw <= 600 ? raw : null;

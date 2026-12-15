@@ -1,14 +1,10 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../../db/client.js";
 import { normalizeE164 } from "../../validators/twilio.js";
+import { parseName } from "./name.js";
 import { recordActivity } from "./activity.js";
 import type { Actor } from "./authorization.js";
 import { reject, type ServiceResult } from "./service-result.js";
-
-export function parseName(raw: unknown): string | null {
-  const name = typeof raw === "string" ? raw.trim() : "";
-  return name.length >= 1 && name.length <= 100 ? name : null;
-}
 
 export function parsePhone(raw: unknown): string | null {
   try {

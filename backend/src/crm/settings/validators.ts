@@ -1,5 +1,6 @@
 import { WEEKDAYS, type BusinessConfig } from "./business-config.js";
 import { STATUS_KINDS } from "./status-catalog.js";
+import { parseName } from "../services/name.js";
 
 export type ConfigError = { error: string; code?: string; field?: string };
 
@@ -80,7 +81,3 @@ export function isValidTimezone(timezone: string): boolean {
   }
 }
 
-export function parseName(raw: unknown): string | null {
-  const name = typeof raw === "string" ? raw.trim() : "";
-  return name.length >= 1 && name.length <= 100 ? name : null;
-}

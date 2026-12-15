@@ -232,8 +232,9 @@ describe("PUT /api/businesses/:businessId/config", () => {
     const newConfig = {
       ...currentConfig,
       statuses: [
-        { key: "booked", label: "Booked", kind: "active" },
-        { key: "arrived", label: "Arrived", kind: "active" },
+        { key: "booked", label: "Booked", kind: "active", isFinal: false, sortOrder: 0 },
+        { key: "arrived", label: "Arrived", kind: "active", isFinal: false, sortOrder: 1 },
+        { key: "done", label: "Done", kind: "completed", isFinal: true, sortOrder: 2 },
       ],
     };
     mockPrisma.businessMember.findFirst.mockResolvedValue(membership(currentConfig));
@@ -246,9 +247,14 @@ describe("PUT /api/businesses/:businessId/config", () => {
     const res = await put(app, newConfig);
     expect(res.statusCode).toBe(200);
     expect(mockPrisma.appointmentStatus.deleteMany).toHaveBeenCalledWith({
-      where: { businessId: "b1", key: { notIn: ["booked", "arrived"] } },
+      where: { businessId: "b1", key: { notIn: ["booked", "arrived", "done"] } },
     });
-    expect(mockPrisma.appointmentStatus.upsert).toHaveBeenCalledTimes(2);
+    expect(mockPrisma.appointmentStatus.upsert).toHaveBeenCalledTimes(3);
+    const upsertCalls = mockPrisma.appointmentStatus.upsert.mock.calls.map((c) => c[0]);
+    expect(upsertCalls.find((c) => c.where.businessId_key.key === "done")).toMatchObject({
+      update: { isFinal: true, sortOrder: 2 },
+      create: { isFinal: true, sortOrder: 2 },
+    });
   });
 
   it("400s on an invalid status kind", async () => {

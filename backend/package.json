@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "node --env-file-if-exists=.env --import tsx --watch src/server.ts",
-    "start": "npx prisma migrate deploy && node --env-file-if-exists=.env dist/server.js",
+    "start": "npx prisma migrate deploy && node dist/server.js",
     "build": "prisma generate && tsc -p tsconfig.json",
     "test": "vitest run",
     "test:integration": "node --env-file-if-exists=.env ./node_modules/vitest/vitest.mjs run --config vitest.integration.config.ts",

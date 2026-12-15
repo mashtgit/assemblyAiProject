@@ -255,6 +255,7 @@ describe("PUT /api/businesses/:businessId/config", () => {
       update: { isFinal: true, sortOrder: 2 },
       create: { isFinal: true, sortOrder: 2 },
     });
+    expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
   });
 
   it("400s on an invalid status kind", async () => {

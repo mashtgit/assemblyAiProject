@@ -167,19 +167,23 @@ export const businessesRoutes: FastifyPluginAsync<{ config: Config }> = async (a
       }
     }
 
-    const business = await prisma.business.update({ where: { id: businessId }, data: { config } });
+    const business = await prisma.$transaction(async (tx) => {
+      const updated = await tx.business.update({ where: { id: businessId }, data: { config } });
 
-    // Keep the AppointmentStatus catalog in sync with the config statuses.
-    await prisma.appointmentStatus.deleteMany({
-      where: { businessId, key: { notIn: [...newKeys] } },
-    });
-    for (const [index, status] of config.statuses.entries()) {
-      await prisma.appointmentStatus.upsert({
-        where: { businessId_key: { businessId, key: status.key } },
-        update: { label: status.label, kind: status.kind, isFinal: status.isFinal, sortOrder: status.sortOrder ?? index },
-        create: { businessId, key: status.key, label: status.label, kind: status.kind, isFinal: status.isFinal, sortOrder: status.sortOrder ?? index },
+      // Keep the AppointmentStatus catalog in sync with the config statuses.
+      await tx.appointmentStatus.deleteMany({
+        where: { businessId, key: { notIn: [...newKeys] } },
       });
-    }
+      for (const [index, status] of config.statuses.entries()) {
+        await tx.appointmentStatus.upsert({
+          where: { businessId_key: { businessId, key: status.key } },
+          update: { label: status.label, kind: status.kind, isFinal: status.isFinal, sortOrder: status.sortOrder ?? index },
+          create: { businessId, key: status.key, label: status.label, kind: status.kind, isFinal: status.isFinal, sortOrder: status.sortOrder ?? index },
+        });
+      }
+
+      return updated;
+    });
 
     return { business };
   });

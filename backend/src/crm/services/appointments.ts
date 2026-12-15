@@ -39,7 +39,14 @@ async function loadAllowedStatuses(businessId: string): Promise<Set<string>> {
     where: { businessId },
     select: { key: true },
   });
-  return new Set(rows.map((r) => r.key));
+  if (rows.length > 0) {
+    return new Set(rows.map((r) => r.key));
+  }
+  // Fall back to config.statuses for businesses that haven't migrated
+  // their statuses into the AppointmentStatus table yet.
+  const config = await loadConfig(businessId, undefined);
+  const statuses = (config as { statuses?: { key?: unknown }[] } | null)?.statuses;
+  return new Set((statuses ?? []).map((s) => s.key).filter((k): k is string => typeof k === "string"));
 }
 
 /** Wall-clock check in the business timezone; ranges never span midnight (validators reject end <= start). */
@@ -164,7 +171,6 @@ export async function createAppointment(input: {
   }
 
   const status = typeof input.status === "string" ? input.status : "";
-  const cfg = await loadConfig(businessId, input.config) as BusinessConfig | null;
   const allowedStatuses = await loadAllowedStatuses(businessId);
   if (!allowedStatuses.has(status)) {
     return reject(400, "invalid status", "invalid_status", "status");
@@ -175,6 +181,7 @@ export async function createAppointment(input: {
   if (!startsAt || !endsAt || endsAt <= startsAt) {
     return reject(400, "invalid range", "invalid_range", "startsAt");
   }
+  const cfg = (await loadConfig(businessId, input.config)) as BusinessConfig | null;
   if (cfg?.workingHours && !withinWorkingHours(cfg, startsAt, endsAt)) {
     return reject(400, "outside working hours", "outside_working_hours", "startsAt");
   }

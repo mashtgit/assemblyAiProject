@@ -5,7 +5,7 @@ import { signSession } from "../src/auth/session.js";
 import type { Config } from "../src/config.js";
 import { crmRoutes } from "../src/crm/index.js";
 import { MODULE_KEYS } from "../src/crm/services/authorization.js";
-import { cancelAppointment, type Actor } from "../src/crm/services/appointments.js";
+import { cancelAppointment, type Actor, updateAppointment } from "../src/crm/services/appointments.js";
 import { templateConfig, type BusinessConfig } from "../src/crm/templates/index.js";
 
 const SECRET = "test-secret";
@@ -338,6 +338,35 @@ describe("PUT /api/businesses/:businessId/appointments/:id", () => {
     const res = await update(app, "ap1", { status: "booked" });
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({ code: "status_transition_not_allowed" });
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+  });
+
+  it("400s when transitioning from final status via config fallback (empty table)", async () => {
+    stubMember();
+    mockPrisma.appointment.findUnique.mockResolvedValue(existing({ status: "done" }));
+    mockPrisma.appointmentStatus.findMany.mockResolvedValue([]);
+    mockPrisma.appointmentStatus.findFirst.mockResolvedValue(null);
+    mockPrisma.business.findUnique.mockResolvedValue({
+      id: "b1",
+      industry: "beauty_salon",
+      planId: "default",
+      config: {
+        timezone: "UTC",
+        statuses: [
+          { key: "booked", label: "Booked", kind: "active" },
+          { key: "done", label: "Done", kind: "completed" },
+        ],
+      },
+    });
+    mockPrisma.vehicle.findUnique.mockResolvedValue({ id: "v1", contactId: "c1" });
+    const result = await updateAppointment({
+      businessId: "b1",
+      actor: { kind: "user", id: "u1" },
+      id: "ap1",
+      fields: { status: "booked" },
+    });
+    expect(result.ok).toBe(false);
+    expect(result.error.code).toBe("status_transition_not_allowed");
     expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
   });
 });

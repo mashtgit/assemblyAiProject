@@ -5,6 +5,7 @@ import { signSession } from "../src/auth/session.js";
 import type { Config } from "../src/config.js";
 import { crmRoutes } from "../src/crm/index.js";
 import { MODULE_KEYS } from "../src/crm/services/authorization.js";
+import { createAppointment } from "../src/crm/services/appointments.js";
 import { templateConfig, type BusinessConfig } from "../src/crm/templates/index.js";
 
 const SECRET = "test-secret";
@@ -224,9 +225,51 @@ describe("POST /api/businesses/:businessId/appointments", () => {
     mockPrisma.appointmentStatus.findFirst.mockResolvedValue({ isFinal: true });
     const app = await buildApp();
     apps.push(app);
-    const res = await post(app, body({ status: "done" }));
+    const res = await post(app, body({
+      status: "done",
+      config: {
+        timezone: "UTC",
+        statuses: [
+          { key: "booked", label: "Booked", kind: "active" },
+          { key: "done", label: "Done", kind: "completed" },
+        ],
+      },
+    }));
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({ code: "status_transition_not_allowed" });
+    expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
+  });
+
+  it("400s when creating in final status via config fallback (empty table)", async () => {
+    stubMember();
+    mockPrisma.appointmentStatus.findMany.mockResolvedValue([]);
+    mockPrisma.appointmentStatus.findFirst.mockResolvedValue(null);
+    mockPrisma.business.findUnique.mockResolvedValue({
+      id: "b1",
+      industry: "beauty_salon",
+      planId: "default",
+      config: {
+        timezone: "UTC",
+        statuses: [
+          { key: "booked", label: "Booked", kind: "active" },
+          { key: "done", label: "Done", kind: "completed" },
+        ],
+      },
+    });
+    mockPrisma.vehicle.findUnique.mockResolvedValue({ id: "v1", contactId: "c1" });
+    const result = await createAppointment({
+      businessId: "b1",
+      actor: { kind: "user", id: "u1" },
+      contactId: "c1",
+      employeeId: "e1",
+      serviceId: "s1",
+      vehicleId: "v1",
+      status: "done",
+      startsAt: new Date(startsAt),
+      endsAt: new Date(endsAt),
+    });
+    expect(result.ok).toBe(false);
+    expect(result.error.code).toBe("status_transition_not_allowed");
     expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
   });
 

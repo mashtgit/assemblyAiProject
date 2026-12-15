@@ -34,19 +34,23 @@ function ctxFor(businessId: string, actor: Actor): BusinessContext {
   return { businessId, userId: actor.id, role: actor.kind };
 }
 
-async function loadAllowedStatuses(businessId: string): Promise<Set<string>> {
+async function loadAllowedStatuses(businessId: string): Promise<Map<string, boolean>> {
   const rows = await prisma.appointmentStatus.findMany({
     where: { businessId },
-    select: { key: true },
+    select: { key: true, isFinal: true },
   });
   if (rows.length > 0) {
-    return new Set(rows.map((r) => r.key));
+    return new Map(rows.map((r) => [r.key, r.isFinal]));
   }
   // Fall back to config.statuses for businesses that haven't migrated
   // their statuses into the AppointmentStatus table yet.
   const config = await loadConfig(businessId, undefined);
-  const statuses = (config as { statuses?: { key?: unknown }[] } | null)?.statuses;
-  return new Set((statuses ?? []).map((s) => s.key).filter((k): k is string => typeof k === "string"));
+  const statuses = (config as { statuses?: { key?: unknown; kind?: unknown }[] } | null)?.statuses;
+  return new Map(
+    (statuses ?? [])
+      .map((s) => [s.key as string, s.kind === "completed" || s.kind === "cancelled"])
+      .filter(([k]): k is string => typeof k === "string"),
+  );
 }
 
 /** Wall-clock check in the business timezone; ranges never span midnight (validators reject end <= start). */
@@ -175,11 +179,7 @@ export async function createAppointment(input: {
   if (!allowedStatuses.has(status)) {
     return reject(400, "invalid status", "invalid_status", "status");
   }
-  const targetStatus = await prisma.appointmentStatus.findFirst({
-    where: { businessId, key: status },
-    select: { isFinal: true },
-  });
-  if (targetStatus?.isFinal) {
+  if (allowedStatuses.get(status)) {
     return reject(400, "cannot create appointment in final status", "status_transition_not_allowed", "status");
   }
 
@@ -309,11 +309,7 @@ export async function updateAppointment(input: {
       return reject(400, "invalid status", "invalid_status", "status");
     }
     // Cannot transition away from a final status.
-    const currentStatus = await prisma.appointmentStatus.findFirst({
-      where: { businessId, key: current.status },
-      select: { isFinal: true },
-    });
-    if (currentStatus?.isFinal && status !== current.status) {
+    if (allowedStatuses.get(current.status) && status !== current.status) {
       return reject(400, "status transition not allowed", "status_transition_not_allowed", "status");
     }
     data.status = status;

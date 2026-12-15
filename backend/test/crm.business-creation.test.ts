@@ -5,6 +5,7 @@ import { signSession } from "../src/auth/session.js";
 import type { Config } from "../src/config.js";
 import { crmRoutes } from "../src/crm/index.js";
 import { applyTemplate } from "../src/crm/services/apply-template.js";
+import { cancelAppointment, type Actor } from "../src/crm/services/appointments.js";
 import { MODULE_KEYS } from "../src/crm/services/authorization.js";
 import { INDUSTRY_TEMPLATES } from "../src/crm/settings/industry-templates.js";
 
@@ -27,8 +28,8 @@ const { mockPrisma } = vi.hoisted(() => {
     crmTemplateVersion: { findUnique: vi.fn(), findFirst: vi.fn() },
     crmTemplateModule: { findMany: vi.fn() },
     industryModule: { findMany: vi.fn() },
-    appointment: { count: vi.fn() },
-    appointmentStatus: { createMany: vi.fn() },
+    appointment: { count: vi.fn(), create: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
+    appointmentStatus: { createMany: vi.fn(), findMany: vi.fn(), findFirst: vi.fn() },
     agent: { findFirst: vi.fn(), findMany: vi.fn(), count: vi.fn() },
   };
   // tx = client in tests: Prisma's transactional guarantees are structural here.
@@ -264,6 +265,34 @@ describe("POST /api/businesses (template-based creation)", () => {
     expect(res.statusCode).toBe(500);
     expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
     expect(mockPrisma.businessTemplate.create).not.toHaveBeenCalled();
+  });
+
+  it("cancels via config fallback when AppointmentStatus table is empty", async () => {
+    mockPrisma.appointmentStatus.findMany.mockResolvedValue([]);
+    mockPrisma.appointmentStatus.findFirst.mockResolvedValue(null);
+    mockPrisma.business.findUnique.mockResolvedValue({
+      id: "b1",
+      industry: "beauty_salon",
+      planId: "default",
+      config: {
+        timezone: "UTC",
+        statuses: [
+          { key: "booked", label: "Booked", kind: "active" },
+          { key: "done", label: "Done", kind: "completed" },
+          { key: "cancelled", label: "Cancelled", kind: "cancelled" },
+        ],
+      },
+    });
+    mockPrisma.appointment.findUnique.mockResolvedValue({ id: "ap1", businessId: "b1", status: "booked" });
+    mockPrisma.appointment.update.mockResolvedValue({ id: "ap1", status: "cancelled" });
+
+    const actor: Actor = { kind: "user", id: "u1" };
+    const result = await cancelAppointment({ businessId: "b1", actor, id: "ap1" });
+    expect(result.ok).toBe(true);
+    expect(mockPrisma.appointment.update).toHaveBeenCalledWith({
+      where: { id: "ap1", businessId: "b1" },
+      data: { status: "cancelled" },
+    });
   });
 });
 

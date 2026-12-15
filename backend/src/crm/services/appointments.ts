@@ -405,12 +405,19 @@ export async function cancelAppointment(input: {
     where: { businessId, kind: "cancelled" },
     select: { key: true },
   });
-  if (!cancelled) {
+  let cancelledKey = cancelled?.key;
+  if (!cancelledKey) {
+    // Fall back to config.statuses for businesses whose catalog was not yet seeded
+    const config = (await loadConfig(businessId, undefined)) as BusinessConfig | null;
+    const cancelledStatus = config?.statuses?.find((s) => s.kind === "cancelled");
+    cancelledKey = cancelledStatus?.key;
+  }
+  if (!cancelledKey) {
     return reject(400, "no cancelled status configured for this business", "no_cancelled_status", "status");
   }
   try {
     const appointment = await db.appointment.update({
-      where: { id, businessId }, data: { status: cancelled.key },
+      where: { id, businessId }, data: { status: cancelledKey },
     });
     await recordActivity({
       businessId, eventType: "appointment.cancelled", actorType: actor.kind, actorId: actor.id,

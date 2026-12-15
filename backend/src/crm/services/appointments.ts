@@ -46,11 +46,13 @@ async function loadAllowedStatuses(businessId: string): Promise<Map<string, bool
   // their statuses into the AppointmentStatus table yet.
   const config = await loadConfig(businessId, undefined);
   const statuses = (config as { statuses?: { key?: unknown; kind?: unknown }[] } | null)?.statuses;
-  return new Map(
-    (statuses ?? [])
-      .map((s) => [s.key as string, s.kind === "completed" || s.kind === "cancelled"])
-      .filter(([k]): k is string => typeof k === "string"),
-  );
+  const result = new Map<string, boolean>();
+  for (const s of statuses ?? []) {
+    if (typeof s.key === "string") {
+      result.set(s.key, s.kind === "completed" || s.kind === "cancelled");
+    }
+  }
+  return result;
 }
 
 /** Wall-clock check in the business timezone; ranges never span midnight (validators reject end <= start). */

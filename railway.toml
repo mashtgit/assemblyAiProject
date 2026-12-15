@@ -1,0 +1,13 @@
+# Railway deployment configuration — CallMax backend
+# Connect this repo to Railway, then enable "Auto-Deploy on main" in the
+# Railway project settings. Railway will run `npm ci && npm run build && npm run start`
+# on every push to main.
+
+[build]
+builder = "nixpacks"
+rootDirectory = "backend"
+
+[deploy]
+startCommand = "npm run start"
+healthcheckPath = "/healthz"
+healthcheckTimeout = 100

@@ -1,0 +1,11 @@
+# Cloudflare Pages build settings — CallMax frontend
+# Connect this repo to Cloudflare Pages, set:
+#   Build command:  cd frontend && npm ci && npm run build
+#   Output dir:     frontend/dist
+#   Root directory: / (repo root)
+#   Branch for prod builds: main
+# Enable "Production deployments on main" in Pages settings.
+
+[build]
+command = "cd frontend && npm ci && npm run build"
+publish = "frontend/dist"

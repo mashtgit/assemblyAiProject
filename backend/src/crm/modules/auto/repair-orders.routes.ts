@@ -158,13 +158,18 @@ export const repairOrdersRoutes: FastifyPluginAsync<{ config: Config }> = async 
     }
     if (Object.keys(data).length === 0) return reply.code(400).send({ error: "no fields to update", code: "empty_update" });
 
+    const existing = await prisma.repairOrder.findUnique({ where: { id, businessId } });
+    if (!existing) return reply.code(404).send({ error: "repair order not found" });
+
     if (data.contactId !== undefined && !await assertSameBusiness(membership, "contact", data.contactId)) return reply.code(404).send(REF_ERRORS.contact);
     if (data.vehicleId !== undefined && !await assertSameBusiness(membership, "vehicle", data.vehicleId)) return reply.code(404).send(REF_ERRORS.vehicle);
     if (data.appointmentId && !await assertSameBusiness(membership, "appointment", data.appointmentId)) return reply.code(404).send(REF_ERRORS.appointment);
 
-    if (data.contactId !== undefined && data.vehicleId !== undefined) {
-      const vehicle = await prisma.vehicle.findUnique({ where: { id: data.vehicleId } });
-      if (vehicle?.contactId !== data.contactId) {
+    const effectiveContactId = data.contactId ?? existing.contactId;
+    const effectiveVehicleId = data.vehicleId ?? existing.vehicleId;
+    if (effectiveContactId && effectiveVehicleId) {
+      const vehicle = await prisma.vehicle.findUnique({ where: { id: effectiveVehicleId } });
+      if (vehicle?.contactId !== effectiveContactId) {
         return reply.code(400).send({ error: "vehicle does not belong to contact", code: "vehicle_contact_mismatch", field: "vehicleId" });
       }
     }

@@ -21,7 +21,7 @@ const { mockPrisma } = vi.hoisted(() => ({
     vehicle: { findFirst: vi.fn(), findMany: vi.fn(), findUnique: vi.fn() },
     appointment: { findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
     treatmentRecord: { findMany: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
-    repairOrder: { findMany: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
+    repairOrder: { findMany: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn(), findUnique: vi.fn() },
   },
 }));
 vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
@@ -72,6 +72,7 @@ beforeEach(() => {
   mockPrisma.vehicle.findFirst.mockResolvedValue({ id: "v1" });
   mockPrisma.vehicle.findUnique.mockResolvedValue({ id: "v1", contactId: "c1" });
   mockPrisma.appointment.findFirst.mockResolvedValue({ id: "ap1" });
+  mockPrisma.repairOrder.findUnique.mockResolvedValue({ id: "ro1", contactId: "c1", vehicleId: "v1" });
 });
 afterEach(async () => {
   while (apps.length) await apps.pop()?.close();

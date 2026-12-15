@@ -17,7 +17,7 @@ const { mockPrisma } = vi.hoisted(() => ({
     contact: { findFirst: vi.fn() },
     vehicle: { findFirst: vi.fn(), findUnique: vi.fn() },
     appointment: { findFirst: vi.fn() },
-    repairOrder: { create: vi.fn(), update: vi.fn() },
+    repairOrder: { create: vi.fn(), update: vi.fn(), findUnique: vi.fn() },
   },
 }));
 vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
@@ -62,6 +62,7 @@ beforeEach(() => {
   mockPrisma.vehicle.findUnique.mockResolvedValue({ id: "v1", contactId: "c1" });
   mockPrisma.appointment.findFirst.mockResolvedValue(null);
   mockPrisma.repairOrder.create.mockResolvedValue({ id: "ro1" });
+  mockPrisma.repairOrder.findUnique.mockResolvedValue({ id: "ro1", contactId: "c1", vehicleId: "v1" });
 });
 afterEach(async () => {
   while (apps.length) await apps.pop()?.close();
@@ -70,6 +71,13 @@ afterEach(async () => {
 function post(app: FastifyInstance, payload: unknown) {
   return app.inject({
     method: "POST", url: "/api/businesses/b1/repair-orders", headers,
+    payload,
+  });
+}
+
+function put(app: FastifyInstance, id: string, payload: unknown) {
+  return app.inject({
+    method: "PUT", url: `/api/businesses/b1/repair-orders/${id}`, headers,
     payload,
   });
 }
@@ -98,5 +106,36 @@ describe("POST /api/businesses/:businessId/repair-orders", () => {
     expect(mockPrisma.repairOrder.create).toHaveBeenCalledWith({
       data: { businessId: "b1", contactId: "c1", vehicleId: "v1", number: "RO-001", status: "open", complaint: null, workSummary: null, appointmentId: null },
     });
+  });
+});
+
+describe("PUT /api/businesses/:businessId/repair-orders/:id", () => {
+  it("400s when updating only vehicleId to a vehicle owned by another contact", async () => {
+    mockPrisma.vehicle.findUnique.mockResolvedValue({ id: "v2", contactId: "c2" });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await put(app, "ro1", { vehicleId: "v2" });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({
+      error: "vehicle does not belong to contact",
+      code: "vehicle_contact_mismatch",
+      field: "vehicleId",
+    });
+    expect(mockPrisma.repairOrder.update).not.toHaveBeenCalled();
+  });
+
+  it("400s when updating only contactId to a contact that does not own the vehicle", async () => {
+    mockPrisma.contact.findFirst.mockResolvedValue({ id: "c2" });
+    mockPrisma.vehicle.findUnique.mockResolvedValue({ id: "v1", contactId: "c1" });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await put(app, "ro1", { contactId: "c2" });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({
+      error: "vehicle does not belong to contact",
+      code: "vehicle_contact_mismatch",
+      field: "vehicleId",
+    });
+    expect(mockPrisma.repairOrder.update).not.toHaveBeenCalled();
   });
 });

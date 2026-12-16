@@ -2,7 +2,7 @@ name: Deploy
 
 on:
   push:
-    branches: [main, crm-modernization-v2]
+    branches: [main]
 
 jobs:
   backend:

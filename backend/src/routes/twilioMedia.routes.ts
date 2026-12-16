@@ -3,14 +3,14 @@ import { Prisma } from "@prisma/client";
 import type { Config } from "../config.js";
 import { prisma } from "../db/client.js";
 import { authGuard } from "../auth/middleware.js";
-import { normalizeOptParam, parseCallPrice, parseDirectionParam, shouldLookupCallerName, type DirectionFilter } from "../twilio/callDetails.js";
-import { fetchCallerName, fetchCallPrice, deleteTwilioRecording, fetchRecordingMedia, mapRecordingProxyError, hangupTwilioCall } from "../twilio/client.js";
-import { verifyTwilioFormWebhook, verifyTwilioJsonWebhook } from "../twilio/signature.js";
+import { parseDirectionParam, type DirectionFilter } from "../twilio/callDetails.js";
+import { deleteTwilioRecording, fetchRecordingMedia, hangupTwilioCall, mapRecordingProxyError } from "../twilio/client.js";
 import { buildMediaStreamTwiml, twimlResponse } from "../twilio/twiml.js";
 export { buildMediaStreamTwiml } from "../twilio/twiml.js";
-import { extractTranscriptSegments, isCompletedStatus, isFailedStatus, isTerminalCallStatus, joinTranscriptSentences, normalizeCallStatus, startCallRecording, startCallRecordingResilient } from "../twilio/voiceConfigs.js";
-import { transcribeRecording } from "../twilio/aaiTranscript.js";
-import { lookupAuthTokenByAccountSid, resolveCredsForCall, resolveCredsForNumber } from "../twilio/resolveCreds.js";
+import { twilioWebhooksRoutes, twilioHits } from "./twilioWebhooks.routes.js";
+import { isTerminalCallStatus } from "../twilio/voiceConfigs.js";
+import { backfillCallCost } from "../twilio/callBackfill.js";
+import { resolveCredsForCall } from "../twilio/resolveCreds.js";
 import { buildLlm, providerFor } from "../voice/llm/resolve.js";
 import { executeCrmTool } from "../crm/agent/tools/executor.js";
 import type { CrmToolName } from "../crm/agent/tools/registry.js";
@@ -18,9 +18,6 @@ import { recordActivity } from "../crm/services/activity.js";
 import { createByoBridge } from "../voice/byoBridge.js";
 import type { TtsVoiceMap } from "../voice/tts/shared/contract.js";
 import { createMediaStreamToken, verifyMediaStreamToken } from "../voice/mediaToken.js";
-
-// Twilio Media Streams ↔ AssemblyAI Voice Agent bridge (Media Streams, not SIP)
-// ponytail: zero transcoding — Twilio pcmu 8k <-> AssemblyAI audio/pcmu 8k base64 relay
 
 // Prisma Json `ttsVoices` -> per-pipeline voice map; read-only, junk ignored.
 function ttsVoiceMap(raw: unknown): TtsVoiceMap {
@@ -33,10 +30,8 @@ function ttsVoiceMap(raw: unknown): TtsVoiceMap {
   return out;
 }
 
-
-// Lazy cost backfill predicate (Task 8): terminal calls older than 5 min with
-// no cost never got priced (e.g. restart ate the in-memory retries) — refetch
-// on next dashboard read, fire-and-forget. Pure for testability.
+// Lazy cost backfill predicate: terminal calls older than 5 min with no cost
+// never got priced — refetch on next dashboard read, fire-and-forget.
 export function shouldBackfillCost(
   call: { status: unknown; cost: unknown; updatedAt: Date | string; twilioCallSid: unknown },
   nowMs = Date.now(),
@@ -49,7 +44,7 @@ export function shouldBackfillCost(
   return nowMs - updated > 5 * 60_000;
 }
 
-// Bridge setup guard (Task 9): only an active agent may start the cascade.
+// Bridge setup guard: only an active agent may start the cascade.
 export function bridgeAgentUsable(agent: { status?: unknown } | null | undefined): boolean {
   return !!agent && agent.status === "active";
 }
@@ -62,74 +57,11 @@ export async function loadBridgeAgent(agentId: string) {
   return bridgeAgentUsable(agent) ? agent : null;
 }
 
-const twilioHits: Array<{ ts: string; body: unknown; to: string; from: string; callSid: string }> = [];
-
-function wssUrlFromHttp(httpUrl: string, path: string): string {
-  const u = new URL(httpUrl);
-  u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
-  u.pathname = path;
-  u.search = "";
-  return u.toString();
-}
-
-export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (app, { config }) => {
-  // ponytail: stash raw JSON bytes for the Twilio bodySHA256 check —
-  // the default parser drops them, and re-stringify would differ in
-  // whitespace/key order. Encapsulated: affects only this plugin's routes
-  // (/twilio/* JSON callbacks); other route plugins keep the default parser.
-  app.addContentTypeParser("application/json", { parseAs: "string" }, (req, body, done) => {
-    (req as unknown as { rawBodyString?: string }).rawBodyString = body as string;
-    try {
-      done(null, JSON.parse(body as string));
-    } catch (err) {
-      done(err as Error, undefined);
-    }
-  });
-
-  // Multitenant Twilio auth: Twilio signs every form webhook with
-  // X-Twilio-Signature = HMAC-SHA1(fullUrl + sorted params, user AuthToken).
-  // Tenant is resolved by AccountSid from the body (Twilio always sends it
-  // in form webhooks) — no shared secret, each user's own token verifies.
-  // Returns true when the request was rejected (caller must `return`).
-  async function rejectIfForgedTwilioForm(
-    req: import("fastify").FastifyRequest,
-    reply: import("fastify").FastifyReply,
-    body: Record<string, unknown>,
-    opts?: { allowMissingAccount?: boolean },
-  ): Promise<boolean> {
-    if (process.env.TWILIO_SKIP_SIGNATURE === "1" && config.nodeEnv !== "production") {
-      req.log.warn("twilio signature check skipped via TWILIO_SKIP_SIGNATURE=1");
-      return false;
-    }
-    const accountSid = String((body as Record<string, unknown>)?.AccountSid ?? "");
-    if (!accountSid) {
-      if (opts?.allowMissingAccount) {
-        req.log.warn("twilio webhook without AccountSid — signature check skipped");
-        return false;
-      }
-      await reply.code(403).send({ error: "missing AccountSid", code: "invalid_twilio_signature" });
-      return true;
-    }
-    const rawPath = req.raw.url ?? req.url;
-    const fullUrl = `${config.publicBaseUrl}${rawPath}`;
-    const params = Object.fromEntries(
-      Object.entries(body ?? {}).map(([k, v]) => [k, String(v ?? "")]),
-    );
-    const signature = String(req.headers["x-twilio-signature"] ?? "");
-    const res = await verifyTwilioFormWebhook({
-      fullUrl,
-      params,
-      signature,
-      accountSid,
-      lookupAuthToken: (sid) => lookupAuthTokenByAccountSid(sid, config),
-    });
-    if (!res.ok) {
-      req.log.warn({ accountSid, reason: res.reason }, "twilio signature rejected");
-      await reply.code(403).send({ error: "invalid Twilio signature", code: "invalid_twilio_signature" });
-      return true;
-    }
-    return false;
-  }
+export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
+  app,
+  { config },
+) => {
+  await app.register(twilioWebhooksRoutes, { config });
 
   if (config.nodeEnv !== "production") {
     app.get("/debug/twilio-hits", async () => {
@@ -140,426 +72,6 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       return { calls: all };
     });
   }
-  // Twilio webhook — incoming call. Twilio POSTs x-www-form-urlencoded with CallSid, From, To, etc.
-  // POST-only: GET skipped signature validation, so no GET route exists.
-  async function handleTwilioVoice(req: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply) {
-    const body = (req.body as Record<string, string> | undefined) ?? {};
-    if (req.method === "POST" && await rejectIfForgedTwilioForm(req, reply, body as Record<string, unknown>)) return;
-    const query = req.query as Record<string, string> | undefined;
-    const callSid = String(body?.CallSid ?? body?.call_sid ?? (query as Record<string, string>)?.CallSid ?? (query as Record<string, string>)?.call_sid ?? "");
-    const fromRaw = String(body?.From ?? (body as Record<string, string>)?.from ?? query?.From ?? (query as Record<string, string>)?.from ?? "");
-    const toRaw = String(body?.To ?? (body as Record<string, string>)?.to ?? query?.To ?? (query as Record<string, string>)?.to ?? "");
-    const from = fromRaw.replace(/[^+0-9]/g, "");
-    const to = toRaw.replace(/[^+0-9]/g, "");
-    const fromNorm = from.startsWith("+") ? from : from ? `+${from}` : "";
-    const toNorm = to.startsWith("+") ? to : to ? `+${to}` : "";
-    const fromLookup = fromNorm;
-    const toLookup = toNorm;
-    const fromCountry = normalizeOptParam(body?.FromCountry ?? query?.FromCountry);
-    const callerName = normalizeOptParam(body?.CallerName ?? query?.CallerName);
-    app.log.info({ body, query, callSid, from: fromLookup, to: toLookup, headers: req.headers }, "twilio voice incoming");
-    const hit: Record<string, unknown> = { ts: new Date().toISOString(), body, query, to: toLookup, from: fromLookup, callSid, toRaw, fromRaw };
-    twilioHits.push(hit as never);
-    if (twilioHits.length > 50) twilioHits.shift();
-
-    // Find phoneNumber by To (inbound) or From (outbound test)
-    let pn = to ? await prisma.phoneNumber.findFirst({ where: { phoneNumber: to } }) : null;
-    let agent = null as Awaited<ReturnType<typeof prisma.agent.findFirst>> | null;
-    const routable = {};
-    if (pn) {
-      agent = await prisma.agent.findFirst({ where: { defaultNumberId: pn.id, status: "active", ...routable } });
-      if (!agent) {
-        agent = await prisma.agent.findFirst({ where: { userId: pn.userId, status: "active", ...routable }, orderBy: { updatedAt: "desc" } });
-      }
-    }
-    // fallback for outbound test: lookup by From only when To matched nothing (e.g., From=+14143..., To=+995...)
-    if (!pn && from) {
-      const pnFrom = await prisma.phoneNumber.findFirst({ where: { phoneNumber: from } });
-      if (pnFrom) {
-        pn = pnFrom;
-        agent = await prisma.agent.findFirst({ where: { defaultNumberId: pnFrom.id, status: "active", ...routable } });
-        if (!agent) {
-          agent = await prisma.agent.findFirst({ where: { userId: pnFrom.userId, status: "active", ...routable }, orderBy: { updatedAt: "desc" } });
-        }
-      }
-    }
-    (hit as Record<string,unknown>).pn = pn?.phoneNumber ?? null;
-    (hit as Record<string,unknown>).agentId = agent?.id ?? null;
-    app.log.info({ to, from, pn: pn?.phoneNumber ?? null, agentId: agent?.id ?? null }, "twilio voice lookup");
-    if (!agent) {
-      app.log.warn({ to, from, pnId: pn?.id ?? null, agentFound: !!agent }, "twilio voice no agent");
-      const debugUserId = pn?.userId;
-      if (debugUserId) {
-        try {
-          await prisma.call.create({
-            data: {
-              userId: debugUserId,
-              agentId: null,
-              phoneNumberId: pn?.id ?? null,
-              twilioCallSid: callSid || `debug-${Date.now()}`,
-              direction: "inbound",
-              status: "no-agent",
-              from: from || "unknown",
-              to: to || pn?.phoneNumber || "",
-              fromCountry,
-              callerName,
-            },
-          });
-        } catch (e) {
-          app.log.warn({ callSid, err: String(e) }, "twilio voice no-agent audit write failed");
-        }
-      }
-      reply.type("text/xml");
-      return twimlResponse(`<Say>Agent not configured. Please contact support.</Say><Hangup/>`);
-    }
-
-    // Busy check: activeCalls >= maxConcurrentCalls
-    const activeCalls = await prisma.call.count({ where: { agentId: agent.id, status: "in-progress" } });
-    if (activeCalls >= agent.maxConcurrentCalls) {
-      // fallbackStrategy
-      if (agent.fallbackStrategy === "forward" && agent.reserveNumberId) {
-        const reserve = await prisma.phoneNumber.findUnique({ where: { id: agent.reserveNumberId } });
-        if (reserve) {
-          // create Call record as busy-forwarded
-          // shortcut: forwarded calls carry the ingress number; cost/record/hangup resolve ingress-sub creds,
-          // wrong when PSTN leg belongs to the reserve number — fix with a forwarded-to column if cost accuracy matters.
-          await prisma.call.create({
-            data: {
-              userId: agent.userId,
-              agentId: agent.id,
-              phoneNumberId: pn?.id ?? null,
-              twilioCallSid: callSid || null,
-              direction: "inbound",
-              status: "busy-forwarded",
-              from: from || "unknown",
-              to: to || pn?.phoneNumber || "",
-              fromCountry,
-              callerName,
-            },
-          });
-          reply.type("text/xml");
-          return twimlResponse(`<Dial>${reserve.phoneNumber}</Dial>`);
-        }
-      }
-      // default busy handling
-      reply.type("text/xml");
-      return twimlResponse(`<Say>All agents are busy, please try again later.</Say><Hangup/>`);
-    }
-
-    // Not busy — idempotent create (Twilio retries same CallSid on timeout/500;
-    // unique twilioCallSid would P2002 -> 500 -> Twilio plays application-error robot)
-    let call = callSid ? await prisma.call.findFirst({ where: { twilioCallSid: callSid } }) : null;
-    if (!call) {
-      call = await prisma.call.create({
-        data: {
-          userId: agent.userId,
-          agentId: agent.id,
-          businessId: agent.businessId ?? null,
-          phoneNumberId: pn?.id ?? null,
-          twilioCallSid: callSid || null,
-          direction: "inbound",
-          status: "in-progress",
-          from: from || "unknown",
-          to: to || pn?.phoneNumber || "",
-          fromCountry,
-          callerName,
-        },
-      });
-      // ponytail: start Twilio recording ONLY on the create path — retries hit the
-      // findFirst branch above and must not start a second recording. Fire-and-forget:
-      // the TwiML response below must go out even if the Recording API is down.
-      if (agent.callRecord && callSid) {
-        void (async () => {
-          try {
-            const creds = pn ? await resolveCredsForNumber(pn.id, config) : null;
-            if (!creds) return;
-            // per-account voice config: number's account wins, agent field is legacy fallback
-            const pnAcc = pn?.twilioAccountId ? await prisma.twilioAccount.findUnique({ where: { id: pn.twilioAccountId } }) : null;
-            const recordingConfigId = pnAcc?.recordingConfigId ?? agent.recordingConfigId;
-            if (!recordingConfigId) {
-              app.log.warn({ callSid }, "call recording skipped — no recording config on number account");
-              return;
-            }
-            const started = await startCallRecordingResilient(() => startCallRecording(
-              config, creds.accountSid, creds.authToken,
-              callSid, recordingConfigId, `${config.publicBaseUrl}/twilio/recording-callback`,
-            ));
-            if (!started) {
-              app.log.warn({ callSid }, "call recording never became eligible — no recording/transcript for this call");
-            }
-          } catch (e) {
-            const t = e as { status?: number; code?: number | null };
-            app.log.warn({ callSid, twilioStatus: t?.status, twilioCode: t?.code, err: String(e) }, "call recording start failed");
-          }
-        })();
-      }
-    }
-
-    // ponytail: CNAM dip result usually arrives as CallerName in the webhook;
-    // Lookup v2 is only the fallback when the flag is on but the name came back empty (US/NANP only).
-    if (shouldLookupCallerName(callerName, pn?.callerNameLookup ?? false, fromNorm)) {
-      void (async () => {
-        try {
-          const creds = pn ? await resolveCredsForNumber(pn.id, config) : null;
-          if (!creds) return;
-          const name = await fetchCallerName(
-            config, creds.accountSid, creds.authToken, fromNorm,
-          );
-          if (name) await prisma.call.update({ where: { id: call.id }, data: { callerName: name } });
-        } catch (e) {
-          app.log.warn({ callId: call.id, err: String(e) }, "caller name lookup failed");
-        }
-      })();
-    }
-
-    const streamUrl = wssUrlFromHttp(config.publicBaseUrl, "/media-stream");
-    app.log.info({ callSid, agentId: agent.id, streamUrl }, "TwiML Stream");
-    reply.type("text/xml");
-    // Twilio sends nested Parameter values in start.customParameters; query
-    // parameters on Stream URLs are not a reliable identity channel.
-    const mediaToken = createMediaStreamToken(call.id, agent.id, config.sessionSecret);
-    return buildMediaStreamTwiml(streamUrl, call.id, agent.id, mediaToken);
-  }
-
-  app.post("/twilio/voice", handleTwilioVoice);
-
-  // Twilio Status Callback — fires on call status changes (initiated/ringing/answered/completed/failed/busy/no-answer).
-  // Logs Twilio's view of the call and records terminal status into the Call row (visible in /dashboard Calls).
-  // ponytail: in-memory retries only (30s, 5min). A restart between call end and backfill
-  // leaves cost NULL — acceptable per spec; a future backfill script can cover WHERE cost IS NULL.
-  function backfillCallCost(
-    callId: string,
-    callSid: string,
-    attempt: number,
-  ): void {
-    const delays = [0, 30_000, 300_000];
-    const run = async () => {
-      try {
-        const creds = await resolveCredsForCall(callId, config);
-        if (!creds) return;
-        const data = await fetchCallPrice(
-          config, creds.accountSid, creds.authToken, callSid,
-        );
-        const parsed = parseCallPrice(data);
-        if (parsed) {
-          await prisma.call.update({
-            where: { id: callId }, data: { cost: parsed.cost, costUnit: parsed.costUnit },
-          });
-          return;
-        }
-        if (attempt + 1 < delays.length) scheduleNext();
-        else app.log.warn({ callId, callSid }, "call price still null after retries");
-      } catch (e) {
-        const status = (e as { status?: number }).status;
-        if (status !== undefined && status >= 400 && status < 500 && status !== 429) {
-          app.log.warn({ callId, callSid, err: String(e) }, "call price fetch refused, not retrying");
-          return;
-        }
-        if (attempt + 1 < delays.length) scheduleNext();
-        else app.log.warn({ callId, callSid, err: String(e) }, "call price fetch failed after retries");
-      }
-    };
-    const scheduleNext = () => {
-      const t = setTimeout(() => backfillCallCost(callId, callSid, attempt + 1), delays[attempt + 1]);
-      if (typeof (t as unknown as { unref?: unknown }).unref === "function") {
-        (t as unknown as { unref: () => void }).unref();
-      }
-    };
-    // ponytail: the first call runs now (delays[0] = 0 documents that); delayed invocations
-    // re-enter here after their timeout and must also run — hence unconditional.
-    void run();
-  }
-
-  async function handleTwilioStatus(req: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply) {
-    const b = (req.body as Record<string, string> | undefined) ?? {};
-    if (req.method === "POST" && await rejectIfForgedTwilioForm(req, reply, b as Record<string, unknown>)) return;
-    const callSid = String(b?.CallSid ?? "");
-    const status = String(b?.CallStatus ?? "");
-    const from = String(b?.From ?? "");
-    const to = String(b?.To ?? "");
-    const duration = b?.CallDuration ? Number(b.CallDuration) : undefined;
-    app.log.info({ callSid, status, from, to, duration }, "twilio status callback");
-    const statusNorm = normalizeCallStatus(status);
-    if (callSid && isTerminalCallStatus(statusNorm)) {
-      try {
-        const existing = await prisma.call.findFirst({ where: { twilioCallSid: callSid } });
-        if (!existing) { reply.type("text/xml"); return twimlResponse(""); }
-        const patch: Record<string, unknown> = { status: statusNorm, durationSeconds: duration };
-        // ponytail: status callback repeats geo/CNAM params — only fill gaps, never overwrite voice-time values.
-        const statusCountry = normalizeOptParam(b?.FromCountry);
-        const statusCaller = normalizeOptParam(b?.CallerName);
-        if (!existing.fromCountry && statusCountry) patch.fromCountry = statusCountry;
-        if (!existing.callerName && statusCaller) patch.callerName = statusCaller;
-        const wasTerminal = isTerminalCallStatus(existing.status);
-        await prisma.call.update({ where: { id: existing.id }, data: patch });
-        // ponytail: price is absent from webhooks — lazy backfill from the Call Resource, never blocking the 200.
-        if (!existing.cost) backfillCallCost(existing.id, callSid, 0);
-        // Journal (Task 9): the first terminal transition of a CRM call is an audit event.
-        if (!wasTerminal && existing.businessId) {
-          let agentName: string | undefined;
-          if (existing.agentId) {
-            try {
-              agentName = (await prisma.agent.findFirst({ where: { id: existing.agentId }, select: { name: true } }))?.name;
-            } catch { /* journal titles fall back to caller/from */ }
-          }
-          await recordActivity({
-            businessId: existing.businessId, eventType: "call",
-            actorType: existing.agentId ? "agent" : "ambiguous", actorId: existing.agentId ?? undefined,
-            entityType: "call", entityId: existing.id,
-            metadata: {
-              direction: existing.direction, status: statusNorm,
-              durationSeconds: duration ?? existing.durationSeconds ?? undefined,
-              callerName: existing.callerName ?? statusCaller ?? undefined,
-              from: existing.from, agentName,
-            },
-          });
-        }
-      } catch (e) {
-        app.log.warn({ callSid, err: String(e) }, "twilio status update failed");
-      }
-    }
-    reply.type("text/xml");
-    return twimlResponse("");
-  }
-
-  app.post("/twilio/status", handleTwilioStatus);
-
-  // Recording status callback (RecordingStatusCallbackEvent=completed only).
-  // Stores the RecordingSid, then submits batch transcription when the agent wants it.
-  async function handleRecordingCallback(req: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply) {
-    const b = (req.body as Record<string, string> | undefined) ?? {};
-    if (req.method === "POST" && await rejectIfForgedTwilioForm(req, reply, b as Record<string, unknown>)) return;
-    const callSid = String(b?.CallSid ?? "");
-    const recordingSid = String(b?.RecordingSid ?? "");
-    const status = String(b?.RecordingStatus ?? "");
-    app.log.info({ callSid, recordingSid, status }, "twilio recording callback");
-    if (callSid && recordingSid && isCompletedStatus(status)) {
-      try {
-        const existing = await prisma.call.findFirst({ where: { twilioCallSid: callSid } });
-        if (existing) {
-          await prisma.call.update({ where: { id: existing.id }, data: { twilioRecordingSid: recordingSid } });
-          // ponytail: AssemblyAI transcription is fire-and-forget (never block the
-          // 200); failures land in logs, the RE sid stays on the row for a manual retry.
-          if (existing.agentId) {
-            void (async () => {
-              try {
-                const agent = await prisma.agent.findUnique({ where: { id: existing.agentId! } });
-                if (!agent?.callTranscript) return;
-                const creds = await resolveCredsForCall(existing.id, config);
-                if (!creds) return;
-                const media = await fetchRecordingMedia(config, creds.accountSid, creds.authToken, recordingSid);
-                const result = await transcribeRecording({
-                  apiKey: config.assemblyAiApiKey,
-                  audio: media.bytes,
-                  contentType: media.contentType,
-                  onProgress: (status) => app.log.info({ callSid, recordingSid, status }, "aai transcript progress"),
-                });
-                if (!result.text) {
-                  app.log.warn({ callSid, recordingSid }, "aai transcript empty — nothing stored");
-                  return;
-                }
-                const updated = await prisma.call.updateMany({
-                  where: { twilioRecordingSid: recordingSid },
-                  data: { transcriptText: result.text, timelineJson: result.segments as unknown as Prisma.InputJsonValue },
-                });
-                app.log.info(
-                  { callSid, recordingSid, updated: updated.count, chars: result.text.length, language: result.language },
-                  "aai transcript stored",
-                );
-              } catch (e) {
-                app.log.warn({ callSid, recordingSid, err: String(e) }, "aai transcript failed");
-              }
-            })();
-          }
-        }
-      } catch (e) {
-        app.log.warn({ callSid, err: String(e) }, "twilio recording callback update failed");
-      }
-    }
-    reply.type("text/xml");
-    return twimlResponse("");
-  }
-
-  app.post("/twilio/recording-callback", handleRecordingCallback);
-
-  // Batch transcription webhook (JSON body from voice.twilio.com).
-  // ponytail: store the transcript even if the agent flag was turned off mid-flight —
-  // the job was already paid for on the user's Twilio bill.
-  async function handleTranscriptCallback(req: import("fastify").FastifyRequest, reply: import("fastify").FastifyReply) {
-    const b = (req.body as {
-      status?: unknown; sourceId?: unknown;
-      participants?: Array<{ type?: unknown }>;
-      sentences?: Array<{ text?: unknown; audioChannelIndex?: unknown; participantIndex?: unknown; confidence?: unknown; languageCode?: unknown; startTimeSeconds?: unknown; endTimeSeconds?: unknown }>;
-    } | undefined) ?? {};
-    // Strict: JSON callbacks carry no AccountSid — tenant is resolved via
-    // sourceId -> Call.twilioRecordingSid -> TwilioAccount, signature uses the
-    // bodySHA256 scheme (HMAC-SHA1 over full URL incl. ?bodySHA256 query).
-    // Verified live 2026-10-10: real Twilio callbacks pass with
-    // {ok:true, bodySHA256Matches:true}. Fail CLOSED on bad signature, fail
-    // OPEN on infra exceptions (a DB blip must not drop a paid transcript).
-    if (req.method === "POST") {
-      try {
-        const rawBody = (req as unknown as { rawBodyString?: string }).rawBodyString ?? "";
-        const fullUrl = `${config.publicBaseUrl}${req.raw.url ?? req.url}`;
-        const signature = String(req.headers["x-twilio-signature"] ?? "");
-        const srcId = String((b as Record<string, unknown>)?.sourceId ?? "");
-        const res = await verifyTwilioJsonWebhook({
-          fullUrl,
-          rawBody,
-          signature,
-          lookupAuthToken: async () => {
-            if (!srcId) return null;
-            const call = await prisma.call.findFirst({ where: { twilioRecordingSid: srcId } });
-            if (!call) return null;
-            const creds = await resolveCredsForCall(call.id, config);
-            return creds?.authToken ?? null;
-          },
-        });
-        if (!res.ok || !res.bodySHA256Matches) {
-          req.log.warn(
-            { sourceId: srcId || null, reason: res.ok ? undefined : res.reason, hasSignature: Boolean(signature), hasQuery: fullUrl.includes("bodySHA256") },
-            "twilio transcript signature rejected",
-          );
-          return reply.code(403).send({ error: "invalid Twilio signature", code: "invalid_twilio_signature" });
-        }
-        req.log.info({ sourceId: srcId, bodySHA256Matches: res.bodySHA256Matches }, "twilio transcript signature verified");
-      } catch (e) {
-        req.log.warn({ err: String(e) }, "transcript signature check infra failure — rejecting");
-        return reply.code(403).send({ error: "invalid Twilio signature", code: "invalid_twilio_signature" });
-      }
-    }
-    const status = String(b?.status ?? "");
-    const sourceId = String(b?.sourceId ?? "");
-    const sentenceCount = Array.isArray(b?.sentences) ? b.sentences.length : 0;
-    app.log.info({ status, sourceId, sentenceCount }, "twilio transcript callback");
-    if (isCompletedStatus(status) && sourceId) {
-      try {
-        const text = joinTranscriptSentences({ sentences: b.sentences });
-        if (text) {
-          // ponytail: timelineJson doubles as speaker segments (no migration); flat text stays for old rows.
-          // Legacy Twilio/Deepgram transcripts only fill empty rows — never
-          // overwrite the better AssemblyAI batch transcript.
-          const segments = extractTranscriptSegments({ participants: b.participants, sentences: b.sentences });
-          const updated = await prisma.call.updateMany({ where: { twilioRecordingSid: sourceId, transcriptText: null }, data: { transcriptText: text, timelineJson: segments as unknown as Prisma.InputJsonValue } });
-          app.log.info({ sourceId, updated: updated.count, chars: text.length }, "twilio transcript stored");
-          if (updated.count === 0) {
-            app.log.warn({ sourceId }, "legacy transcript ignored (row missing or already has a transcript)");
-          }
-        } else {
-          app.log.warn({ sourceId, sentenceCount }, "twilio transcript empty — nothing stored");
-        }
-      } catch (e) {
-        app.log.warn({ sourceId, err: String(e) }, "twilio transcript store failed");
-      }
-    } else if (isFailedStatus(status)) {
-      app.log.warn({ sourceId, body: JSON.stringify(b).slice(0, 500) }, "twilio batch transcription failed");
-    } else if (!isCompletedStatus(status)) {
-      app.log.warn({ status, sourceId }, "twilio transcript unexpected status — ignored");
-    }
-    return reply.code(200).send({ received: true });
-  }
-
-  app.post("/twilio/transcript", handleTranscriptCallback);
 
   // WebSocket endpoint for Twilio Media Streams (bidirectional)
   // Fastify websocket plugin must be registered before this (in server.ts)
@@ -705,7 +217,6 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       const ttsVoices = ttsVoiceMap(agent.ttsVoices);
       const allowCrossProviderFallback = agent.ttsConfig?.allowCrossProviderFallback ?? false;
       const fallbackPipelineId = allowCrossProviderFallback ? (agent.ttsConfig?.fallbackPipelineId ?? null) : null;
-      // `fallbackPipelineId` resolved -> fallback pipeline; only when allowCrossProviderFallback.
       let fallbackPipeline: {
         provider: ReturnType<typeof providerFor>;
         modelId: string;
@@ -799,8 +310,6 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
               const updated = await prisma.call.updateMany({
                 where: { id: callId, status: "in-progress" }, data: { status: "completed" },
               });
-              // Journal (Task 9): only the transition owner emits, so the status
-              // webhook does not duplicate this row when it arrives later.
               if (updated.count > 0 && agent.businessId) {
                 await recordActivity({
                   businessId: agent.businessId, eventType: "call",
@@ -895,7 +404,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     // refills them in background; response never waits for Twilio.
     for (const c of calls) {
       if (c.twilioCallSid && shouldBackfillCost(c, Date.now())) {
-        backfillCallCost(c.id, c.twilioCallSid, 0);
+        backfillCallCost(c.id, c.twilioCallSid, 0, config, app.log);
       }
     }
     return { calls };
@@ -911,8 +420,6 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
       const { bytes, contentType } = await fetchRecordingMedia(
         config, creds.accountSid, creds.authToken, call.twilioRecordingSid,
       );
-      // ponytail: <audio> loads cross-site (Pages -> Railway); helmet's
-      // CORP same-origin default makes the browser block 200 OK responses.
       return reply.header("content-type", contentType).header("content-disposition", "inline").header("cross-origin-resource-policy", "cross-origin").send(Buffer.from(bytes));
     } catch (e) {
       const status = (e as { status?: number }).status ?? 500;
@@ -943,7 +450,6 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     const call = await prisma.call.findFirst({ where: { id, userId: req.userId! } });
     if (!call) return reply.code(404).send({ error: "not found", code: "not_found" });
     if (!call.transcriptText && !call.timelineJson) return { ok: true, alreadyDeleted: true };
-    // ponytail: timelineJson is Json? — Prisma.DbNull clears it (undefined would be a no-op).
     await prisma.call.update({ where: { id }, data: { transcriptText: null, timelineJson: Prisma.DbNull } });
     return { ok: true };
   });
@@ -959,11 +465,6 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     const foundIds = new Set(calls.map((c) => c.id));
     const skipped = uniqueIds.filter((id) => !foundIds.has(id));
     const warnings: Array<{ id: string; step: string; message: string }> = [];
-    // ponytail: DB delete is unconditional (user decision) — Twilio errors become warnings, never 502.
-    // Transcripts are Voice v3 (no DELETE endpoint — verified in Twilio spec), so local
-    // transcriptText/timelineJson die with the row; only the Recording is removed remotely.
-    // ponytail: chunked-parallel deletes (5 at a time) — sequential await was 10-40s for 50 rows.
-    // ponytail: creds resolved per-call (numbers may live on different subaccounts).
     const withRecording = calls.filter((c) => c.twilioRecordingSid);
     for (let i = 0; i < withRecording.length; i += 5) {
       const chunk = withRecording.slice(i, i + 5);

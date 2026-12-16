@@ -1,0 +1,53 @@
+import type { Config } from "../config.js";
+import { prisma } from "../db/client.js";
+import { fetchCallPrice } from "./client.js";
+import { parseCallPrice } from "./callDetails.js";
+import { resolveCredsForCall } from "./resolveCreds.js";
+
+type Log = { warn(obj: Record<string, unknown>, msg: string): void };
+
+// Lazy cost backfill: terminal calls older than 5 min with no cost never got
+// priced (e.g. restart ate the in-memory retries) — refetch on next dashboard
+// read, fire-and-forget.
+// ponytail: delays [0, 30s, 5min]; 4xx/no-retry except 429; unref() timers.
+export function backfillCallCost(
+  callId: string,
+  callSid: string,
+  attempt: number,
+  config: Config,
+  log: Log,
+): void {
+  const delays = [0, 30_000, 300_000];
+  const run = async () => {
+    try {
+      const creds = await resolveCredsForCall(callId, config);
+      if (!creds) return;
+      const data = await fetchCallPrice(config, creds.accountSid, creds.authToken, callSid);
+      const parsed = parseCallPrice(data);
+      if (parsed) {
+        await prisma.call.update({
+          where: { id: callId }, data: { cost: parsed.cost, costUnit: parsed.costUnit },
+        });
+        return;
+      }
+      if (attempt + 1 < delays.length) scheduleNext();
+      else log.warn({ callId, callSid }, "call price still null after retries");
+    } catch (e) {
+      const status = (e as { status?: number }).status;
+      if (status !== undefined && status >= 400 && status < 500 && status !== 429) {
+        log.warn({ callId, callSid, err: String(e) }, "call price fetch refused, not retrying");
+        return;
+      }
+      if (attempt + 1 < delays.length) scheduleNext();
+      else log.warn({ callId, callSid, err: String(e) }, "call price fetch failed after retries");
+    }
+  };
+  const scheduleNext = () => {
+    const t = setTimeout(() => backfillCallCost(callId, callSid, attempt + 1, config, log), delays[attempt + 1]);
+    if (typeof (t as unknown as { unref?: unknown }).unref === "function") {
+      (t as unknown as { unref: () => void }).unref();
+    }
+  };
+  // ponytail: the first call runs now (delays[0] = 0); delayed invocations re-enter here.
+  void run();
+}

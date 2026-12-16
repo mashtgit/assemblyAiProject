@@ -6,6 +6,8 @@ import { authGuard } from "../auth/middleware.js";
 import { normalizeOptParam, parseCallPrice, parseDirectionParam, shouldLookupCallerName, type DirectionFilter } from "../twilio/callDetails.js";
 import { fetchCallerName, fetchCallPrice, deleteTwilioRecording, fetchRecordingMedia, mapRecordingProxyError, hangupTwilioCall } from "../twilio/client.js";
 import { verifyTwilioFormWebhook, verifyTwilioJsonWebhook } from "../twilio/signature.js";
+import { buildMediaStreamTwiml, twimlResponse } from "../twilio/twiml.js";
+export { buildMediaStreamTwiml } from "../twilio/twiml.js";
 import { extractTranscriptSegments, isCompletedStatus, isFailedStatus, isTerminalCallStatus, joinTranscriptSentences, normalizeCallStatus, startCallRecording, startCallRecordingResilient } from "../twilio/voiceConfigs.js";
 import { transcribeRecording } from "../twilio/aaiTranscript.js";
 import { lookupAuthTokenByAccountSid, resolveCredsForCall, resolveCredsForNumber } from "../twilio/resolveCreds.js";
@@ -20,10 +22,6 @@ import { createMediaStreamToken, verifyMediaStreamToken } from "../voice/mediaTo
 // Twilio Media Streams ↔ AssemblyAI Voice Agent bridge (Media Streams, not SIP)
 // ponytail: zero transcoding — Twilio pcmu 8k <-> AssemblyAI audio/pcmu 8k base64 relay
 
-function twimlResponse(xml: string): string {
-  return `<?xml version="1.0" encoding="UTF-8"?><Response>${xml}</Response>`;
-}
-
 // Prisma Json `ttsVoices` -> per-pipeline voice map; read-only, junk ignored.
 function ttsVoiceMap(raw: unknown): TtsVoiceMap {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
@@ -35,24 +33,6 @@ function ttsVoiceMap(raw: unknown): TtsVoiceMap {
   return out;
 }
 
-function xmlAttribute(value: string): string {
-  return value
-    .replace(/&/g, "&amp;")
-    .replace(/"/g, "&quot;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/'/g, "&apos;");
-}
-
-export function buildMediaStreamTwiml(streamUrl: string, callId: string, agentId: string, token: string): string {
-  return twimlResponse(
-    `<Connect><Stream url="${xmlAttribute(streamUrl)}">` +
-    `<Parameter name="callId" value="${xmlAttribute(callId)}"/>` +
-    `<Parameter name="agentId" value="${xmlAttribute(agentId)}"/>` +
-    `<Parameter name="token" value="${xmlAttribute(token)}"/>` +
-    `</Stream></Connect>`,
-  );
-}
 
 // Lazy cost backfill predicate (Task 8): terminal calls older than 5 min with
 // no cost never got priced (e.g. restart ate the in-memory retries) — refetch
@@ -537,7 +517,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
         });
         if (!res.ok || !res.bodySHA256Matches) {
           req.log.warn(
-            { sourceId: srcId || null, reason: res.reason, hasSignature: Boolean(signature), hasQuery: fullUrl.includes("bodySHA256") },
+            { sourceId: srcId || null, reason: res.ok ? undefined : res.reason, hasSignature: Boolean(signature), hasQuery: fullUrl.includes("bodySHA256") },
             "twilio transcript signature rejected",
           );
           return reply.code(403).send({ error: "invalid Twilio signature", code: "invalid_twilio_signature" });

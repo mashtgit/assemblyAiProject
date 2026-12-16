@@ -38,12 +38,41 @@ function optional(env: NodeJS.ProcessEnv, name: string, fallback = ""): string {
   return env[name] ?? fallback;
 }
 
+function parsePort(raw: string | undefined): number {
+  if (raw === undefined) return 3000;
+  if (raw === "") throw new Error("Invalid PORT: empty string");
+  const n = Number(raw);
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 0 || n > 65535) {
+    throw new Error(`Invalid PORT: ${JSON.stringify(raw)}`);
+  }
+  return n;
+}
+
+function parseTtlSeconds(raw: string | undefined): number {
+  if (raw === undefined) return 60 * 60 * 24 * 7;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n <= 0) {
+    throw new Error(`Invalid SESSION_TTL_SECONDS: ${JSON.stringify(raw)}`);
+  }
+  return n;
+}
+
+const VALID_STT_MODES = new Set(["min_latency", "balanced", "max_accuracy"]);
+
+function parseSttMode(raw: string | undefined): string {
+  if (raw === undefined) return "balanced";
+  if (!VALID_STT_MODES.has(raw)) {
+    throw new Error(`Invalid AAI_STT_MODE: ${JSON.stringify(raw)}`);
+  }
+  return raw;
+}
+
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
-    port: Number(env.PORT ?? 3000),
+    port: parsePort(env.PORT),
     databaseUrl: required(env, "DATABASE_URL"),
     sessionSecret: required(env, "SESSION_SECRET"),
-    sessionTtlSeconds: Number(env.SESSION_TTL_SECONDS ?? 60 * 60 * 24 * 7),
+    sessionTtlSeconds: parseTtlSeconds(env.SESSION_TTL_SECONDS),
     frontendUrl: required(env, "FRONTEND_URL"),
     google: {
       clientId: required(env, "GOOGLE_CLIENT_ID"),
@@ -53,7 +82,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     aaiStreamingHost: env.AAI_STREAMING_HOST ?? "streaming.us.assemblyai.com",
     aaiTtsHost: env.AAI_TTS_HOST ?? "tts.us.assemblyai.com",
     aaiLlmGatewayBaseUrl: env.AAI_LLM_GATEWAY_URL ?? "https://llm-gateway.assemblyai.com/v1",
-    aaiSttMode: env.AAI_STT_MODE ?? "balanced",
+    aaiSttMode: parseSttMode(env.AAI_STT_MODE),
     aaiVoiceFocus: env.AAI_VOICE_FOCUS === "1",
     geminiPlatformApiKey: env.GEMINI_PLATFORM_API ?? "",
     // If GEMINI_PLATFORM_API is a service account JSON string, parse it;

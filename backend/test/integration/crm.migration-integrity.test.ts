@@ -109,12 +109,23 @@ describeWithDb("CRM core migration integrity", () => {
     );
     const byVersion = (vid: string) => modules.filter((m) => m.versionId === vid).map((m) => m.moduleKey);
     expect(byVersion("tplv_beauty_salon_1")).toEqual(
-      ["appointments", "contacts", "journal", "services", "staff", "treatments"],
+      ["appointments", "contacts", "journal", "services", "staff"],
     );
     expect(byVersion("tplv_auto_service_1")).toEqual(
       ["appointments", "contacts", "journal", "repair_orders", "services", "staff", "vehicles"],
     );
     expect(modules.every((m) => m.enabled)).toBe(true);
+  });
+
+  it("purges the removed treatments module from every registry table", async () => {
+    const tables = ["CrmModule", "IndustryModule", "PlanModule", "BusinessModule", "CrmTemplateModule"];
+    for (const table of tables) {
+      const column = table === "CrmModule" ? "key" : "moduleKey";
+      const rows = await prisma.$queryRawUnsafe<{ n: number }[]>(
+        `select count(*)::int as n from "${table}" where "${column}" = 'treatments'`,
+      );
+      expect(rows[0].n, `${table} treatments rows`).toBe(0);
+    }
   });
 
   it("keys CrmTemplateModule by (versionId, moduleKey)", async () => {

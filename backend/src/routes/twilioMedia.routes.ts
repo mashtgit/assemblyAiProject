@@ -16,19 +16,8 @@ import { executeCrmTool } from "../crm/agent/tools/executor.js";
 import type { CrmToolName } from "../crm/agent/tools/registry.js";
 import { recordActivity } from "../crm/services/activity.js";
 import { createByoBridge } from "../voice/byoBridge.js";
-import type { TtsVoiceMap } from "../voice/tts/shared/contract.js";
+import { readTtsVoices as ttsVoiceMap } from "../voice/catalog.js";
 import { createMediaStreamToken, verifyMediaStreamToken } from "../voice/mediaToken.js";
-
-// Prisma Json `ttsVoices` -> per-pipeline voice map; read-only, junk ignored.
-function ttsVoiceMap(raw: unknown): TtsVoiceMap {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
-  const out: TtsVoiceMap = {};
-  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
-    if (v === null) out[k] = null;
-    else if (typeof v === "string") out[k] = v;
-  }
-  return out;
-}
 
 // Agent runtime (bridgeAgentUsable, loadBridgeAgent) lives in voice/agentRuntime.ts.
 // Cost backfill predicate and backfillCallCost live in twilio/callBackfill.ts.

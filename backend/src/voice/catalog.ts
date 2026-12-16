@@ -3,6 +3,18 @@
 
 export type TtsProvider = "assemblyai" | "gemini" | "grok" | "cartesia";
 export type VoiceInfo = { id: string; name: string; gender: "female" | "male" | "neutral" };
+import type { TtsVoiceMap } from "./tts/shared/contract.js";
+
+// Prisma Json `ttsVoices` -> per-pipeline voice map; read-only, junk ignored.
+export function readTtsVoices(raw: unknown): TtsVoiceMap {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+  const out: TtsVoiceMap = {};
+  for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+    if (v === null) out[k] = null;
+    else if (typeof v === "string") out[k] = v;
+  }
+  return out;
+}
 
 // grok/cartesia are contract stubs: registered so the pipeline type is stable,
 // with no models or voices until their adapters land.

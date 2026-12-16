@@ -2,9 +2,24 @@ import type { Config } from "../config.js";
 import { prisma } from "../db/client.js";
 import { fetchCallPrice } from "./client.js";
 import { parseCallPrice } from "./callDetails.js";
+import { isTerminalCallStatus } from "./voiceConfigs.js";
 import { resolveCredsForCall } from "./resolveCreds.js";
 
 type Log = { warn(obj: Record<string, unknown>, msg: string): void };
+
+// Lazy cost backfill predicate: terminal calls older than 5 min with no cost
+// never got priced — refetch on next dashboard read, fire-and-forget.
+export function shouldBackfillCost(
+  call: { status: unknown; cost: unknown; updatedAt: Date | string; twilioCallSid: unknown },
+  nowMs = Date.now(),
+): boolean {
+  if (call.cost != null) return false;
+  if (!isTerminalCallStatus(call.status)) return false;
+  if (!call.twilioCallSid) return false;
+  const updated = call.updatedAt instanceof Date ? call.updatedAt.getTime() : Date.parse(call.updatedAt);
+  if (Number.isNaN(updated)) return false;
+  return nowMs - updated > 5 * 60_000;
+}
 
 // Lazy cost backfill: terminal calls older than 5 min with no cost never got
 // priced (e.g. restart ate the in-memory retries) — refetch on next dashboard

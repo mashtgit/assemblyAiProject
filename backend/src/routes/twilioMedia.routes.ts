@@ -8,7 +8,7 @@ import { deleteTwilioRecording, fetchRecordingMedia, hangupTwilioCall, mapRecord
 import { buildMediaStreamTwiml, twimlResponse } from "../twilio/twiml.js";
 export { buildMediaStreamTwiml } from "../twilio/twiml.js";
 import { twilioWebhooksRoutes, twilioHits } from "./twilioWebhooks.routes.js";
-import { isTerminalCallStatus } from "../twilio/voiceConfigs.js";
+import { callsRoutes } from "./calls.routes.js";
 import { backfillCallCost } from "../twilio/callBackfill.js";
 import { resolveCredsForCall } from "../twilio/resolveCreds.js";
 import { buildLlm, providerFor } from "../voice/llm/resolve.js";
@@ -30,38 +30,19 @@ function ttsVoiceMap(raw: unknown): TtsVoiceMap {
   return out;
 }
 
-// Lazy cost backfill predicate: terminal calls older than 5 min with no cost
-// never got priced — refetch on next dashboard read, fire-and-forget.
-export function shouldBackfillCost(
-  call: { status: unknown; cost: unknown; updatedAt: Date | string; twilioCallSid: unknown },
-  nowMs = Date.now(),
-): boolean {
-  if (call.cost != null) return false;
-  if (!isTerminalCallStatus(call.status)) return false;
-  if (!call.twilioCallSid) return false;
-  const updated = call.updatedAt instanceof Date ? call.updatedAt.getTime() : Date.parse(call.updatedAt);
-  if (Number.isNaN(updated)) return false;
-  return nowMs - updated > 5 * 60_000;
-}
-
-// Bridge setup guard: only an active agent may start the cascade.
-export function bridgeAgentUsable(agent: { status?: unknown } | null | undefined): boolean {
-  return !!agent && agent.status === "active";
-}
-
-export async function loadBridgeAgent(agentId: string) {
-  const agent = await prisma.agent.findUnique({
-    where: { id: agentId },
-    include: { ttsConfig: true, externalLlmModel: true },
-  });
-  return bridgeAgentUsable(agent) ? agent : null;
-}
+// Agent runtime (bridgeAgentUsable, loadBridgeAgent) lives in voice/agentRuntime.ts.
+// Cost backfill predicate and backfillCallCost live in twilio/callBackfill.ts.
+// Both are re-exported below for backward-compatible direct imports in tests.
+import { bridgeAgentUsable, loadBridgeAgent } from "../voice/agentRuntime.js";
+export { bridgeAgentUsable, loadBridgeAgent };
+export { shouldBackfillCost } from "../twilio/callBackfill.js";
 
 export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
   app,
   { config },
 ) => {
   await app.register(twilioWebhooksRoutes, { config });
+  await app.register(callsRoutes, { config });
 
   if (config.nodeEnv !== "production") {
     app.get("/debug/twilio-hits", async () => {
@@ -386,102 +367,4 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
     void ensureSetup();
   });
 
-  // Simple calls list for dashboard (inbound analytics placeholder)
-  app.get("/api/calls", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
-    const url = new URL(req.url, `http://${req.headers.host}`);
-    let direction: DirectionFilter;
-    try {
-      direction = parseDirectionParam(url.searchParams.get("direction"));
-    } catch {
-      return reply.code(400).send({ error: "invalid direction (expected inbound|outbound)", code: "invalid_direction" });
-    }
-    const agentId = url.searchParams.get("agentId");
-    const where: Record<string, unknown> = { userId: req.userId! };
-    if (agentId) where.agentId = agentId;
-    if (direction !== "all") where.direction = direction;
-    const calls = await prisma.call.findMany({ where: where as never, orderBy: { createdAt: "desc" }, take: 50, include: { agent: { select: { name: true } } } });
-    // ponytail: self-healing NULL costs without queues — next dashboard read
-    // refills them in background; response never waits for Twilio.
-    for (const c of calls) {
-      if (c.twilioCallSid && shouldBackfillCost(c, Date.now())) {
-        backfillCallCost(c.id, c.twilioCallSid, 0, config, app.log);
-      }
-    }
-    return { calls };
-  });
-
-  app.get("/api/calls/:id/recording", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
-    const { id } = req.params as { id: string };
-    const call = await prisma.call.findFirst({ where: { id, userId: req.userId! } });
-    if (!call?.twilioRecordingSid) return reply.code(404).send({ error: "no recording for this call", code: "no_recording" });
-    const creds = await resolveCredsForCall(call.id, config);
-    if (!creds) return reply.code(409).send({ error: "twilio account missing", code: "twilio_account_missing" });
-    try {
-      const { bytes, contentType } = await fetchRecordingMedia(
-        config, creds.accountSid, creds.authToken, call.twilioRecordingSid,
-      );
-      return reply.header("content-type", contentType).header("content-disposition", "inline").header("cross-origin-resource-policy", "cross-origin").send(Buffer.from(bytes));
-    } catch (e) {
-      const status = (e as { status?: number }).status ?? 500;
-      const m = mapRecordingProxyError(status);
-      return reply.code(m.http).send({ error: m.message, code: m.code });
-    }
-  });
-
-  app.delete("/api/calls/:id/recording", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
-    const { id } = req.params as { id: string };
-    const call = await prisma.call.findFirst({ where: { id, userId: req.userId! } });
-    if (!call) return reply.code(404).send({ error: "not found", code: "not_found" });
-    if (!call.twilioRecordingSid) return { ok: true, alreadyDeleted: true };
-    const creds = await resolveCredsForCall(call.id, config);
-    if (!creds) return reply.code(409).send({ error: "twilio account missing", code: "twilio_account_missing" });
-    try {
-      await deleteTwilioRecording(config, creds.accountSid, creds.authToken, call.twilioRecordingSid);
-    } catch (e) {
-      const status = (e as { status?: number }).status ?? 500;
-      return reply.code(502).send({ error: "Twilio delete failed: " + String((e as Error).message), code: "twilio_delete_failed", twilioStatus: status });
-    }
-    await prisma.call.update({ where: { id }, data: { twilioRecordingSid: null, audioUrlTransient: null } });
-    return { ok: true };
-  });
-
-  app.delete("/api/calls/:id/transcript", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
-    const { id } = req.params as { id: string };
-    const call = await prisma.call.findFirst({ where: { id, userId: req.userId! } });
-    if (!call) return reply.code(404).send({ error: "not found", code: "not_found" });
-    if (!call.transcriptText && !call.timelineJson) return { ok: true, alreadyDeleted: true };
-    await prisma.call.update({ where: { id }, data: { transcriptText: null, timelineJson: Prisma.DbNull } });
-    return { ok: true };
-  });
-
-  app.post("/api/calls/bulk-delete", { preHandler: authGuard({ secret: config.sessionSecret }) }, async (req, reply) => {
-    const body = (req.body ?? {}) as { ids?: unknown };
-    const ids = body.ids;
-    if (!Array.isArray(ids) || ids.length === 0 || ids.length > 100 || !ids.every((id) => typeof id === "string" && id.length > 0)) {
-      return reply.code(400).send({ error: "ids must be 1-100 non-empty strings", code: "invalid_ids" });
-    }
-    const uniqueIds = [...new Set(ids as string[])].slice(0, 100);
-    const calls = await prisma.call.findMany({ where: { id: { in: uniqueIds }, userId: req.userId! } });
-    const foundIds = new Set(calls.map((c) => c.id));
-    const skipped = uniqueIds.filter((id) => !foundIds.has(id));
-    const warnings: Array<{ id: string; step: string; message: string }> = [];
-    const withRecording = calls.filter((c) => c.twilioRecordingSid);
-    for (let i = 0; i < withRecording.length; i += 5) {
-      const chunk = withRecording.slice(i, i + 5);
-      const settled = await Promise.allSettled(
-        chunk.map(async (call) => {
-          const creds = await resolveCredsForCall(call.id, config);
-          if (!creds) throw new Error("twilio account unavailable — remote recording kept");
-          await deleteTwilioRecording(config, creds.accountSid, creds.authToken, call.twilioRecordingSid!);
-        }),
-      );
-      settled.forEach((r, j) => {
-        if (r.status === "rejected") {
-          warnings.push({ id: chunk[j].id, step: "recording", message: String((r.reason as Error)?.message ?? r.reason).slice(0, 200) });
-        }
-      });
-    }
-    const del = await prisma.call.deleteMany({ where: { id: { in: [...foundIds] }, userId: req.userId! } });
-    return { deleted: del.count, ids: [...foundIds], warnings, skipped };
-  });
 };

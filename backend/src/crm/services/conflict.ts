@@ -1,6 +1,6 @@
 import type { PrismaClient } from "@prisma/client";
-import { activeStatusKeys, type BusinessConfig } from "../crm/templates/index.js";
-import { prisma } from "../db/client.js";
+import { activeStatusKeys, type BusinessConfig } from "../templates/index.js";
+import { prisma } from "../../db/client.js";
 
 type ConflictClient = Pick<PrismaClient, "businessMember" | "appointment">;
 

@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../../db/client.js";
-import { addDays, computeFreeSlots, zonedWallToUtc } from "../../appointments/slots.js";
-import { findConflict } from "../../appointments/service.js";
+import { addDays, computeFreeSlots, zonedWallToUtc } from "./slots.js";
+import { findConflict } from "./conflict.js";
 import { activeStatusKeys, type BusinessConfig, type Weekday } from "../templates/index.js";
 import { recordActivity } from "./activity.js";
 import type { Actor } from "./authorization.js";

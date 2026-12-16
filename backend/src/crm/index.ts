@@ -1,5 +1,5 @@
 import type { FastifyPluginAsync } from "fastify";
-import { appointmentsRoutes } from "../appointments/routes.js";
+import { appointmentsRoutes } from "./routes/appointments.routes.js";
 import type { Config } from "../config.js";
 import { businessesRoutes } from "./routes/businesses.routes.js";
 import { contactsRoutes } from "./routes/contacts.routes.js";

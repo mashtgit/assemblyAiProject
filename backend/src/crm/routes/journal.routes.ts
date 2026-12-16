@@ -2,7 +2,7 @@ import type { FastifyPluginAsync } from "fastify";
 import { authGuard } from "../../auth/middleware.js";
 import type { Config } from "../../config.js";
 import { prisma } from "../../db/client.js";
-import { addDays, zonedWallToUtc } from "../../appointments/slots.js";
+import { addDays, zonedWallToUtc } from "../services/slots.js";
 import { requireMembership } from "../services/membership.js";
 import { moduleDenied } from "../services/policy.js";
 import type { BusinessConfig } from "../templates/index.js";

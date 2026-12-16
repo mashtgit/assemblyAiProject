@@ -7,7 +7,7 @@ recorded contract delta** (and note the delta in this file).
 
 - 39 `crmApi` methods ↔ 39 backend paths (1:1; backend routes are registered
   under `/api/businesses…` in `backend/src/crm/routes/*`, `…/appointments|slots`
-  in `backend/src/appointments/routes.ts`, `…/treatments|repair-orders` in
+  in `backend/src/crm/routes/appointments.routes.ts`, `…/treatments|repair-orders` in
   `backend/src/crm/modules/*`).
 - Paths are the exact strings the contract test produces with fixed fixtures
   (`businessId=b1`, `agentId=a1`, `contactId=c1/ct1`, `employeeId=e1`,

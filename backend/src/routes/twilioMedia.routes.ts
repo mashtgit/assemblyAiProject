@@ -535,7 +535,7 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
             return creds?.authToken ?? null;
           },
         });
-        if (!res.ok) {
+        if (!res.ok || !res.bodySHA256Matches) {
           req.log.warn(
             { sourceId: srcId || null, reason: res.reason, hasSignature: Boolean(signature), hasQuery: fullUrl.includes("bodySHA256") },
             "twilio transcript signature rejected",
@@ -544,7 +544,8 @@ export const twilioMediaRoutes: FastifyPluginAsync<{ config: Config }> = async (
         }
         req.log.info({ sourceId: srcId, bodySHA256Matches: res.bodySHA256Matches }, "twilio transcript signature verified");
       } catch (e) {
-        req.log.warn({ err: String(e) }, "transcript signature check infra failure — allowing (fail open)");
+        req.log.warn({ err: String(e) }, "transcript signature check infra failure — rejecting");
+        return reply.code(403).send({ error: "invalid Twilio signature", code: "invalid_twilio_signature" });
       }
     }
     const status = String(b?.status ?? "");

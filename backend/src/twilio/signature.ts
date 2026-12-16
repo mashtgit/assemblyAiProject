@@ -67,14 +67,22 @@ export async function verifyTwilioJsonWebhook(opts: {
   lookupAuthToken: () => Promise<string | null>;
 }): Promise<
   | { ok: true; bodySHA256Matches: boolean }
-  | { ok: false; reason: "unknown_account" | "invalid_signature" }
+  | { ok: false; reason: "unknown_account" | "invalid_signature" | "lookup_failed" | "body_hash_mismatch" }
 > {
-  const token = await opts.lookupAuthToken();
+  let token: string | null;
+  try {
+    token = await opts.lookupAuthToken();
+  } catch {
+    return { ok: false, reason: "lookup_failed" };
+  }
   if (!token) return { ok: false, reason: "unknown_account" };
   const expected = computeTwilioJsonSignature(opts.fullUrl, token);
   if (!opts.signature || !signaturesEqual(opts.signature, expected)) {
     return { ok: false, reason: "invalid_signature" };
   }
   const claimed = extractBodySha256(opts.fullUrl);
-  return { ok: true, bodySHA256Matches: claimed !== null && claimed === sha256Hex(opts.rawBody) };
+  if (claimed === null || claimed !== sha256Hex(opts.rawBody)) {
+    return { ok: false, reason: "body_hash_mismatch" };
+  }
+  return { ok: true, bodySHA256Matches: true };
 }

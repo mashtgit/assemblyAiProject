@@ -116,7 +116,7 @@ describe("twilio JSON scheme (bodySHA256)", () => {
     expect(res).toEqual({ ok: true, bodySHA256Matches: true });
   });
 
-  it("verifyTwilioJsonWebhook flags body/query mismatch but still checks signature", async () => {
+  it("verifyTwilioJsonWebhook rejects body/query mismatch (fail closed)", async () => {
     const { verifyTwilioJsonWebhook, computeTwilioJsonSignature } =
       await import("../src/twilio/signature.js");
     const rawBody = '{"status":"completed"}';
@@ -128,7 +128,7 @@ describe("twilio JSON scheme (bodySHA256)", () => {
       signature: sig,
       lookupAuthToken: async () => "tok123",
     });
-    expect(res).toEqual({ ok: true, bodySHA256Matches: false });
+    expect(res).toEqual({ ok: false, reason: "body_hash_mismatch" });
   });
 
   it("verifyTwilioJsonWebhook rejects forged signature", async () => {
@@ -151,5 +151,47 @@ describe("twilio JSON scheme (bodySHA256)", () => {
       lookupAuthToken: async () => null,
     });
     expect(res).toEqual({ ok: false, reason: "unknown_account" });
+  });
+
+  it("verifyTwilioJsonWebhook rejects when lookupAuthToken throws", async () => {
+    const { verifyTwilioJsonWebhook } = await import("../src/twilio/signature.js");
+    const res = await verifyTwilioJsonWebhook({
+      fullUrl: "https://example.com/twilio/transcript?bodySHA256=abc",
+      rawBody: "{}",
+      signature: "sig",
+      lookupAuthToken: async () => {
+        throw new Error("db down");
+      },
+    });
+    expect(res).toEqual({ ok: false, reason: "lookup_failed" });
+  });
+
+  it("verifyTwilioJsonWebhook rejects missing bodySHA256", async () => {
+    const { verifyTwilioJsonWebhook, computeTwilioJsonSignature } =
+      await import("../src/twilio/signature.js");
+    const url = "https://example.com/twilio/transcript";
+    const sig = computeTwilioJsonSignature(url, "tok");
+    const res = await verifyTwilioJsonWebhook({
+      fullUrl: url,
+      rawBody: "{}",
+      signature: sig,
+      lookupAuthToken: async () => "tok",
+    });
+    expect(res).toEqual({ ok: false, reason: "body_hash_mismatch" });
+  });
+
+  it("verifyTwilioJsonWebhook rejects mismatched bodySHA256", async () => {
+    const { verifyTwilioJsonWebhook, computeTwilioJsonSignature, sha256Hex } =
+      await import("../src/twilio/signature.js");
+    const rawBody = '{"status":"completed"}';
+    const url = `https://example.com/twilio/transcript?bodySHA256=${sha256Hex("different")}`;
+    const sig = computeTwilioJsonSignature(url, "tok");
+    const res = await verifyTwilioJsonWebhook({
+      fullUrl: url,
+      rawBody,
+      signature: sig,
+      lookupAuthToken: async () => "tok",
+    });
+    expect(res).toEqual({ ok: false, reason: "body_hash_mismatch" });
   });
 });

@@ -8,7 +8,6 @@ export type ModuleKey =
   | "appointments"
   | "journal"
   | "vehicles"
-  | "treatments"
   | "repair_orders";
 export type ModuleAction = "read" | "write";
 
@@ -27,7 +26,6 @@ export const MODULE_KEYS = [
   "appointments",
   "journal",
   "vehicles",
-  "treatments",
   "repair_orders",
 ] as const satisfies readonly ModuleKey[];
 

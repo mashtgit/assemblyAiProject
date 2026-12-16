@@ -12,7 +12,7 @@ const snapshotPath = fileURLToPath(
 
 function loadSnapshot(): Record<string, string> {
   const doc = readFileSync(snapshotPath, "utf8");
-  const match = doc.match(/```json\n([\s\S]*?)```/);
+  const match = doc.match(/```json\r?\n([\s\S]*?)```/);
   if (!match) throw new Error("crm-api-contract-v1.md: JSON snapshot block not found");
   return JSON.parse(match[1]) as Record<string, string>;
 }
@@ -69,10 +69,6 @@ async function invokeAll(): Promise<void> {
   );
   await call("updateVehicle", () => crmApi.updateVehicle("b1", "v1", { make: "M" }));
   await call("deleteVehicle", () => crmApi.deleteVehicle("b1", "v1"));
-  await call("listTreatments", () => crmApi.listTreatments("b1", "ct1"));
-  await call("createTreatment", () => crmApi.createTreatment("b1", { contactId: "ct1" }));
-  await call("updateTreatment", () => crmApi.updateTreatment("b1", "tr1", { notes: "n" }));
-  await call("deleteTreatment", () => crmApi.deleteTreatment("b1", "tr1"));
   await call("listRepairOrders", () => crmApi.listRepairOrders("b1", "ct1"));
   await call("createRepairOrder", () =>
     crmApi.createRepairOrder("b1", { contactId: "ct1", vehicleId: "v1", number: "N1" }),
@@ -95,10 +91,10 @@ async function invokeAll(): Promise<void> {
 }
 
 describe("crmApi contract v1", () => {
-  it("exposes exactly the 39 committed method names", async () => {
+  it("exposes exactly the 35 committed method names", async () => {
     const snapshot = loadSnapshot();
     await invokeAll();
-    expect(Object.keys(snapshot)).toHaveLength(39);
+    expect(Object.keys(snapshot)).toHaveLength(35);
     expect(Object.keys(crmApi).sort()).toEqual(Object.keys(snapshot).sort());
   });
 

@@ -14,7 +14,6 @@ const CRM_MODULES = [
   { key: "services", sortOrder: 30 },
   { key: "appointments", sortOrder: 40 },
   { key: "journal", sortOrder: 50 },
-  { key: "treatments", sortOrder: 60 },
   { key: "vehicles", sortOrder: 70 },
   { key: "repair_orders", sortOrder: 80 },
 ];
@@ -25,7 +24,6 @@ const BEAUTY_MODULES = [
   "services",
   "appointments",
   "journal",
-  "treatments",
 ];
 
 const { tx } = vi.hoisted(() => ({
@@ -124,9 +122,9 @@ describe("validateTemplateModules", () => {
     await expect(
       validateTemplateModules(client, "beauty_salon", [
         { moduleKey: "contacts", enabled: true },
-        { moduleKey: "treatments", enabled: true },
+        { moduleKey: "journal", enabled: true },
       ]),
-    ).resolves.toMatchObject({ code: "module_not_entitled", field: "treatments" });
+    ).resolves.toMatchObject({ code: "module_not_entitled", field: "journal" });
   });
 
   it("rejects duplicate module keys", async () => {

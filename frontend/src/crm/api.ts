@@ -10,7 +10,6 @@ import type {
   RepairOrder,
   Service,
   Slot,
-  TreatmentRecord,
   Vehicle,
 } from "./types";
 
@@ -88,14 +87,6 @@ type ContactData = { name: string; phone: string; note?: string | null };
 type EmployeeData = { name: string; specialization?: string | null };
 type ServiceData = { name: string; durationMinutes: number };
 type VehicleData = { contactId: string; make: string; model: string; plate?: string | null };
-type TreatmentData = {
-  contactId: string;
-  appointmentId?: string | null;
-  employeeId?: string | null;
-  serviceId?: string | null;
-  notes?: string | null;
-  performedAt?: string | null;
-};
 type RepairOrderData = {
   contactId: string;
   vehicleId: string;
@@ -185,15 +176,6 @@ export const crmApi = {
     request<{ vehicle: Vehicle }>(`${businessPath(businessId)}/vehicles/${enc(id)}`, send("PUT", data)),
   deleteVehicle: (businessId: string, id: string) =>
     request<{ ok: true }>(`${businessPath(businessId)}/vehicles/${enc(id)}`, { method: "DELETE" }),
-
-  listTreatments: (businessId: string, contactId?: string) =>
-    request<{ treatments: TreatmentRecord[] }>(withQuery(`${businessPath(businessId)}/treatments`, { contactId })),
-  createTreatment: (businessId: string, data: TreatmentData) =>
-    request<{ treatment: TreatmentRecord }>(`${businessPath(businessId)}/treatments`, send("POST", data)),
-  updateTreatment: (businessId: string, id: string, data: Partial<TreatmentData>) =>
-    request<{ treatment: TreatmentRecord }>(`${businessPath(businessId)}/treatments/${enc(id)}`, send("PUT", data)),
-  deleteTreatment: (businessId: string, id: string) =>
-    request<{ ok: true }>(`${businessPath(businessId)}/treatments/${enc(id)}`, { method: "DELETE" }),
 
   listRepairOrders: (businessId: string, contactId?: string) =>
     request<{ repairOrders: RepairOrder[] }>(withQuery(`${businessPath(businessId)}/repair-orders`, { contactId })),

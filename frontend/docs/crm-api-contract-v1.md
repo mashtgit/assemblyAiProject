@@ -5,13 +5,13 @@ Machine-checked by `frontend/src/crm/api.contract.test.ts`: the JSON block below
 is parsed by the test, so **edit it only together with an intentional,
 recorded contract delta** (and note the delta in this file).
 
-- 39 `crmApi` methods ↔ 39 backend paths (1:1; backend routes are registered
+- 35 `crmApi` methods ↔ 35 backend paths (1:1; backend routes are registered
   under `/api/businesses…` in `backend/src/crm/routes/*`, `…/appointments|slots`
-  in `backend/src/crm/routes/appointments.routes.ts`, `…/treatments|repair-orders` in
+  in `backend/src/crm/routes/appointments.routes.ts`, `…/repair-orders` in
   `backend/src/crm/modules/*`).
 - Paths are the exact strings the contract test produces with fixed fixtures
   (`businessId=b1`, `agentId=a1`, `contactId=c1/ct1`, `employeeId=e1`,
-  `serviceId=s1`, `vehicleId=v1`, `treatmentId=tr1`, `repairOrderId=ro1`,
+  `serviceId=s1`, `vehicleId=v1`, `repairOrderId=ro1`,
   `appointmentId=ap1`).
 
 ```json
@@ -41,10 +41,6 @@ recorded contract delta** (and note the delta in this file).
   "createVehicle": "POST /api/businesses/b1/vehicles",
   "updateVehicle": "PUT /api/businesses/b1/vehicles/v1",
   "deleteVehicle": "DELETE /api/businesses/b1/vehicles/v1",
-  "listTreatments": "GET /api/businesses/b1/treatments?contactId=ct1",
-  "createTreatment": "POST /api/businesses/b1/treatments",
-  "updateTreatment": "PUT /api/businesses/b1/treatments/tr1",
-  "deleteTreatment": "DELETE /api/businesses/b1/treatments/tr1",
   "listRepairOrders": "GET /api/businesses/b1/repair-orders?contactId=ct1",
   "createRepairOrder": "POST /api/businesses/b1/repair-orders",
   "updateRepairOrder": "PUT /api/businesses/b1/repair-orders/ro1",
@@ -97,3 +93,7 @@ recorded contract delta** (and note the delta in this file).
   Same pass: +**vehicles removed from beauty_salon** (IndustryModule/template/business
   rows deleted) and the legacy `config.modules` mirror removed from the config shape
   (types, validators, defaults, PUT strip) — body-shape change only, no path changes.
+- 16.12.2026 — **−4 treatments methods** (`listTreatments`/`createTreatment`/
+  `updateTreatment`/`deleteTreatment`): the Treatments module was removed from the
+  product (backend routes, `TreatmentRecord` table + migration, workspace page);
+  count 39→35. No other path or method changed.

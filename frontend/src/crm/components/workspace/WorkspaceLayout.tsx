@@ -10,7 +10,6 @@ const MODULE_PATHS: Record<string, string> = {
   services: "services",
   vehicles: "vehicles",
   appointments: "appointments",
-  treatments: "treatments",
   repair_orders: "repair-orders",
   journal: "journal",
 };

@@ -220,42 +220,17 @@ describe("industry module pages", () => {
     return h.crmProxy as unknown as Record<string, ReturnType<typeof vi.fn>>;
   }
 
-  it("renders the treatments page for a beauty business when the module is allowed", async () => {
+  it("does not link a denied module in nav", async () => {
     const crm = crmFns();
     crm.listModules.mockResolvedValue({
       modules: [
         { key: "contacts", label: "Contacts", allowed: true, reason: "allowed" },
-        { key: "treatments", label: "Treatments", allowed: true, reason: "allowed" },
-      ],
-    });
-    crm.listTreatments.mockResolvedValue({
-      treatments: [{
-        id: "tr1", businessId: "b1", contactId: "c1", appointmentId: null,
-        employeeId: null, serviceId: null, notes: "Haircut done",
-        performedAt: "2026-12-10T10:00:00.000Z",
-        createdAt: "2026-12-10T10:00:00.000Z", updatedAt: "2026-12-10T10:00:00.000Z",
-      }],
-    });
-    crm.listEmployees.mockResolvedValue({ employees: [] });
-    crm.listServices.mockResolvedValue({ services: [] });
-    renderAt("/businesses/b1/crm/treatments");
-    expect(await screen.findByText(/Haircut done/)).toBeTruthy();
-    expect(screen.getByRole("link", { name: "Treatments" }).getAttribute("href")).toBe(
-      "/businesses/b1/crm/treatments",
-    );
-  });
-
-  it("does not link treatments in nav when the module is denied", async () => {
-    const crm = crmFns();
-    crm.listModules.mockResolvedValue({
-      modules: [
-        { key: "contacts", label: "Contacts", allowed: true, reason: "allowed" },
-        { key: "treatments", label: "Treatments", allowed: false, reason: "not_in_plan" },
+        { key: "repair_orders", label: "Repair orders", allowed: false, reason: "not_in_plan" },
       ],
     });
     renderAt("/businesses/b1/crm");
     expect(await screen.findByRole("link", { name: "Contacts" })).toBeTruthy();
-    expect(screen.queryByRole("link", { name: "Treatments" })).toBeNull();
+    expect(screen.queryByRole("link", { name: "Repair orders" })).toBeNull();
   });
 
   it("renders the repair-orders page for an auto business", async () => {
@@ -282,43 +257,6 @@ describe("industry module pages", () => {
     );
   });
 
-  it("clears the treatment draft when switching business", async () => {
-    const crm = crmFns();
-    crm.listModules.mockResolvedValue({
-      modules: [
-        { key: "contacts", label: "Contacts", allowed: true, reason: "allowed" },
-        { key: "treatments", label: "Treatments", allowed: true, reason: "allowed" },
-      ],
-    });
-    crm.listTreatments.mockResolvedValue({ treatments: [] });
-    crm.listEmployees.mockResolvedValue({ employees: [] });
-    crm.listServices.mockResolvedValue({ services: [] });
-    crm.listAppointments.mockResolvedValue({ appointments: [] });
-    renderAt("/businesses/b1/crm/treatments");
-    const notes = await screen.findByLabelText("Treatment notes") as HTMLInputElement;
-    fireEvent.change(notes, { target: { value: "draft from Alpha" } });
-    expect(notes.value).toBe("draft from Alpha");
-
-    fireEvent.change(screen.getByLabelText("Switch business"), { target: { value: "b2" } });
-
-    await waitFor(() => expect((screen.getByLabelText("Treatment notes") as HTMLInputElement).value).toBe(""));
-  });
-
-  it("treatments form offers an optional appointment link", async () => {
-    const crm = crmFns();
-    crm.listModules.mockResolvedValue({
-      modules: [{ key: "treatments", label: "Treatments", allowed: true, reason: "allowed" }],
-    });
-    crm.listTreatments.mockResolvedValue({ treatments: [] });
-    crm.listEmployees.mockResolvedValue({ employees: [] });
-    crm.listServices.mockResolvedValue({ services: [] });
-    crm.listAppointments.mockResolvedValue({
-      appointments: [{ id: "ap1", startsAt: "2026-12-20T10:00:00.000Z" }],
-    });
-    renderAt("/businesses/b1/crm/treatments");
-    expect(await screen.findByLabelText("Treatment appointment")).toBeTruthy();
-  });
-
   it("renders the vehicles page with the business fleet", async () => {
     const crm = crmFns();
     crm.listModules.mockResolvedValue({
@@ -335,70 +273,6 @@ describe("industry module pages", () => {
     expect(screen.getByRole("link", { name: "Vehicles" }).getAttribute("href")).toBe(
       "/businesses/b1/crm/vehicles",
     );
-  });
-
-  it("creates a treatment from the form", async () => {
-    const crm = crmFns();
-    crm.listModules.mockResolvedValue({
-      modules: [{ key: "treatments", label: "Treatments", allowed: true, reason: "allowed" }],
-    });
-    crm.listTreatments.mockResolvedValue({ treatments: [] });
-    crm.listEmployees.mockResolvedValue({ employees: [] });
-    crm.listServices.mockResolvedValue({ services: [] });
-    crm.listAppointments.mockResolvedValue({ appointments: [] });
-    crm.createTreatment.mockResolvedValue({
-      treatment: {
-        id: "tr9", businessId: "b1", contactId: "c1", appointmentId: null,
-        employeeId: null, serviceId: null, notes: "New note", performedAt: null,
-        createdAt: "2026-12-12T00:00:00.000Z", updatedAt: "2026-12-12T00:00:00.000Z",
-      },
-    });
-    renderAt("/businesses/b1/crm/treatments");
-    await screen.findByRole("option", { name: "Old Contact" });
-    fireEvent.change(screen.getByLabelText("Treatment contact"), { target: { value: "c1" } });
-    fireEvent.change(screen.getByLabelText("Treatment notes"), { target: { value: "New note" } });
-    fireEvent.click(screen.getByRole("button", { name: /add treatment/i }));
-    expect(await screen.findByText(/New note/)).toBeTruthy();
-    expect(crm.createTreatment).toHaveBeenCalledWith("b1", expect.objectContaining({
-      contactId: "c1", notes: "New note", performedAt: null,
-    }));
-  });
-
-  it("edits a treatment and preserves the exact performedAt instant when untouched", async () => {
-    const crm = crmFns();
-    crm.listModules.mockResolvedValue({
-      modules: [{ key: "treatments", label: "Treatments", allowed: true, reason: "allowed" }],
-    });
-    crm.listTreatments.mockResolvedValue({
-      treatments: [{
-        id: "tr1", businessId: "b1", contactId: "c1", appointmentId: null,
-        employeeId: null, serviceId: null, notes: "Old note",
-        performedAt: "2026-12-10T10:15:30.000Z",
-        createdAt: "2026-12-10T10:15:30.000Z", updatedAt: "2026-12-10T10:15:30.000Z",
-      }],
-    });
-    crm.listEmployees.mockResolvedValue({ employees: [] });
-    crm.listServices.mockResolvedValue({ services: [] });
-    crm.listAppointments.mockResolvedValue({ appointments: [] });
-    crm.updateTreatment.mockResolvedValue({
-      treatment: {
-        id: "tr1", businessId: "b1", contactId: "c1", appointmentId: null,
-        employeeId: null, serviceId: null, notes: "Edited note",
-        performedAt: "2026-12-10T10:15:30.000Z",
-        createdAt: "2026-12-10T10:15:30.000Z", updatedAt: "2026-12-10T10:15:30.000Z",
-      },
-    });
-    renderAt("/businesses/b1/crm/treatments");
-    fireEvent.click(await screen.findByRole("button", { name: /^edit$/i }));
-    const notes = await screen.findByLabelText("Treatment notes") as HTMLInputElement;
-    expect(notes.value).toBe("Old note");
-    fireEvent.change(notes, { target: { value: "Edited note" } });
-    fireEvent.click(screen.getByRole("button", { name: /save treatment/i }));
-    expect(await screen.findByText(/Edited note/)).toBeTruthy();
-    expect(crm.updateTreatment).toHaveBeenCalledWith("b1", "tr1", expect.objectContaining({
-      notes: "Edited note",
-      performedAt: "2026-12-10T10:15:30.000Z",
-    }));
   });
 
   it("shows the server error when a repair order number is duplicated", async () => {

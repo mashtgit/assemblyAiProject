@@ -22,7 +22,7 @@ const { mockPrisma } = vi.hoisted(() => ({
 }));
 vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
 
-const MODULES = ["contacts", "staff", "services", "appointments", "journal", "vehicles", "treatments", "repair_orders"];
+const MODULES = ["contacts", "staff", "services", "appointments", "journal", "vehicles", "repair_orders"];
 function policyFacts() {
   return {
     industry: "auto_service",

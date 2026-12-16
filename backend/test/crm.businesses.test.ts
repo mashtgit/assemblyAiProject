@@ -17,7 +17,6 @@ const { mockPrisma } = vi.hoisted(() => {
   const appointment = { count: vi.fn(), deleteMany: vi.fn() };
   const prisma = {
     businessMember, business, agent, appointment,
-    treatmentRecord: { deleteMany: vi.fn() },
     repairOrder: { deleteMany: vi.fn() },
     vehicle: { deleteMany: vi.fn() },
     crmTemplateVersion: { findUnique: vi.fn(), findFirst: vi.fn() },
@@ -83,7 +82,7 @@ describe("POST /api/businesses", () => {
   it("creates the business and an owner membership with the industry template config", async () => {
     mockPrisma.business.create.mockResolvedValue({ id: "b1", name: "My salon" });
     // Real post-cleanup beauty template defaults: no vehicles row at all.
-    const BEAUTY_MODULES = ["contacts", "staff", "services", "appointments", "journal", "treatments"];
+    const BEAUTY_MODULES = ["contacts", "staff", "services", "appointments", "journal"];
     const version = {
       id: "v1", version: 1, templateId: "t1", lifecycle: "published",
       config: templateConfig("beauty_salon", "UTC"),
@@ -490,7 +489,6 @@ describe("DELETE /api/businesses/:businessId", () => {
     apps.push(app);
     const res = await del(app);
     expect(res.statusCode).toBe(200);
-    expect(mockPrisma.treatmentRecord.deleteMany).toHaveBeenCalledWith({ where: { businessId: "b1" } });
     expect(mockPrisma.repairOrder.deleteMany).toHaveBeenCalledWith({ where: { businessId: "b1" } });
     expect(mockPrisma.appointment.deleteMany).toHaveBeenCalledWith({ where: { businessId: "b1" } });
     expect(mockPrisma.vehicle.deleteMany).toHaveBeenCalledWith({ where: { businessId: "b1" } });

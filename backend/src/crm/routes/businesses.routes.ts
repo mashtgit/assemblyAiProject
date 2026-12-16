@@ -200,7 +200,6 @@ export const businessesRoutes: FastifyPluginAsync<{ config: Config }> = async (a
     // then the business delete cascades the rest (members, contacts, staff,
     // services, activities, module rows, tool executions); calls SetNull.
     await prisma.$transaction(async (tx) => {
-      await tx.treatmentRecord.deleteMany({ where: { businessId } });
       await tx.repairOrder.deleteMany({ where: { businessId } });
       await tx.appointment.deleteMany({ where: { businessId } });
       await tx.vehicle.deleteMany({ where: { businessId } });

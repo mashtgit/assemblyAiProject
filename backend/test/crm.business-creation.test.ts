@@ -16,7 +16,7 @@ const cfg = { sessionSecret: SECRET } as unknown as Config;
 const TEMPLATE_CONFIG = structuredClone(INDUSTRY_TEMPLATES.beauty_salon);
 
 // Real post-cleanup template defaults: beauty has no vehicles row at all.
-const BEAUTY_MODULES = ["contacts", "staff", "services", "appointments", "journal", "treatments"];
+const BEAUTY_MODULES = ["contacts", "staff", "services", "appointments", "journal"];
 
 const { mockPrisma } = vi.hoisted(() => {
   const prisma = {
@@ -374,9 +374,9 @@ describe("applyTemplate", () => {
     mockPrisma.crmTemplateVersion.findUnique.mockResolvedValue(publishedVersion());
     mockPrisma.crmTemplateModule.findMany.mockResolvedValue([
       { moduleKey: "contacts", enabled: true },
-      { moduleKey: "treatments", enabled: true },
+      { moduleKey: "journal", enabled: true },
     ]);
-    // treatments is industry-compatible but this plan does not entitle it
+    // journal is industry-compatible but this plan does not entitle it
     mockPrisma.business.findUnique.mockResolvedValue({
       ...entitledFacts(),
       plan: { modules: [{ moduleKey: "contacts" }] },

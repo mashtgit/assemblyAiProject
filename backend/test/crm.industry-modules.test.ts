@@ -16,19 +16,16 @@ const { mockPrisma } = vi.hoisted(() => ({
     business: { findUnique: vi.fn() },
     industryModule: { findMany: vi.fn() },
     contact: { findFirst: vi.fn() },
-    employee: { findFirst: vi.fn() },
-    service: { findFirst: vi.fn() },
     vehicle: { findFirst: vi.fn(), findMany: vi.fn(), findUnique: vi.fn() },
     appointment: { findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
-    treatmentRecord: { findMany: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() },
     repairOrder: { findMany: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn(), findUnique: vi.fn() },
   },
 }));
 vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
 
 // Real post-cleanup matrix (vehicles_cleanup / cross_module_cleanup):
-// treatments is beauty-only; vehicles and repair_orders are auto-only.
-const BEAUTY_MODULES = ["contacts", "staff", "services", "appointments", "journal", "treatments"];
+// vehicles and repair_orders are auto-only.
+const BEAUTY_MODULES = ["contacts", "staff", "services", "appointments", "journal"];
 const AUTO_MODULES = ["contacts", "staff", "services", "appointments", "journal", "vehicles", "repair_orders"];
 
 // Policy facts: entitled by the default plan (every catalog module);
@@ -67,8 +64,6 @@ beforeEach(() => {
   mockPrisma.businessMember.findFirst.mockResolvedValue(membership);
   setPolicy("beauty_salon");
   mockPrisma.contact.findFirst.mockResolvedValue({ id: "c1" });
-  mockPrisma.employee.findFirst.mockResolvedValue({ id: "e1" });
-  mockPrisma.service.findFirst.mockResolvedValue({ id: "s1" });
   mockPrisma.vehicle.findFirst.mockResolvedValue({ id: "v1" });
   mockPrisma.vehicle.findUnique.mockResolvedValue({ id: "v1", contactId: "c1" });
   mockPrisma.appointment.findFirst.mockResolvedValue({ id: "ap1" });
@@ -77,11 +72,6 @@ beforeEach(() => {
 afterEach(async () => {
   while (apps.length) await apps.pop()?.close();
 });
-
-const treatmentPayload = {
-  contactId: "c1", employeeId: "e1", serviceId: "s1", appointmentId: "ap1",
-  notes: "Haircut + color", performedAt: "2026-12-11T10:00:00.000Z",
-};
 
 describe("post-cleanup compatibility matrix", () => {
   it("denies vehicles for a beauty_salon business — vehicles is auto-only", async () => {
@@ -92,191 +82,6 @@ describe("post-cleanup compatibility matrix", () => {
     expect(res.statusCode).toBe(404);
     expect(res.json()).toEqual({ error: "vehicles module disabled" });
     expect(mockPrisma.vehicle.findMany).not.toHaveBeenCalled();
-  });
-});
-
-describe("treatments (beauty extension)", () => {
-  beforeEach(() => setPolicy("beauty_salon"));
-
-  it("requires a session", async () => {
-    const app = await buildApp();
-    apps.push(app);
-    const res = await app.inject({ method: "GET", url: "/api/businesses/b1/treatments" });
-    expect(res.statusCode).toBe(401);
-  });
-
-  it("404s a non-member before any data access", async () => {
-    mockPrisma.businessMember.findFirst.mockResolvedValue(null);
-    const app = await buildApp();
-    apps.push(app);
-    const res = await app.inject({ method: "POST", url: "/api/businesses/b1/treatments", headers, payload: treatmentPayload });
-    expect(res.statusCode).toBe(404);
-    expect(res.json()).toEqual({ error: "business not found" });
-    expect(mockPrisma.treatmentRecord.create).not.toHaveBeenCalled();
-    expect(mockPrisma.contact.findFirst).not.toHaveBeenCalled();
-  });
-
-  it("404s when the treatments module is disabled for the business", async () => {
-    setPolicy("beauty_salon", ["treatments"]);
-    const app = await buildApp();
-    apps.push(app);
-    for (const request of [
-      { method: "GET", url: "/api/businesses/b1/treatments" },
-      { method: "POST", url: "/api/businesses/b1/treatments", payload: treatmentPayload },
-    ] as const) {
-      const res = await app.inject({ ...request, headers });
-      expect(res.statusCode).toBe(404);
-      expect(res.json()).toEqual({ error: "treatments module disabled" });
-    }
-    expect(mockPrisma.treatmentRecord.findMany).not.toHaveBeenCalled();
-    expect(mockPrisma.treatmentRecord.create).not.toHaveBeenCalled();
-    expect(mockPrisma.contact.findFirst).not.toHaveBeenCalled();
-  });
-
-  it("404s for an auto_service business (treatments is not compatible)", async () => {
-    setPolicy("auto_service");
-    const app = await buildApp();
-    apps.push(app);
-    const res = await app.inject({ method: "GET", url: "/api/businesses/b1/treatments", headers });
-    expect(res.statusCode).toBe(404);
-    expect(res.json()).toEqual({ error: "treatments module disabled" });
-    expect(mockPrisma.treatmentRecord.findMany).not.toHaveBeenCalled();
-  });
-
-  it("lists treatments scoped to the business", async () => {
-    const rows = [{ id: "tr1", contactId: "c1" }];
-    mockPrisma.treatmentRecord.findMany.mockResolvedValue(rows);
-    const app = await buildApp();
-    apps.push(app);
-    const res = await app.inject({ method: "GET", url: "/api/businesses/b1/treatments", headers });
-    expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ treatments: rows });
-    expect(mockPrisma.treatmentRecord.findMany).toHaveBeenCalledWith(expect.objectContaining({
-      where: { businessId: "b1" },
-    }));
-  });
-
-  it("creates a treatment history record referencing Core rows", async () => {
-    mockPrisma.treatmentRecord.create.mockResolvedValue({ id: "tr1" });
-    const app = await buildApp();
-    apps.push(app);
-    const res = await app.inject({ method: "POST", url: "/api/businesses/b1/treatments", headers, payload: treatmentPayload });
-    expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ treatment: { id: "tr1" } });
-    expect(mockPrisma.contact.findFirst).toHaveBeenCalledWith({ where: { id: "c1", businessId: "b1" } });
-    expect(mockPrisma.employee.findFirst).toHaveBeenCalledWith({ where: { id: "e1", businessId: "b1" } });
-    expect(mockPrisma.service.findFirst).toHaveBeenCalledWith({ where: { id: "s1", businessId: "b1" } });
-    expect(mockPrisma.appointment.findFirst).toHaveBeenCalledWith({ where: { id: "ap1", businessId: "b1" } });
-    expect(mockPrisma.treatmentRecord.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({
-        businessId: "b1", contactId: "c1", employeeId: "e1", serviceId: "s1", appointmentId: "ap1",
-        notes: "Haircut + color", performedAt: new Date("2026-12-11T10:00:00.000Z"),
-      }),
-    });
-  });
-
-  it("creates with only a contact (optional refs stay null and are not queried)", async () => {
-    mockPrisma.treatmentRecord.create.mockResolvedValue({ id: "tr1" });
-    const app = await buildApp();
-    apps.push(app);
-    const res = await app.inject({
-      method: "POST", url: "/api/businesses/b1/treatments", headers, payload: { contactId: "c1" },
-    });
-    expect(res.statusCode).toBe(200);
-    expect(mockPrisma.employee.findFirst).not.toHaveBeenCalled();
-    expect(mockPrisma.service.findFirst).not.toHaveBeenCalled();
-    expect(mockPrisma.appointment.findFirst).not.toHaveBeenCalled();
-    expect(mockPrisma.treatmentRecord.create).toHaveBeenCalledWith({
-      data: expect.objectContaining({ contactId: "c1", employeeId: null, serviceId: null, appointmentId: null }),
-    });
-  });
-
-  it("400s without a contactId", async () => {
-    const app = await buildApp();
-    apps.push(app);
-    const res = await app.inject({ method: "POST", url: "/api/businesses/b1/treatments", headers, payload: {} });
-    expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({ field: "contactId" });
-    expect(mockPrisma.treatmentRecord.create).not.toHaveBeenCalled();
-  });
-
-  it("400s on an invalid performedAt", async () => {
-    const app = await buildApp();
-    apps.push(app);
-    const res = await app.inject({
-      method: "POST", url: "/api/businesses/b1/treatments", headers,
-      payload: { contactId: "c1", performedAt: "not-a-date" },
-    });
-    expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({ field: "performedAt" });
-    expect(mockPrisma.treatmentRecord.create).not.toHaveBeenCalled();
-  });
-
-  it.each([
-    ["contact", () => mockPrisma.contact.findFirst.mockResolvedValue(null), "contact_not_found", "contactId"],
-    ["employee", () => mockPrisma.employee.findFirst.mockResolvedValue(null), "employee_not_found", "employeeId"],
-    ["service", () => mockPrisma.service.findFirst.mockResolvedValue(null), "service_not_found", "serviceId"],
-    ["appointment", () => mockPrisma.appointment.findFirst.mockResolvedValue(null), "appointment_not_found", "appointmentId"],
-  ])("rejects a cross-business %s reference", async (_label, breakRef, code, field) => {
-    breakRef();
-    const app = await buildApp();
-    apps.push(app);
-    const res = await app.inject({ method: "POST", url: "/api/businesses/b1/treatments", headers, payload: treatmentPayload });
-    expect(res.statusCode).toBe(404);
-    expect(res.json()).toMatchObject({ code, field });
-    expect(mockPrisma.treatmentRecord.create).not.toHaveBeenCalled();
-  });
-
-  it("updates a treatment record", async () => {
-    mockPrisma.treatmentRecord.update.mockResolvedValue({ id: "tr1", notes: "Updated" });
-    const app = await buildApp();
-    apps.push(app);
-    const res = await app.inject({
-      method: "PUT", url: "/api/businesses/b1/treatments/tr1", headers, payload: { notes: "Updated" },
-    });
-    expect(res.statusCode).toBe(200);
-    expect(mockPrisma.treatmentRecord.update).toHaveBeenCalledWith({
-      where: { id: "tr1", businessId: "b1" }, data: { notes: "Updated" },
-    });
-  });
-
-  it("clears performedAt when null is sent", async () => {
-    mockPrisma.treatmentRecord.update.mockResolvedValue({ id: "tr1", performedAt: null });
-    const app = await buildApp();
-    apps.push(app);
-    const res = await app.inject({
-      method: "PUT", url: "/api/businesses/b1/treatments/tr1", headers, payload: { performedAt: null },
-    });
-    expect(res.statusCode).toBe(200);
-    expect(mockPrisma.treatmentRecord.update).toHaveBeenCalledWith({
-      where: { id: "tr1", businessId: "b1" }, data: { performedAt: null },
-    });
-  });
-
-  it("rejects a cross-business employee on update", async () => {
-    mockPrisma.employee.findFirst.mockResolvedValue(null);
-    const app = await buildApp();
-    apps.push(app);
-    const res = await app.inject({
-      method: "PUT", url: "/api/businesses/b1/treatments/tr1", headers, payload: { employeeId: "foreign" },
-    });
-    expect(res.statusCode).toBe(404);
-    expect(res.json()).toMatchObject({ code: "employee_not_found" });
-    expect(mockPrisma.treatmentRecord.update).not.toHaveBeenCalled();
-  });
-
-  it("deletes a treatment record, 404 once gone", async () => {
-    mockPrisma.treatmentRecord.delete.mockResolvedValue({ id: "tr1" });
-    const app = await buildApp();
-    apps.push(app);
-    const res = await app.inject({ method: "DELETE", url: "/api/businesses/b1/treatments/tr1", headers });
-    expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ ok: true });
-
-    mockPrisma.treatmentRecord.delete.mockRejectedValue(Object.assign(new Error("nf"), { code: "P2025" }));
-    const gone = await app.inject({ method: "DELETE", url: "/api/businesses/b1/treatments/nope", headers });
-    expect(gone.statusCode).toBe(404);
-    expect(gone.json()).toEqual({ error: "treatment not found" });
   });
 });
 

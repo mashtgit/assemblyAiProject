@@ -43,12 +43,11 @@ const CRM_MODULES = [
   { key: "services", sortOrder: 30 },
   { key: "appointments", sortOrder: 40 },
   { key: "journal", sortOrder: 50 },
-  { key: "treatments", sortOrder: 60 },
   { key: "vehicles", sortOrder: 70 },
   { key: "repair_orders", sortOrder: 80 },
 ];
 
-const BEAUTY_MODULES = ["contacts", "staff", "services", "appointments", "journal", "treatments"];
+const BEAUTY_MODULES = ["contacts", "staff", "services", "appointments", "journal"];
 
 const TEMPLATE_CONFIG = structuredClone(INDUSTRY_TEMPLATES.beauty_salon);
 
@@ -151,10 +150,10 @@ describe("POST /api/admin/templates", () => {
     expect(mockPrisma.crmTemplateModule.createMany).toHaveBeenCalledWith({
       data: expect.arrayContaining([
         expect.objectContaining({ versionId: "v1", moduleKey: "contacts", enabled: true }),
-        expect.objectContaining({ versionId: "v1", moduleKey: "treatments", enabled: true }),
+        expect.objectContaining({ versionId: "v1", moduleKey: "journal", enabled: true }),
       ]),
     });
-    expect(mockPrisma.crmTemplateModule.createMany.mock.calls[0][0].data).toHaveLength(6);
+    expect(mockPrisma.crmTemplateModule.createMany.mock.calls[0][0].data).toHaveLength(5);
   });
 
   it("409s a duplicate template key instead of appending a version", async () => {
@@ -266,7 +265,7 @@ describe("POST /api/admin/templates/:id/versions", () => {
       id: "v1", templateId: "t1", version: 1, config: TEMPLATE_CONFIG,
       modules: [
         { moduleKey: "contacts", enabled: true },
-        { moduleKey: "treatments", enabled: true },
+        { moduleKey: "journal", enabled: true },
       ],
     });
     mockPrisma.crmTemplateVersion.create.mockResolvedValue({
@@ -294,7 +293,7 @@ describe("POST /api/admin/templates/:id/versions", () => {
     expect(mockPrisma.crmTemplateModule.createMany).toHaveBeenCalledWith({
       data: [
         { moduleKey: "contacts", enabled: true, versionId: "v2" },
-        { moduleKey: "treatments", enabled: true, versionId: "v2" },
+        { moduleKey: "journal", enabled: true, versionId: "v2" },
       ],
     });
     expect(mockPrisma.business.update).not.toHaveBeenCalled();

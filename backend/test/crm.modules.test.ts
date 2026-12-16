@@ -345,8 +345,8 @@ describe("POST /api/businesses seeds the entitlement", () => {
     };
     mockPrisma.crmTemplateVersion.findFirst.mockResolvedValue(version);
     mockPrisma.crmTemplateVersion.findUnique.mockResolvedValue(version);
-    // Real post-cleanup beauty defaults: no vehicles row at all, treatments instead.
-    const BEAUTY_MODULES = ["contacts", "staff", "services", "appointments", "journal", "treatments"];
+    // Real post-cleanup beauty defaults: no vehicles row at all.
+    const BEAUTY_MODULES = ["contacts", "staff", "services", "appointments", "journal"];
     mockPrisma.crmTemplateModule.findMany.mockResolvedValue(
       BEAUTY_MODULES.map((moduleKey) => ({ moduleKey, enabled: true })),
     );
@@ -364,9 +364,6 @@ describe("POST /api/businesses seeds the entitlement", () => {
     const rows = mockPrisma.businessModule.createMany.mock.calls[0][0].data as Array<Record<string, unknown>>;
     expect(rows).toHaveLength(BEAUTY_MODULES.length);
     expect(rows.find((row) => row.moduleKey === "vehicles")).toBeUndefined();
-    expect(rows.find((row) => row.moduleKey === "treatments")).toEqual({
-      businessId: "b1", moduleKey: "treatments", enabled: true,
-    });
     expect(rows.find((row) => row.moduleKey === "contacts")).toEqual({
       businessId: "b1", moduleKey: "contacts", enabled: true,
     });

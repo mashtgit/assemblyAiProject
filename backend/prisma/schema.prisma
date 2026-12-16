@@ -319,7 +319,6 @@ model Business {
   plan            CrmPlan?         @relation(fields: [planId], references: [key], onDelete: Restrict)
   businessModules BusinessModule[]
   businessTemplate BusinessTemplate?
-  treatments        TreatmentRecord[]
   repairOrders      RepairOrder[]
   activities        Activity[]
   agentToolExecutions AgentToolExecution[]
@@ -353,7 +352,6 @@ model Contact {
   business     Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
   vehicles     Vehicle[]
   appointments Appointment[]
-  treatments   TreatmentRecord[]
   repairOrders RepairOrder[]
 
   @@unique([businessId, phone])
@@ -371,7 +369,6 @@ model Employee {
   business        Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
   appointments    Appointment[]
   specializations StaffSpecialization[]
-  treatments      TreatmentRecord[]
 
   @@unique([businessId, id])
   @@index([businessId])
@@ -386,7 +383,6 @@ model Service {
   updatedAt       DateTime      @updatedAt
   business        Business      @relation(fields: [businessId], references: [id], onDelete: Cascade)
   appointments    Appointment[]
-  treatments      TreatmentRecord[]
 
   @@unique([businessId, id])
   @@index([businessId])
@@ -430,7 +426,6 @@ model Appointment {
   employee   Employee? @relation(fields: [businessId, employeeId], references: [businessId, id], onDelete: Restrict)
   service    Service?  @relation(fields: [businessId, serviceId], references: [businessId, id], onDelete: Restrict)
   vehicle    Vehicle?  @relation(fields: [businessId, vehicleId], references: [businessId, id], onDelete: Restrict)
-  treatments   TreatmentRecord[]
   repairOrders RepairOrder[]
 
   @@unique([businessId, id])
@@ -626,28 +621,6 @@ model BusinessTemplate {
 }
 
 // --- Отраслевые расширения (Task 7) ---
-
-// История процедур салона; ссылается на Core-сущности того же бизнеса.
-model TreatmentRecord {
-  id            String       @id @default(cuid())
-  businessId    String
-  contactId     String
-  appointmentId String?
-  employeeId    String?
-  serviceId     String?
-  notes         String?      @db.Text
-  performedAt   DateTime     @default(now())
-  createdAt     DateTime     @default(now())
-  updatedAt     DateTime     @updatedAt
-  business      Business     @relation(fields: [businessId], references: [id], onDelete: Cascade)
-  contact       Contact      @relation(fields: [businessId, contactId], references: [businessId, id], onDelete: Restrict)
-  appointment   Appointment? @relation(fields: [businessId, appointmentId], references: [businessId, id], onDelete: Restrict)
-  employee      Employee?    @relation(fields: [businessId, employeeId], references: [businessId, id], onDelete: Restrict)
-  service       Service?     @relation(fields: [businessId, serviceId], references: [businessId, id], onDelete: Restrict)
-
-  @@index([businessId])
-  @@index([contactId])
-}
 
 // Заказ-наряд автосервиса; отдельная операционная запись, не Appointment.
 model RepairOrder {

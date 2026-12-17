@@ -242,6 +242,29 @@ describe("PUT /api/businesses/:businessId/contacts/:id", () => {
     expect(res.json().code).toBe("empty_update");
     expect(mockPrisma.contact.update).not.toHaveBeenCalled();
   });
+
+  it("404s when the contact does not exist (P2025)", async () => {
+    mockPrisma.contact.update.mockRejectedValue(
+      Object.assign(new Error("Record not found"), { code: "P2025" }),
+    );
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/businesses/b1/contacts/c1", headers, payload: { name: "Anna" },
+    });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: "contact not found" });
+  });
+
+  it("still surfaces non-P2025 update errors as 500", async () => {
+    mockPrisma.contact.update.mockRejectedValue(new Error("db down"));
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/businesses/b1/contacts/c1", headers, payload: { name: "Anna" },
+    });
+    expect(res.statusCode).toBe(500);
+  });
 });
 
 describe("DELETE /api/businesses/:businessId/contacts/:id", () => {
@@ -269,5 +292,17 @@ describe("DELETE /api/businesses/:businessId/contacts/:id", () => {
     expect(mockPrisma.contact.delete).toHaveBeenCalledWith({
       where: { id: "c1", businessId: "b1" },
     });
+  });
+
+  it("404s when the contact vanished before delete (P2025)", async () => {
+    mockPrisma.appointment.count.mockResolvedValue(0);
+    mockPrisma.contact.delete.mockRejectedValue(
+      Object.assign(new Error("Record not found"), { code: "P2025" }),
+    );
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({ method: "DELETE", url: "/api/businesses/b1/contacts/c1", headers });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: "contact not found" });
   });
 });

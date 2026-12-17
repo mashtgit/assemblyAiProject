@@ -95,12 +95,19 @@ export const contactsRoutes: FastifyPluginAsync<{ config: Config }> = async (app
       return reply.code(400).send({ error: "no fields to update", code: "empty_update" });
     }
 
-    const contact = await prisma.contact.update({ where: { id, businessId }, data });
-    await recordActivity({
-      businessId, eventType: "contact.updated", actorType: "user", actorId: req.userId!,
-      entityType: "contact", entityId: contact.id, metadata: { name: contact.name },
-    });
-    return { contact };
+    try {
+      const contact = await prisma.contact.update({ where: { id, businessId }, data });
+      await recordActivity({
+        businessId, eventType: "contact.updated", actorType: "user", actorId: req.userId!,
+        entityType: "contact", entityId: contact.id, metadata: { name: contact.name },
+      });
+      return { contact };
+    } catch (e) {
+      if ((e as { code?: string }).code === "P2025") {
+        return reply.code(404).send({ error: "contact not found" });
+      }
+      throw e;
+    }
   });
 
   app.delete("/api/businesses/:businessId/contacts/:id", { preHandler: guard }, async (req, reply) => {
@@ -116,11 +123,18 @@ export const contactsRoutes: FastifyPluginAsync<{ config: Config }> = async (app
     if (count > 0) {
       return reply.code(409).send({ error: "contact in use", code: "contact_in_use" });
     }
-    await prisma.contact.delete({ where: { id, businessId } });
-    await recordActivity({
-      businessId, eventType: "contact.deleted", actorType: "user", actorId: req.userId!,
-      entityType: "contact", entityId: id,
-    });
-    return { ok: true };
+    try {
+      await prisma.contact.delete({ where: { id, businessId } });
+      await recordActivity({
+        businessId, eventType: "contact.deleted", actorType: "user", actorId: req.userId!,
+        entityType: "contact", entityId: id,
+      });
+      return { ok: true };
+    } catch (e) {
+      if ((e as { code?: string }).code === "P2025") {
+        return reply.code(404).send({ error: "contact not found" });
+      }
+      throw e;
+    }
   });
 };

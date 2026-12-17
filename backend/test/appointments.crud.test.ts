@@ -290,6 +290,41 @@ describe("PUT /api/businesses/:businessId/appointments/:id", () => {
     expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
   });
 
+  it("400s on a non-string employeeId instead of silently clearing the link", async () => {
+    stubMember();
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { employeeId: 42 });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ field: "employeeId" });
+    expect(mockPrisma.appointment.count).not.toHaveBeenCalled();
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+  });
+
+  it("400s on object serviceId or vehicleId instead of silently clearing", async () => {
+    stubMember();
+    const app = await buildApp();
+    apps.push(app);
+    for (const payload of [{ serviceId: {} }, { vehicleId: { id: "v1" } }]) {
+      const res = await update(app, "ap1", payload);
+      expect(res.statusCode).toBe(400);
+      expect(res.json()).toMatchObject({ field: Object.keys(payload)[0] });
+    }
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+  });
+
+  it("clears the link for an explicit null employeeId", async () => {
+    stubMember();
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { employeeId: null });
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.appointment.update).toHaveBeenCalledWith({
+      where: { id: "ap1", businessId: "b1" },
+      data: { employeeId: null },
+    });
+  });
+
   it("treats an empty employeeId as unassigned without a false slot conflict", async () => {
     stubMember();
     mockPrisma.appointment.count.mockResolvedValue(1);

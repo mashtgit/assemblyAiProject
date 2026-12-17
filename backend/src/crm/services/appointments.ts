@@ -23,6 +23,11 @@ function optionalId(raw: unknown): string | null | undefined {
   return typeof raw === "string" && raw.trim() ? raw.trim() : undefined;
 }
 
+/** null/"" очищает связь; любой другой нестроковый тип — ошибка клиента, а не тихий unassign. */
+function isClearableId(raw: unknown): boolean {
+  return raw === null || raw === undefined || typeof raw === "string";
+}
+
 function parseDate(raw: unknown): Date | null {
   if (raw instanceof Date) return Number.isNaN(raw.getTime()) ? null : raw;
   if (typeof raw !== "string") return null;
@@ -264,6 +269,9 @@ export async function updateAppointment(input: {
     data.contactId = contactId;
   }
   if ("employeeId" in body) {
+    if (!isClearableId(body.employeeId)) {
+      return reject(400, "invalid employeeId", undefined, "employeeId");
+    }
     // empty string means unassigned: findConflict(null) skips the count instead of counting all employees
     const employeeId = optionalId(body.employeeId);
     if (employeeId === undefined) {
@@ -275,6 +283,9 @@ export async function updateAppointment(input: {
     }
   }
   if ("serviceId" in body) {
+    if (!isClearableId(body.serviceId)) {
+      return reject(400, "invalid serviceId", undefined, "serviceId");
+    }
     const serviceId = optionalId(body.serviceId);
     if (serviceId === undefined) {
       data.serviceId = null;
@@ -285,6 +296,9 @@ export async function updateAppointment(input: {
     }
   }
   if ("vehicleId" in body) {
+    if (!isClearableId(body.vehicleId)) {
+      return reject(400, "invalid vehicleId", undefined, "vehicleId");
+    }
     const vehicleId = optionalId(body.vehicleId);
     if (vehicleId === undefined) {
       data.vehicleId = null;

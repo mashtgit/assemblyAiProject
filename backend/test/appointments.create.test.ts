@@ -220,6 +220,16 @@ describe("POST /api/businesses/:businessId/appointments", () => {
     expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
   });
 
+  it("400s when employeeId is a non-string type", async () => {
+    stubMember();
+    const app = await buildApp();
+    apps.push(app);
+    const res = await post(app, body({ employeeId: 42 }));
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ field: "employeeId" });
+    expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
+  });
+
   it("400s when creating directly in a final status", async () => {
     stubMember();
     mockPrisma.appointmentStatus.findFirst.mockResolvedValue({ isFinal: true });

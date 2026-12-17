@@ -7,7 +7,7 @@ import { crmRoutes } from "../src/crm/index.js";
 import { applyTemplate } from "../src/crm/services/apply-template.js";
 import { cancelAppointment, type Actor } from "../src/crm/services/appointments.js";
 import { MODULE_KEYS } from "../src/crm/services/authorization.js";
-import { INDUSTRY_TEMPLATES } from "../src/crm/settings/industry-templates.js";
+import { INDUSTRY_TEMPLATES, INDUSTRY_SERVICES } from "../src/crm/settings/industry-templates.js";
 
 const SECRET = "test-secret";
 const cfg = { sessionSecret: SECRET } as unknown as Config;
@@ -30,6 +30,7 @@ const { mockPrisma } = vi.hoisted(() => {
     industryModule: { findMany: vi.fn() },
     appointment: { count: vi.fn(), create: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), update: vi.fn() },
     appointmentStatus: { createMany: vi.fn(), findMany: vi.fn(), findFirst: vi.fn() },
+    service: { createMany: vi.fn() },
     agent: { findFirst: vi.fn(), findMany: vi.fn(), count: vi.fn() },
   };
   // tx = client in tests: Prisma's transactional guarantees are structural here.
@@ -395,5 +396,23 @@ describe("applyTemplate", () => {
     mockPrisma.industryModule.findMany.mockResolvedValue(BEAUTY_MODULES.map((moduleKey) => ({ moduleKey })));
     await expect(applyTemplate(mockPrisma as never, "b1", "v1")).rejects.toThrow(/compatible/);
     expect(mockPrisma.businessModule.createMany).not.toHaveBeenCalled();
+  });
+
+  it("seeds the industry default services for the business", async () => {
+    mockPrisma.crmTemplateVersion.findUnique.mockResolvedValue(publishedVersion());
+    await applyTemplate(mockPrisma as never, "b1", "v1");
+    expect(mockPrisma.service.createMany).toHaveBeenCalledWith({
+      data: INDUSTRY_SERVICES.beauty_salon.map((s) => ({ businessId: "b1", ...s })),
+    });
+  });
+
+  it("seeds no services for auto_service", async () => {
+    mockPrisma.crmTemplateVersion.findUnique.mockResolvedValue({
+      ...publishedVersion(),
+      template: { ...publishedVersion().template, industryKey: "auto_service" },
+    });
+    mockPrisma.business.findUnique.mockResolvedValue({ ...entitledFacts(), industry: "auto_service" });
+    await applyTemplate(mockPrisma as never, "b1", "v1");
+    expect(mockPrisma.service.createMany).not.toHaveBeenCalled();
   });
 });

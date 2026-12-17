@@ -2,6 +2,22 @@ import type { BusinessConfig, BusinessStatus, IndustryKey } from "./business-con
 
 export const INDUSTRIES: IndustryKey[] = ["beauty_salon", "auto_service"];
 
+/** Услуги, с которыми новый бизнес стартует из коробки (создаются в applyTemplate, не в config). */
+export const INDUSTRY_SERVICES: Record<IndustryKey, Array<{ name: string; durationMinutes: number }>> = {
+  beauty_salon: [
+    { name: "Women's haircut", durationMinutes: 60 },
+    { name: "Men's haircut", durationMinutes: 30 },
+    { name: "Blow-dry & styling", durationMinutes: 45 },
+    { name: "Root coloring", durationMinutes: 90 },
+    { name: "Full hair coloring", durationMinutes: 120 },
+    { name: "Manicure", durationMinutes: 45 },
+    { name: "Gel manicure", durationMinutes: 60 },
+    { name: "Pedicure", durationMinutes: 60 },
+    { name: "Eyebrow shaping", durationMinutes: 30 },
+  ],
+  auto_service: [],
+};
+
 const statuses: BusinessStatus[] = [
   { key: "booked", label: "Booked", kind: "active" },
   { key: "done", label: "Done", kind: "completed" },

@@ -84,7 +84,7 @@ function send(method: "POST" | "PUT", data: unknown): RequestInit {
 }
 
 type ContactData = { name: string; phone: string; note?: string | null };
-type EmployeeData = { name: string; specialization?: string | null };
+type EmployeeData = { name: string; specialization?: string | null; serviceIds?: string[] };
 type ServiceData = { name: string; durationMinutes: number };
 type VehicleData = { contactId: string; make: string; model: string; plate?: string | null };
 type RepairOrderData = {

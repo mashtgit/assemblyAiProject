@@ -34,6 +34,7 @@ export interface Employee {
   businessId: string;
   name: string;
   specialization: string | null;
+  services: { serviceId: string }[];
   createdAt: string;
   updatedAt: string;
 }

@@ -6,14 +6,23 @@ import type { Employee, Service } from "../../types";
 
 const inputClass = "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm";
 
+function serviceNames(employee: Employee, catalog: Service[]): string {
+  const names = new Map(catalog.map((service) => [service.id, service.name]));
+  return (employee.services ?? [])
+    .map((link) => names.get(link.serviceId) ?? link.serviceId)
+    .join(", ");
+}
+
 export function EmployeesSection({ businessId }: { businessId: string }) {
   const [employees, setEmployees] = useState<Employee[]>([]);
+  const [services, setServices] = useState<Service[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [editing, setEditing] = useState<Employee | null>(null);
   const [name, setName] = useState("");
   const [specialization, setSpecialization] = useState("");
+  const [selectedServiceIds, setSelectedServiceIds] = useState<string[]>([]);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -21,10 +30,11 @@ export function EmployeesSection({ businessId }: { businessId: string }) {
     setLoading(true);
     setLoaded(false);
     setError("");
-    crmApi.listEmployees(businessId)
-      .then((result) => {
+    Promise.all([crmApi.listEmployees(businessId), crmApi.listServices(businessId)])
+      .then(([employeeResult, serviceResult]) => {
         if (!active) return;
-        setEmployees(result.employees);
+        setEmployees(employeeResult.employees);
+        setServices(serviceResult.services);
         setLoaded(true);
       })
       .catch((e) => { if (active) setError(String((e as Error).message)); })
@@ -36,13 +46,18 @@ export function EmployeesSection({ businessId }: { businessId: string }) {
     setEditing(null);
     setName("");
     setSpecialization("");
+    setSelectedServiceIds([]);
   }
 
   async function save(e: FormEvent) {
     e.preventDefault();
     setSaving(true);
     setError("");
-    const data = { name: name.trim(), specialization: specialization.trim() || null };
+    const data = {
+      name: name.trim(),
+      specialization: specialization.trim() || null,
+      serviceIds: selectedServiceIds,
+    };
     try {
       const result = editing
         ? await crmApi.updateEmployee(businessId, editing.id, data)
@@ -76,6 +91,27 @@ export function EmployeesSection({ businessId }: { businessId: string }) {
       <form onSubmit={save} className="mb-5 grid gap-3 md:grid-cols-2">
         <input aria-label="Employee name" required maxLength={100} value={name} onChange={(e) => setName(e.target.value)} className={inputClass} placeholder="Name" />
         <input aria-label="Employee specialization" value={specialization} onChange={(e) => setSpecialization(e.target.value)} className={inputClass} placeholder="Specialization (optional)" />
+        {services.length > 0 && (
+          <fieldset className="md:col-span-2">
+            <legend className="text-sm text-slate-500">Services</legend>
+            <div className="mt-1 flex flex-wrap gap-4">
+              {services.map((service) => (
+                <label key={service.id} className="flex items-center gap-2 text-sm">
+                  <input
+                    type="checkbox"
+                    aria-label={service.name}
+                    checked={selectedServiceIds.includes(service.id)}
+                    onChange={() => setSelectedServiceIds((current) =>
+                      current.includes(service.id)
+                        ? current.filter((id) => id !== service.id)
+                        : [...current, service.id])}
+                  />
+                  {service.name} · {service.durationMinutes} min
+                </label>
+              ))}
+            </div>
+          </fieldset>
+        )}
         <div className="flex gap-2 md:col-span-2">
           <Button type="submit" size="sm" loading={saving}>{editing ? "Save employee" : "Add employee"}</Button>
           {editing && <Button type="button" size="sm" variant="secondary" onClick={reset}>Cancel</Button>}
@@ -87,14 +123,20 @@ export function EmployeesSection({ businessId }: { businessId: string }) {
       {loaded && employees.length > 0 && (
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
-            <thead><tr className="border-b border-slate-200 text-left text-slate-500"><th className="py-2 pr-4 font-medium">Name</th><th className="py-2 pr-4 font-medium">Specialization</th><th className="py-2 font-medium">Actions</th></tr></thead>
+            <thead><tr className="border-b border-slate-200 text-left text-slate-500"><th className="py-2 pr-4 font-medium">Name</th><th className="py-2 pr-4 font-medium">Specialization</th><th className="py-2 pr-4 font-medium">Services</th><th className="py-2 pr-4 font-medium">Status</th><th className="py-2 font-medium">Actions</th></tr></thead>
             <tbody className="divide-y divide-slate-100">
               {employees.map((employee) => (
                 <tr key={employee.id}>
                   <td className="py-3 pr-4 font-medium">{employee.name}</td>
                   <td className="py-3 pr-4 text-slate-500">{employee.specialization || "—"}</td>
+                  <td className="py-3 pr-4 text-slate-500">{serviceNames(employee, services) || "—"}</td>
+                  <td className="py-3 pr-4">
+                    <span className={(employee.services?.length ?? 0) > 0 ? "text-green-700" : "text-slate-400"}>
+                      {(employee.services?.length ?? 0) > 0 ? "Available" : "Not available"}
+                    </span>
+                  </td>
                   <td className="py-3"><div className="flex gap-1">
-                    <Button type="button" size="sm" variant="ghost" onClick={() => { setEditing(employee); setName(employee.name); setSpecialization(employee.specialization ?? ""); }}><Pencil className="h-4 w-4" aria-hidden="true" /> Edit</Button>
+                    <Button type="button" size="sm" variant="ghost" onClick={() => { setEditing(employee); setName(employee.name); setSpecialization(employee.specialization ?? ""); setSelectedServiceIds(employee.services.map((s) => s.serviceId)); }}><Pencil className="h-4 w-4" aria-hidden="true" /> Edit</Button>
                     <Button type="button" size="sm" variant="ghost" aria-label={`Delete ${employee.name}`} onClick={() => void remove(employee)}><Trash2 className="h-4 w-4" aria-hidden="true" /></Button>
                   </div></td>
                 </tr>

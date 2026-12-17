@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Trash2 } from "lucide-react";
 import { Button } from "../../../theme";
 import { crmApi } from "../../api";
+import { eligibleEmployees } from "../../employee-filter";
 import { formatSlotLabel, zonedDateTimeToIso } from "../../time";
 import type { Appointment, Business, Contact, Employee, Service, Slot, Vehicle } from "../../types";
 
@@ -235,11 +236,22 @@ export default function AppointmentsTab({ business }: { business: Business }) {
           <label className="text-sm font-medium">Employee
             <select value={employeeId} onChange={(e) => setEmployeeId(e.target.value)} className={`${inputClass} mt-1`}>
               <option value="">Unassigned</option>
-              {employees.map((employee) => <option key={employee.id} value={employee.id}>{employee.name}</option>)}
+              {eligibleEmployees(employees, serviceId).map((employee) => <option key={employee.id} value={employee.id}>{employee.name}</option>)}
             </select>
           </label>
           <label className="text-sm font-medium">Service
-            <select value={serviceId} onChange={(e) => setServiceId(e.target.value)} className={`${inputClass} mt-1`}>
+            <select
+              value={serviceId}
+              onChange={(e) => {
+                const next = e.target.value;
+                setServiceId(next);
+                // A selected employee ineligible for the new service falls back to Unassigned.
+                if (employeeId && !eligibleEmployees(employees, next).some((emp) => emp.id === employeeId)) {
+                  setEmployeeId("");
+                }
+              }}
+              className={`${inputClass} mt-1`}
+            >
               <option value="">No service</option>
               {services.map((service) => <option key={service.id} value={service.id}>{service.name} · {service.durationMinutes} min</option>)}
             </select>

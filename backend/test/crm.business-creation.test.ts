@@ -406,13 +406,20 @@ describe("applyTemplate", () => {
     });
   });
 
-  it("seeds no services for auto_service", async () => {
+  it("seeds the auto_service service catalog", async () => {
     mockPrisma.crmTemplateVersion.findUnique.mockResolvedValue({
       ...publishedVersion(),
       template: { ...publishedVersion().template, industryKey: "auto_service" },
     });
     mockPrisma.business.findUnique.mockResolvedValue({ ...entitledFacts(), industry: "auto_service" });
     await applyTemplate(mockPrisma as never, "b1", "v1");
-    expect(mockPrisma.service.createMany).not.toHaveBeenCalled();
+    expect(INDUSTRY_SERVICES.auto_service).toHaveLength(34);
+    expect(new Set(INDUSTRY_SERVICES.auto_service.map((s) => s.name)).size).toBe(34);
+    expect(INDUSTRY_SERVICES.auto_service[0]).toEqual({ name: "Computer diagnostics", durationMinutes: 60 });
+    expect(INDUSTRY_SERVICES.auto_service).toContainEqual({ name: "Engine repair", durationMinutes: 240 });
+    expect(INDUSTRY_SERVICES.auto_service.at(-1)).toEqual({ name: "Bodywork repair", durationMinutes: 480 });
+    expect(mockPrisma.service.createMany).toHaveBeenCalledWith({
+      data: INDUSTRY_SERVICES.auto_service.map((s) => ({ businessId: "b1", ...s })),
+    });
   });
 });

@@ -1,7 +1,7 @@
 # `CallMax` — мультитенантный SaaS для голосовых ИИ-агентов (phone call agents).
 
 ## Идея
-Платформа для колл-центров и для малово бизнеса: подключаете свой Twilio-аккаунт → создаёте голосовых агентов → они принимают входящие звонки (outbound отложен). 
+Платформа для малово бизнеса: подключаете свой Twilio-аккаунт → создаёте голосовых агентов → они принимают входящие звонки (outbound отложен). 
 Голосовой стек — два стабильных варианта, оба проверены живыми звонками (02.12.2026), различаются только финальным TTS:
 - 1. `assemblyai-stt-3-7-realtime-agent` → AssemblyAI LLM Gateway → `assemblyai-tts-1` (`Default`, en/es/de/fr/it/pt; язык ответа объявляется модельным тегом и задаёт TTS-сессию).
 - 2. `assemblyai-stt-3-7-realtime-agent` → AssemblyAI LLM Gateway → `custom TTS` CallMax (по умолчанию Gemini 3.8 Flash TTS на Vertex AI, любые языки).
@@ -57,7 +57,7 @@ assemblyai/
 - **Activate:** только локально валидирует runtime/LLM/TTS и переводит агента в `active`; ничего не создаёт и не обновляет во внешнем API. Любое редактирование active-агента возвращает его в `draft` и требует повторного Activate.
 - **Media Stream auth:** TwiML передаёт подписанный ограниченный по времени call-token в `start.customParameters`; WebSocket не принимает аудио без валидного token + `callId` + `agentId`.
 - **Откат:** `git revert` + redeploy; отдельного legacy-движка и kill switch больше нет.
-- **Единственная актуальная справка:** `docs/voice-runtime.md` — runtime-механизмы, security boundaries и verification gate. Архивные планы удалены из репозитория; их полные тексты остаются в истории git (`git log --all -- docs/superpowers/plans/`).
+- **Единственная актуальная справка:** `docs/voice-runtime.md` — runtime-механизмы, security boundaries и verification gate. Архивные планы удалены из репозитория; их полные тексты остаются в истории git (`git log --all -- docs/superpowers/plans/`). Каталог `docs/` не отслеживается git (см. `.gitignore`) — файлы существуют только локально, из свежего клона недоступны; это относится ко всем ссылкам `docs/…` в этом README.
 
 ---
 

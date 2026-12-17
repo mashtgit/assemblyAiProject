@@ -27,7 +27,7 @@ const ORIGINAL_TABLES = [
   "Appointment",
 ];
 
-const NEW_TABLES = ["ServiceCategory", "Specialization", "StaffSpecialization", "AppointmentStatus"];
+const NEW_TABLES = ["Specialization", "StaffSpecialization", "AppointmentStatus"];
 
 const ORIGINAL_COLUMNS: Record<string, string[]> = {
   Appointment: [
@@ -161,7 +161,7 @@ describeWithDb("CRM core migration integrity", () => {
     }
   });
 
-  it("creates the 4 new CRM tables", async () => {
+  it("creates the 3 new CRM tables", async () => {
     const rows = await prisma.$queryRawUnsafe<{ table_name: string }[]>(
       "select table_name from information_schema.tables where table_schema = 'public'",
     );
@@ -169,6 +169,13 @@ describeWithDb("CRM core migration integrity", () => {
     for (const table of NEW_TABLES) {
       expect(names, `table ${table}`).toContain(table);
     }
+  });
+
+  it("drops the unused ServiceCategory table", async () => {
+    const rows = await prisma.$queryRawUnsafe<{ table_name: string }[]>(
+      "select table_name from information_schema.tables where table_schema = 'public'",
+    );
+    expect(rows.map((r) => r.table_name)).not.toContain("ServiceCategory");
   });
 
   it("adds a nullable Call.businessId", async () => {

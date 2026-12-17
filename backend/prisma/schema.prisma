@@ -311,7 +311,6 @@ model Business {
   appointments Appointment[]
   agents       Agent[]
   calls        Call[]
-  serviceCategories ServiceCategory[]
   specializations   Specialization[]
   staffSpecializations StaffSpecialization[]
   employeeServices     EmployeeService[]
@@ -435,22 +434,6 @@ model Appointment {
   @@index([businessId, startsAt])
   @@index([businessId, employeeId, status])
   @@index([contactId])
-}
-
-// Каталог категорий услуг (tenant-owned).
-model ServiceCategory {
-  id         String   @id @default(cuid())
-  businessId String
-  key        String
-  name       String
-  sortOrder  Int      @default(0)
-  createdAt  DateTime @default(now())
-  updatedAt  DateTime @updatedAt
-  business   Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
-
-  @@unique([businessId, key])
-  @@unique([businessId, id])
-  @@index([businessId])
 }
 
 // Справочник специальностей сотрудников (tenant-owned).

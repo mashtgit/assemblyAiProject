@@ -12,13 +12,16 @@ const cfg = { sessionSecret: SECRET } as unknown as Config;
 const { mockPrisma } = vi.hoisted(() => {
   const businessMember = { findFirst: vi.fn() };
   const employee = { findMany: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() };
+  const employeeService = { createMany: vi.fn(), deleteMany: vi.fn(), findMany: vi.fn() };
   const service = { findMany: vi.fn(), create: vi.fn(), update: vi.fn(), delete: vi.fn() };
   const appointment = { count: vi.fn() };
   const business = { findUnique: vi.fn() };
   const industryModule = { findMany: vi.fn() };
-  return { mockPrisma: { businessMember, employee, service, appointment, business, industryModule } };
+  return { mockPrisma: { businessMember, employee, employeeService, service, appointment, business, industryModule } };
 });
 vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
+// tx = client in tests, as in crm.business-creation.test.ts.
+Object.assign(mockPrisma, { $transaction: vi.fn(async (fn: (tx: typeof mockPrisma) => Promise<unknown>) => fn(mockPrisma)) });
 
 // Module policy: compatible + entitled + activated, so gated routes stay reachable.
 const MODULES = MODULE_KEYS.map((key) => key);
@@ -52,10 +55,12 @@ const membership = {
 
 beforeEach(() => {
   for (const model of Object.values(mockPrisma)) {
+    if (typeof model !== "object") continue; // $transaction is a fn, not a model
     for (const fn of Object.values(model)) (fn as { mockReset: () => void }).mockReset();
   }
   mockPrisma.businessMember.findFirst.mockResolvedValue(membership);
   stubPolicy();
+  mockPrisma.employeeService.findMany.mockResolvedValue([]);
 });
 afterEach(async () => {
   while (apps.length) await apps.pop()?.close();
@@ -179,7 +184,7 @@ describe("employees routes", () => {
       payload: { name: "  Ann  ", specialization: "  Master  " },
     });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ employee: created });
+    expect(res.json()).toEqual({ employee: { ...created, services: [] } });
     expect(mockPrisma.employee.create).toHaveBeenCalledWith({
       data: { businessId: "b1", name: "Ann", specialization: "Master" },
     });
@@ -198,7 +203,7 @@ describe("employees routes", () => {
   });
 
   it("lists employees scoped to the business", async () => {
-    const rows = [{ id: "e1", name: "Ann" }];
+    const rows = [{ id: "e1", name: "Ann", services: [{ serviceId: "s1" }] }];
     mockPrisma.employee.findMany.mockResolvedValue(rows);
     const app = await buildApp();
     apps.push(app);
@@ -209,6 +214,7 @@ describe("employees routes", () => {
       where: { businessId: "b1" },
       take: 100,
       orderBy: { createdAt: "desc" },
+      include: { services: { select: { serviceId: true } } },
     });
   });
 
@@ -222,7 +228,7 @@ describe("employees routes", () => {
       payload: { name: " Anna ", specialization: " Senior " },
     });
     expect(res.statusCode).toBe(200);
-    expect(res.json()).toEqual({ employee: updated });
+    expect(res.json()).toEqual({ employee: { ...updated, services: [] } });
     expect(mockPrisma.employee.update).toHaveBeenCalledWith({
       where: { id: "e1", businessId: "b1" },
       data: { name: "Anna", specialization: "Senior" },
@@ -285,6 +291,83 @@ describe("employees routes", () => {
     expect(mockPrisma.employee.delete).toHaveBeenCalledWith({
       where: { id: "e1", businessId: "b1" },
     });
+  });
+});
+
+describe("employee serviceIds", () => {
+  it("POST with serviceIds creates deduped links and echoes services", async () => {
+    mockPrisma.service.findMany.mockResolvedValue([{ id: "s1" }]);
+    mockPrisma.employee.create.mockResolvedValue({ id: "e1", name: "Anna", specialization: null });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/businesses/b1/employees", headers,
+      payload: { name: "Anna", serviceIds: ["s1", "s1"] },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.employeeService.createMany).toHaveBeenCalledWith({
+      data: [{ businessId: "b1", employeeId: "e1", serviceId: "s1" }],
+    });
+    expect(res.json().employee.services).toEqual([{ serviceId: "s1" }]);
+  });
+
+  it("POST rejects a foreign serviceId before creating the employee", async () => {
+    mockPrisma.service.findMany.mockResolvedValue([]);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/businesses/b1/employees", headers,
+      payload: { name: "Anna", serviceIds: ["foreign"] },
+    });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toMatchObject({ field: "serviceIds" });
+    expect(mockPrisma.employee.create).not.toHaveBeenCalled();
+  });
+
+  it("POST rejects non-array serviceIds", async () => {
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/businesses/b1/employees", headers,
+      payload: { name: "Anna", serviceIds: "s1" },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ field: "serviceIds" });
+    expect(mockPrisma.employee.create).not.toHaveBeenCalled();
+  });
+
+  it("PUT with only serviceIds replaces links instead of empty_update", async () => {
+    mockPrisma.service.findMany.mockResolvedValue([{ id: "s2" }]);
+    mockPrisma.employee.update.mockResolvedValue({ id: "e1", name: "Anna" });
+    mockPrisma.employeeService.findMany.mockResolvedValue([{ serviceId: "s2" }]);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/businesses/b1/employees/e1", headers,
+      payload: { serviceIds: ["s2"] },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.employeeService.deleteMany).toHaveBeenCalledWith(
+      { where: { businessId: "b1", employeeId: "e1" } },
+    );
+    expect(mockPrisma.employeeService.createMany).toHaveBeenCalledWith({
+      data: [{ businessId: "b1", employeeId: "e1", serviceId: "s2" }],
+    });
+    expect(res.json().employee.services).toEqual([{ serviceId: "s2" }]);
+  });
+
+  it("PUT rejects a foreign serviceId before touching the employee", async () => {
+    mockPrisma.service.findMany.mockResolvedValue([]);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/businesses/b1/employees/e1", headers,
+      payload: { serviceIds: ["foreign"] },
+    });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toMatchObject({ field: "serviceIds" });
+    expect(mockPrisma.employee.update).not.toHaveBeenCalled();
+    expect(mockPrisma.employeeService.deleteMany).not.toHaveBeenCalled();
   });
 });
 

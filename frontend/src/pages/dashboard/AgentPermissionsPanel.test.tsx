@@ -47,13 +47,13 @@ describe("AgentPermissionsPanel", () => {
     mocked.getAgentPermissions.mockResolvedValue({ actions: [] });
     render(<AgentPermissionsPanel agentId="a1" onClose={() => {}} />);
     const expected = [
-      "get_business", "list_contacts", "create_contact", "list_services", "list_slots",
+      "get_business", "list_contacts", "create_contact", "list_services", "list_employees", "list_slots",
       "create_appointment", "reschedule_appointment", "cancel_appointment", "get_vehicle",
     ];
     for (const name of expected) {
       expect(await screen.findByLabelText(name)).toBeTruthy();
     }
-    expect(document.querySelectorAll('input[type="checkbox"]')).toHaveLength(9);
+    expect(document.querySelectorAll('input[type="checkbox"]')).toHaveLength(10);
   });
 
   it("shows an error state and no save form when loading fails", async () => {

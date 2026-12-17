@@ -11,6 +11,7 @@ const { mockPrisma, mockContacts, mockAppointments } = vi.hoisted(() => ({
     contact: { findMany: vi.fn(), findFirst: vi.fn() },
     service: { findMany: vi.fn(), findFirst: vi.fn() },
     vehicle: { findMany: vi.fn(), findFirst: vi.fn() },
+    employee: { findMany: vi.fn() },
     appointment: { findFirst: vi.fn() },
   },
   mockContacts: { createContact: vi.fn() },
@@ -45,6 +46,7 @@ const businessRow = {
   planId: "default",
   businessModules: [
     { moduleKey: "contacts", enabled: true },
+    { moduleKey: "staff", enabled: true },
     { moduleKey: "services", enabled: true },
     { moduleKey: "appointments", enabled: true },
     { moduleKey: "vehicles", enabled: true },
@@ -52,6 +54,7 @@ const businessRow = {
   plan: {
     modules: [
       { moduleKey: "contacts" },
+      { moduleKey: "staff" },
       { moduleKey: "services" },
       { moduleKey: "appointments" },
       { moduleKey: "vehicles" },
@@ -78,6 +81,7 @@ beforeEach(() => {
   mockPrisma.business.findUnique.mockResolvedValue(businessRow);
   mockPrisma.industryModule.findMany.mockResolvedValue([
     { moduleKey: "contacts" },
+    { moduleKey: "staff" },
     { moduleKey: "services" },
     { moduleKey: "appointments" },
     { moduleKey: "vehicles" },
@@ -252,6 +256,23 @@ describe("executeCrmTool - trusted scope and delegation", () => {
     expect(result.ok).toBe(true);
     expect(mockPrisma.vehicle.findMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { businessId: "b1", plate: "AA123" },
+    }));
+  });
+
+  it("lists employees with availability derived from service bindings", async () => {
+    mockPrisma.agentPermission.findUnique.mockResolvedValue({ agentId: "a1", action: "list_employees" });
+    mockPrisma.agentPermission.findMany.mockResolvedValue([{ agentId: "a1", action: "list_employees" }]);
+    mockPrisma.employee.findMany.mockResolvedValue([
+      { id: "e1", name: "Anna", services: [{ serviceId: "s1" }] },
+      { id: "e2", name: "Ivan", services: [] },
+    ]);
+    const result = await executeCrmTool(ctx, { tool: "list_employees", input: {} });
+    expect(result).toEqual({ ok: true, data: { employees: [
+      { id: "e1", name: "Anna", available: true, serviceIds: ["s1"] },
+      { id: "e2", name: "Ivan", available: false, serviceIds: [] },
+    ] } });
+    expect(mockPrisma.employee.findMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { businessId: "b1" },
     }));
   });
 });

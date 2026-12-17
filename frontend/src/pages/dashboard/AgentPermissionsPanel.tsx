@@ -9,6 +9,7 @@ const CRM_TOOL_NAMES = [
   "list_contacts",
   "create_contact",
   "list_services",
+  "list_employees",
   "list_slots",
   "create_appointment",
   "reschedule_appointment",

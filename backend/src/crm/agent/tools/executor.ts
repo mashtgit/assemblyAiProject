@@ -206,6 +206,24 @@ async function dispatch(
       return { ok: true, data: { services } };
     }
 
+    case "list_employees": {
+      const employees = await prisma.employee.findMany({
+        where: { businessId },
+        select: { id: true, name: true, services: { select: { serviceId: true } } },
+        take: 100,
+      });
+      return {
+        ok: true,
+        data: {
+          employees: employees.map(({ services, ...e }) => ({
+            ...e,
+            available: services.length > 0,
+            serviceIds: services.map((s) => s.serviceId),
+          })),
+        },
+      };
+    }
+
     case "list_slots": {
       const slots = await listFreeSlots({
         businessId, day: input.day, employeeId: input.employeeId, serviceId: input.serviceId,

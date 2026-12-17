@@ -39,6 +39,9 @@ export const CRM_TOOL_SCHEMAS = [
     note: { type: "string", description: "Optional note about the contact" },
   }, ["name", "phone"]),
   crmTool("list_services", "List the services offered by the business.", {}),
+  crmTool("list_employees",
+    "List the business's employees and their availability. available=false means the employee has no assigned services and must not be offered to the customer.",
+    {}),
   crmTool("list_slots", "List free appointment slots for an employee on a given day.", {
     day: { type: "string", description: "Day in YYYY-MM-DD format" },
     employeeId: { type: "string", description: "Employee id to check availability for" },

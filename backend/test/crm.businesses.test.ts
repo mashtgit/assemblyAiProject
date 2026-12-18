@@ -339,7 +339,7 @@ describe("PUT /api/businesses/:businessId/config", () => {
 
   it("400s on invalid working hours", async () => {
     const config = validConfig();
-    config.workingHours.mon = [{ start: "12:00", end: "09:00" }];
+    config.schedule.hours.closeTime = "09:00";
     mockPrisma.businessMember.findFirst.mockResolvedValue(membership(config));
     const app = await buildApp();
     apps.push(app);

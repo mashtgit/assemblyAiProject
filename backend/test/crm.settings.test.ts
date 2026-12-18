@@ -78,9 +78,46 @@ describe("validateConfig", () => {
     });
   });
 
-  it("rejects invalid working hours", () => {
+  it("rejects working hours that end before they start", () => {
     const config = validConfig();
-    config.workingHours.mon = [{ start: "18:00", end: "09:00" }];
+    config.schedule.hours.closeTime = "09:00";
+    expect(validateConfig(config)).toMatchObject({
+      code: "invalid_working_hours",
+      field: "workingHours",
+    });
+  });
+
+  it("rejects a break outside the working window", () => {
+    const config = validConfig();
+    config.schedule.hours.breakStart = "08:00";
+    config.schedule.hours.breakEnd = "09:00";
+    expect(validateConfig(config)).toMatchObject({
+      code: "invalid_working_hours",
+      field: "workingHours",
+    });
+  });
+
+  it("rejects an inverted closed-date range", () => {
+    const config = validConfig();
+    config.schedule.closedDates = [{ dateFrom: "2026-12-10", dateTo: "2026-12-01" }];
+    expect(validateConfig(config)).toMatchObject({
+      code: "invalid_closed_dates",
+      field: "closedDates",
+    });
+  });
+
+  it("rejects a malformed closed date", () => {
+    const config = validConfig();
+    config.schedule.closedDates = [{ dateFrom: "2026-12-31", dateTo: "2026-13-01" }];
+    expect(validateConfig(config)).toMatchObject({
+      code: "invalid_closed_dates",
+      field: "closedDates",
+    });
+  });
+
+  it("rejects a day override that ends before it starts", () => {
+    const config = validConfig();
+    config.schedule.dayOverrides.sat = { openTime: "10:00", closeTime: "09:00" };
     expect(validateConfig(config)).toMatchObject({
       code: "invalid_working_hours",
       field: "workingHours",

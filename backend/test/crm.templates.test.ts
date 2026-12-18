@@ -20,27 +20,21 @@ describe("INDUSTRY_TEMPLATES", () => {
     expect(statuses.every((s) => ["active", "completed", "cancelled"].includes(s.kind))).toBe(true);
   });
 
-  it.each(industries)("%s has the fixed working hours", (industry) => {
+  it.each(industries)("%s has the fixed schedule", (industry) => {
     const expected = industry === "beauty_salon"
       ? {
-          mon: [{ start: "09:00", end: "18:00" }],
-          tue: [{ start: "09:00", end: "18:00" }],
-          wed: [{ start: "09:00", end: "18:00" }],
-          thu: [{ start: "09:00", end: "18:00" }],
-          fri: [{ start: "09:00", end: "18:00" }],
-          sat: [{ start: "10:00", end: "15:00" }],
-          sun: [],
+          daysOff: ["sun"],
+          hours: { openTime: "09:00", closeTime: "18:00" },
+          dayOverrides: { sat: { openTime: "10:00", closeTime: "15:00" } },
+          closedDates: [],
         }
       : {
-          mon: [{ start: "08:00", end: "17:00" }],
-          tue: [{ start: "08:00", end: "17:00" }],
-          wed: [{ start: "08:00", end: "17:00" }],
-          thu: [{ start: "08:00", end: "17:00" }],
-          fri: [{ start: "08:00", end: "17:00" }],
-          sat: [{ start: "09:00", end: "13:00" }],
-          sun: [],
+          daysOff: ["sun"],
+          hours: { openTime: "08:00", closeTime: "17:00" },
+          dayOverrides: { sat: { openTime: "09:00", closeTime: "13:00" } },
+          closedDates: [],
         };
-    expect(INDUSTRY_TEMPLATES[industry].workingHours).toEqual(expected);
+    expect(INDUSTRY_TEMPLATES[industry].schedule).toEqual(expected);
   });
 
 });
@@ -54,7 +48,7 @@ describe("templateConfig", () => {
     const before = JSON.stringify(INDUSTRY_TEMPLATES);
     const result = templateConfig("beauty_salon", "Europe/Kyiv");
     result.statuses[0].label = "x";
-    result.workingHours.mon[0].start = "00:00";
+    result.schedule.hours.openTime = "00:00";
     expect(JSON.stringify(INDUSTRY_TEMPLATES)).toBe(before);
   });
 });

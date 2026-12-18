@@ -62,26 +62,20 @@ const statuses: BusinessStatus[] = [
 export const INDUSTRY_TEMPLATES: Record<IndustryKey, Omit<BusinessConfig, "timezone">> = {
   beauty_salon: {
     statuses,
-    workingHours: {
-      mon: [{ start: "09:00", end: "18:00" }],
-      tue: [{ start: "09:00", end: "18:00" }],
-      wed: [{ start: "09:00", end: "18:00" }],
-      thu: [{ start: "09:00", end: "18:00" }],
-      fri: [{ start: "09:00", end: "18:00" }],
-      sat: [{ start: "10:00", end: "15:00" }],
-      sun: [],
+    schedule: {
+      daysOff: ["sun"],
+      hours: { openTime: "09:00", closeTime: "18:00" },
+      dayOverrides: { sat: { openTime: "10:00", closeTime: "15:00" } },
+      closedDates: [],
     },
   },
   auto_service: {
     statuses,
-    workingHours: {
-      mon: [{ start: "08:00", end: "17:00" }],
-      tue: [{ start: "08:00", end: "17:00" }],
-      wed: [{ start: "08:00", end: "17:00" }],
-      thu: [{ start: "08:00", end: "17:00" }],
-      fri: [{ start: "08:00", end: "17:00" }],
-      sat: [{ start: "09:00", end: "13:00" }],
-      sun: [],
+    schedule: {
+      daysOff: ["sun"],
+      hours: { openTime: "08:00", closeTime: "17:00" },
+      dayOverrides: { sat: { openTime: "09:00", closeTime: "13:00" } },
+      closedDates: [],
     },
   },
 };

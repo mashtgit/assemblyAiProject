@@ -1,4 +1,4 @@
-import { WEEKDAYS, type BusinessConfig } from "./business-config.js";
+import { WEEKDAYS, type BusinessConfig, type Weekday } from "./business-config.js";
 import { STATUS_KINDS } from "./status-catalog.js";
 import { parseName } from "../services/name.js";
 
@@ -37,23 +37,63 @@ function validateConfigShape(raw: unknown, requireTimezone: boolean): ConfigErro
       return { error: "invalid status kind", code: "invalid_status_kind", field: "statuses" };
     }
   }
-  const hours = config.workingHours as unknown;
-  if (!hours || typeof hours !== "object") {
+  const schedule = (config as Partial<BusinessConfig>).schedule as unknown;
+  if (!isPlainObject(schedule)) {
     return { error: "invalid working hours", code: "invalid_working_hours", field: "workingHours" };
   }
-  for (const day of WEEKDAYS) {
-    const ranges = (hours as Record<string, unknown>)[day];
-    if (!Array.isArray(ranges)) {
-      return { error: "invalid working hours", code: "invalid_working_hours", field: "workingHours" };
+  const { daysOff, hours, dayOverrides, closedDates } = schedule as Record<string, unknown>;
+  if (!Array.isArray(daysOff) || daysOff.some((day) => !WEEKDAYS.includes(day as Weekday))) {
+    return { error: "invalid working hours", code: "invalid_working_hours", field: "workingHours" };
+  }
+  const badHours = validateDayHours(hours);
+  if (badHours) return badHours;
+  if (!isPlainObject(dayOverrides) || Object.entries(dayOverrides).some(
+    ([day, value]) => !WEEKDAYS.includes(day as Weekday) || validateDayHours(value),
+  )) {
+    return { error: "invalid working hours", code: "invalid_working_hours", field: "workingHours" };
+  }
+  if (!Array.isArray(closedDates)) {
+    return { error: "invalid working hours", code: "invalid_working_hours", field: "workingHours" };
+  }
+  for (const entry of closedDates) {
+    const { dateFrom, dateTo, note } = (entry ?? {}) as { dateFrom?: unknown; dateTo?: unknown; note?: unknown };
+    if (!isLocalDate(dateFrom) || !isLocalDate(dateTo) || (dateTo as string) < (dateFrom as string)) {
+      return { error: "invalid closed dates", code: "invalid_closed_dates", field: "closedDates" };
     }
-    for (const range of ranges) {
-      const { start, end } = (range ?? {}) as { start?: unknown; end?: unknown };
-      if (typeof start !== "string" || typeof end !== "string" || !HHMM.test(start) || !HHMM.test(end) || end <= start) {
-        return { error: "invalid working hours", code: "invalid_working_hours", field: "workingHours" };
-      }
+    if (note !== undefined && typeof note !== "string") {
+      return { error: "invalid closed dates", code: "invalid_closed_dates", field: "closedDates" };
     }
   }
   return null;
+}
+
+/** null = valid; otherwise the shared schedule error. */
+function validateDayHours(raw: unknown): ConfigError | null {
+  const invalid = { error: "invalid working hours", code: "invalid_working_hours", field: "workingHours" };
+  if (!isPlainObject(raw)) return invalid;
+  const { openTime, closeTime, breakStart, breakEnd } = raw as Record<string, unknown>;
+  if (typeof openTime !== "string" || typeof closeTime !== "string"
+    || !HHMM.test(openTime) || !HHMM.test(closeTime) || closeTime <= openTime) {
+    return invalid;
+  }
+  const hasBreakStart = breakStart !== undefined && breakStart !== null;
+  const hasBreakEnd = breakEnd !== undefined && breakEnd !== null;
+  if (hasBreakStart !== hasBreakEnd) return invalid;
+  if (hasBreakStart) {
+    if (typeof breakStart !== "string" || typeof breakEnd !== "string"
+      || !HHMM.test(breakStart) || !HHMM.test(breakEnd)
+      || !(breakStart > openTime) || !(breakEnd < closeTime) || !(breakEnd > breakStart)) {
+      return invalid;
+    }
+  }
+  return null;
+}
+
+function isLocalDate(raw: unknown): raw is string {
+  if (typeof raw !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(raw)) return false;
+  const [year, month, day] = raw.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
 }
 
 export function validateConfig(raw: unknown): ConfigError | null {

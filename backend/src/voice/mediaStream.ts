@@ -136,6 +136,7 @@ export const mediaStreamRoutes: FastifyPluginAsync<{ config: Config }> = async (
         fallbackPipelineId?: string | null;
       } | null;
       externalLlmModel: { baseUrl: string; modelId: string; apiKeyEnc: string } | null;
+      businessTimeZone?: string | null;
     };
 
     // Own cascade: Twilio media → STT 3.7 → LLM → AAI TTS/Gemini TTS → Twilio.
@@ -191,6 +192,7 @@ export const mediaStreamRoutes: FastifyPluginAsync<{ config: Config }> = async (
           keyterms: agent.keyterms,
           agentId: agent.id,
           businessId: agent.businessId ?? null,
+          businessTimeZone: agent.businessTimeZone ?? null,
           maxDurationSeconds: agent.maxDurationSeconds,
           ttsVoices,
           ttsConfigId: agent.ttsConfigId ?? null,

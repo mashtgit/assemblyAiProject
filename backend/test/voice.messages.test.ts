@@ -100,6 +100,20 @@ describe("buildMessages", () => {
     expect(result[0].content).toContain("Current UTC date/time: 2026-11-24T14:32:10.000Z.");
   });
 
+  it("adds the business local date/time next to the UTC clock when a timezone is given", () => {
+    const content = buildMessages("prompt", [], "en", new Date("2026-11-24T14:32:10.000Z"), {
+      businessTimeZone: "America/New_York",
+    })[0].content;
+    expect(content).toContain("Current UTC date/time: 2026-11-24T14:32:10.000Z.");
+    expect(content).toContain("Current business local date/time (America/New_York): 2026-11-24 09:32.");
+  });
+
+  it("keeps only the UTC clock when no business timezone is given", () => {
+    const content = buildMessages("prompt", [], "en", new Date("2026-11-24T14:32:10.000Z"))[0].content;
+    expect(content).toContain("Current UTC date/time: 2026-11-24T14:32:10.000Z.");
+    expect(content).not.toContain("Current business local");
+  });
+
   it("tells the model it may reply in any language", () => {
     const result = buildMessages("prompt", [], "en", new Date("2026-11-24T14:32:10.000Z"));
     expect(result[0].content).toContain("Never claim you only speak one language");

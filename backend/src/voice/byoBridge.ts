@@ -28,6 +28,8 @@ export type ByoAgent = {
   // Trusted CRM scope snapshotted at bridge setup; null/absent = no CRM tools.
   agentId?: string | null;
   businessId?: string | null;
+  // Business IANA timezone for the prompt's local clock; null = UTC only.
+  businessTimeZone?: string | null;
   maxDurationSeconds: number;
   // Per-pipeline voice map keyed by TtsConfig.id | "default"; read, not written.
   ttsVoices?: TtsVoiceMap | null;
@@ -554,6 +556,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
           // pipeline-1 output contract: pinned adapter languages only (Gemini/auto -> none)
           answerLanguages,
           answerFallbackLanguage: "en",
+          businessTimeZone: agent.businessTimeZone ?? undefined,
         },
       );
       log.info({

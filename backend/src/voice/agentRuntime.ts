@@ -8,7 +8,12 @@ export function bridgeAgentUsable(agent: { status?: unknown } | null | undefined
 export async function loadBridgeAgent(agentId: string) {
   const agent = await prisma.agent.findUnique({
     where: { id: agentId },
-    include: { ttsConfig: true, externalLlmModel: true },
+    include: { ttsConfig: true, externalLlmModel: true, business: { select: { config: true } } },
   });
-  return bridgeAgentUsable(agent) ? agent : null;
+  if (!bridgeAgentUsable(agent)) return null;
+  const config = agent!.business?.config;
+  const timezone = config && typeof config === "object" && !Array.isArray(config)
+    ? (config as { timezone?: unknown }).timezone
+    : undefined;
+  return { ...agent!, businessTimeZone: typeof timezone === "string" ? timezone : null };
 }

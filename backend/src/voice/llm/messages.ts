@@ -7,6 +7,25 @@ import type { ChatMessage } from "./chat.js";
 const MAX_HISTORY_MESSAGES = 30;
 const MAX_HISTORY_CHARS = 8000;
 
+function localClock(now: Date, timeZone: string): string | null {
+  try {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    }).formatToParts(now);
+    const get = (type: string) => parts.find((part) => part.type === type)?.value ?? "";
+    return `${get("year")}-${get("month")}-${get("day")} ${get("hour")}:${get("minute")}`;
+  } catch {
+    // Unknown timezone: fall back to the UTC clock only.
+    return null;
+  }
+}
+
 export function buildMessages(
   systemPrompt: string,
   history: ChatMessage[],
@@ -19,6 +38,8 @@ export function buildMessages(
     answerLanguages?: string[];
     // Fallback reply language when the caller's language is unsupported (default en).
     answerFallbackLanguage?: string;
+    // Business IANA timezone; adds a local-clock line next to the UTC one.
+    businessTimeZone?: string;
   },
 ): ChatMessage[] {
   const selected: ChatMessage[] = [];
@@ -57,10 +78,14 @@ export function buildMessages(
   ];
   const instruction = sentences.join(" ");
   const clock = `Current UTC date/time: ${now.toISOString()}.`;
+  const local = opts?.businessTimeZone ? localClock(now, opts.businessTimeZone) : null;
+  const clocks = local
+    ? `${clock}\nCurrent business local date/time (${opts!.businessTimeZone}): ${local}.`
+    : clock;
   // Gemini 3.x: specific instructions belong at the end of the prompt, after
   // context such as the clock. History messages follow, so this is the last
   // system text the model reads before the caller's turn.
-  const content = [cleanPrompt, clock, instruction].filter(Boolean).join("\n\n");
+  const content = [cleanPrompt, clocks, instruction].filter(Boolean).join("\n\n");
   return [
     { role: "system", content },
     ...selected,

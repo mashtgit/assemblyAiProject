@@ -176,6 +176,66 @@ describe("POST /api/businesses/:businessId/appointments", () => {
     expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
   });
 
+  it("400s a booking after midnight outside working hours", async () => {
+    stubMember();
+    const app = await buildApp();
+    apps.push(app);
+    // 2026-12-10T23:10Z = 01:10 Kyiv on Friday: outside 09:00-18:00.
+    const res = await post(app, body({
+      startsAt: "2026-12-10T23:10:00.000Z",
+      endsAt: "2026-12-11T00:10:00.000Z",
+    }));
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "outside_working_hours" });
+    expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
+  });
+
+  it("400s a booking on a day off", async () => {
+    stubMember();
+    const app = await buildApp();
+    apps.push(app);
+    // 2026-12-13 is Sunday (daysOff).
+    const res = await post(app, body({
+      startsAt: "2026-12-13T10:00:00.000Z", // 12:00 Kyiv
+      endsAt: "2026-12-13T11:00:00.000Z",
+    }));
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "outside_working_hours" });
+    expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
+  });
+
+  it("400s a booking inside the break", async () => {
+    const config = templateConfig("beauty_salon", "Europe/Kyiv");
+    config.schedule.hours = { openTime: "09:00", closeTime: "18:00", breakStart: "13:00", breakEnd: "14:00" };
+    stubMember();
+    mockPrisma.businessMember.findFirst.mockResolvedValue(membership(config));
+    const app = await buildApp();
+    apps.push(app);
+    const res = await post(app, body({
+      startsAt: "2026-12-10T11:30:00.000Z", // 13:30 Kyiv, inside the break
+      endsAt: "2026-12-10T12:30:00.000Z",
+    }));
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "outside_working_hours" });
+    expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
+  });
+
+  it("400s a booking on a closed date", async () => {
+    const config = templateConfig("beauty_salon", "Europe/Kyiv");
+    config.schedule.closedDates = [{ dateFrom: "2026-01-01", dateTo: "2026-01-08", note: "New Year" }];
+    stubMember();
+    mockPrisma.businessMember.findFirst.mockResolvedValue(membership(config));
+    const app = await buildApp();
+    apps.push(app);
+    const res = await post(app, body({
+      startsAt: "2026-01-02T10:00:00.000Z", // 12:00 Kyiv, inside the closed range
+      endsAt: "2026-01-02T11:00:00.000Z",
+    }));
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "outside_working_hours" });
+    expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
+  });
+
   it("409s on a conflicting slot and creates when free", async () => {
     stubMember();
     mockPrisma.appointment.count.mockResolvedValueOnce(1);

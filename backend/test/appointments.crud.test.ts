@@ -220,6 +220,21 @@ describe("PUT /api/businesses/:businessId/appointments/:id", () => {
     expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
   });
 
+  it("400s a reschedule onto a closed date", async () => {
+    const config = templateConfig("beauty_salon", "Europe/Kyiv");
+    config.schedule.closedDates = [{ dateFrom: "2026-01-01", dateTo: "2026-01-08" }];
+    stubMember();
+    mockPrisma.businessMember.findFirst.mockResolvedValue(membership(config));
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", {
+      startsAt: "2026-01-02T10:00:00.000Z", endsAt: "2026-01-02T11:00:00.000Z",
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "outside_working_hours" });
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+  });
+
   it("still allows a status-only update on an appointment outside hours", async () => {
     stubMember();
     mockPrisma.appointment.findUnique.mockResolvedValue(existing({

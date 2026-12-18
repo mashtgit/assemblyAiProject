@@ -1,5 +1,6 @@
 export type StatusKind = "active" | "completed" | "cancelled";
 export type BusinessStatus = { key: string; label: string; kind: StatusKind };
+export type DayRange = { start: string; end: string }; // "HH:MM"
 export type Weekday = "mon" | "tue" | "wed" | "thu" | "fri" | "sat" | "sun";
 /** Local wall-clock "HH:MM" in the business timezone. */
 export type DayHours = { openTime: string; closeTime: string; breakStart?: string; breakEnd?: string };

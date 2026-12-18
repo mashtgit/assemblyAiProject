@@ -1,6 +1,4 @@
-import { WEEKDAYS, type BusinessConfig, type DayHours, type Weekday } from "../settings/business-config.js";
-
-export type WorkingInterval = { start: string; end: string };
+import { WEEKDAYS, type BusinessConfig, type DayHours, type DayRange, type Weekday } from "../settings/business-config.js";
 
 const DEFAULT_HOURS: DayHours = { openTime: "09:00", closeTime: "18:00" };
 
@@ -40,7 +38,7 @@ export function normalizeConfig(raw: Record<string, unknown>): BusinessConfig {
 }
 
 /** Working intervals (wall-clock, business timezone) for one local date. */
-export function getWorkingIntervals(config: BusinessConfig, date: string): WorkingInterval[] {
+export function getWorkingIntervals(config: BusinessConfig, date: string): DayRange[] {
   const { schedule } = config;
   const weekday = weekdayOf(date);
   if (schedule.daysOff.includes(weekday)) return [];

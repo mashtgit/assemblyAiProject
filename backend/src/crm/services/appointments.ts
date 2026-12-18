@@ -1,17 +1,13 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../../db/client.js";
 import { addDays, computeFreeSlots, zonedWallToUtc } from "./slots.js";
+import { getWorkingIntervals, normalizeConfig } from "./schedule.js";
 import { findConflict } from "./conflict.js";
-import { activeStatusKeys, type BusinessConfig, type Weekday } from "../templates/index.js";
+import { activeStatusKeys, type BusinessConfig } from "../templates/index.js";
 import { recordActivity } from "./activity.js";
 import type { Actor } from "./authorization.js";
 import { reject, type ServiceResult } from "./service-result.js";
 import { assertSameBusiness, type BusinessContext } from "./tenant-scope.js";
-
-const weekdayByLabel: Record<string, Weekday> = {
-  Sun: "sun", Mon: "mon", Tue: "tue", Wed: "wed",
-  Thu: "thu", Fri: "fri", Sat: "sat",
-};
 
 /** Per-employee serialization for conflict-check + write (see createAppointment). */
 async function lockEmployeeSlot(tx: Prisma.TransactionClient, employeeId: string): Promise<void> {
@@ -69,19 +65,17 @@ function withinWorkingHours(config: BusinessConfig, startsAt: Date, endsAt: Date
   const num = (p: Intl.DateTimeFormatPart[], t: string) =>
     Number(p.find((part) => part.type === t)?.value);
   const dayOf = (p: Intl.DateTimeFormatPart[]) =>
-    `${num(p, "year")}-${num(p, "month")}-${num(p, "day")}`;
+    `${num(p, "year")}-${String(num(p, "month")).padStart(2, "0")}-${String(num(p, "day")).padStart(2, "0")}`;
   const from = partsOf(startsAt);
   const to = partsOf(endsAt);
-  if (dayOf(from) !== dayOf(to)) return false;
+  const day = dayOf(from);
+  if (day !== dayOf(to)) return false;
   const minutes = (p: Intl.DateTimeFormatPart[]) => num(p, "hour") * 60 + num(p, "minute");
   const fromMin = minutes(from);
   const toMin = minutes(to);
-  const label = new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: config.timezone })
-    .format(startsAt);
-  const ranges = config.workingHours[weekdayByLabel[label] ?? "mon"] ?? [];
-  return ranges.some((range) => {
-    const [sh, sm] = range.start.split(":").map(Number);
-    const [eh, em] = range.end.split(":").map(Number);
+  return getWorkingIntervals(config, day).some((interval) => {
+    const [sh, sm] = interval.start.split(":").map(Number);
+    const [eh, em] = interval.end.split(":").map(Number);
     return fromMin >= sh * 60 + sm && toMin <= eh * 60 + em;
   });
 }
@@ -91,6 +85,12 @@ async function loadConfig(businessId: string, provided: unknown): Promise<unknow
   if (provided !== undefined) return provided;
   const business = await prisma.business.findUnique({ where: { id: businessId }, select: { config: true } });
   return business?.config ?? null;
+}
+
+/** Config normalized for schedule checks; null only when the business has no config at all. */
+async function loadScheduleConfig(businessId: string, provided: unknown): Promise<BusinessConfig | null> {
+  const raw = await loadConfig(businessId, provided);
+  return raw ? normalizeConfig(raw as Record<string, unknown>) : null;
 }
 
 // Journal display snapshot: names are copied at event time so the journal
@@ -195,8 +195,8 @@ export async function createAppointment(input: {
   if (!startsAt || !endsAt || endsAt <= startsAt) {
     return reject(400, "invalid range", "invalid_range", "startsAt");
   }
-  const cfg = (await loadConfig(businessId, input.config)) as BusinessConfig | null;
-  if (cfg?.workingHours && !withinWorkingHours(cfg, startsAt, endsAt)) {
+  const cfg = await loadScheduleConfig(businessId, input.config);
+  if (cfg && !withinWorkingHours(cfg, startsAt, endsAt)) {
     return reject(400, "outside working hours", "outside_working_hours", "startsAt");
   }
 
@@ -352,8 +352,8 @@ export async function updateAppointment(input: {
   // Only a time change is gated: a status/note-only update must keep working on
   // appointments that were booked before this rule existed.
   if (data.startsAt !== undefined || data.endsAt !== undefined) {
-    const cfg = await loadConfig(businessId, input.config) as BusinessConfig | null;
-    if (cfg?.workingHours && !withinWorkingHours(cfg, startsAt, endsAt)) {
+    const cfg = await loadScheduleConfig(businessId, input.config);
+    if (cfg && !withinWorkingHours(cfg, startsAt, endsAt)) {
       return reject(400, "outside working hours", "outside_working_hours", "startsAt");
     }
   }
@@ -463,7 +463,7 @@ export async function listFreeSlots(input: {
     return reject(400, "employeeId is required", "employee_required", "employeeId");
   }
 
-  const config = (await loadConfig(businessId, input.config)) as BusinessConfig;
+  const config = (await loadScheduleConfig(businessId, input.config)) as BusinessConfig;
   const serviceId = optionalId(input.serviceId);
   if (serviceId === undefined) {
     return reject(400, "invalid serviceId", undefined, "serviceId");
@@ -477,10 +477,6 @@ export async function listFreeSlots(input: {
     durationMinutes = service.durationMinutes;
   }
 
-  const localNoon = zonedWallToUtc(day, "12:00", config.timezone);
-  const label = new Intl.DateTimeFormat("en-US", { weekday: "short", timeZone: config.timezone }).format(localNoon);
-  const weekday = weekdayByLabel[label] ?? "mon";
-
   const busy = await prisma.appointment.findMany({
     where: {
       businessId, employeeId,
@@ -493,7 +489,7 @@ export async function listFreeSlots(input: {
   });
   const slots = computeFreeSlots({
     day,
-    workingHours: config.workingHours[weekday] ?? [],
+    workingHours: getWorkingIntervals(config, day),
     busy,
     durationMinutes,
     timeZone: config.timezone,

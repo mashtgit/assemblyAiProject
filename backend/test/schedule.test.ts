@@ -1,0 +1,98 @@
+import { describe, expect, it } from "vitest";
+import { getWorkingIntervals, normalizeConfig } from "../src/crm/services/schedule.js";
+import { templateConfig } from "../src/crm/templates/index.js";
+import type { BusinessConfig, Weekday } from "../src/crm/settings/business-config.js";
+
+function config(): BusinessConfig {
+  return templateConfig("beauty_salon", "Europe/Kyiv");
+}
+
+describe("getWorkingIntervals", () => {
+  it("returns the Saturday override for a Saturday", () => {
+    expect(getWorkingIntervals(config(), "2026-12-19")).toEqual([
+      { start: "10:00", end: "15:00" },
+    ]);
+  });
+
+  it("returns nothing on a day off", () => {
+    expect(getWorkingIntervals(config(), "2026-12-20")).toEqual([]);
+  });
+
+  it("returns nothing inside a closed-date range, including its edges", () => {
+    const cfg = config();
+    cfg.schedule.closedDates = [{ dateFrom: "2026-01-01", dateTo: "2026-01-08" }];
+    expect(getWorkingIntervals(cfg, "2026-01-01")).toEqual([]);
+    expect(getWorkingIntervals(cfg, "2026-01-08")).toEqual([]);
+    // Days just outside the range keep their normal hours (2025-12-31 = Wed, 2026-01-09 = Fri).
+    expect(getWorkingIntervals(cfg, "2025-12-31")).toEqual([{ start: "09:00", end: "18:00" }]);
+    expect(getWorkingIntervals(cfg, "2026-01-09")).toEqual([{ start: "09:00", end: "18:00" }]);
+  });
+
+  it("subtracts the break from the working window", () => {
+    const cfg = config();
+    cfg.schedule.hours = { openTime: "09:00", closeTime: "18:00", breakStart: "13:00", breakEnd: "14:00" };
+    expect(getWorkingIntervals(cfg, "2026-12-18")).toEqual([
+      { start: "09:00", end: "13:00" },
+      { start: "14:00", end: "18:00" },
+    ]);
+  });
+});
+
+describe("normalizeConfig", () => {
+  const legacy = {
+    timezone: "Europe/Kyiv",
+    statuses: config().statuses,
+    workingHours: {
+      mon: [{ start: "09:00", end: "18:00" }],
+      tue: [{ start: "09:00", end: "18:00" }],
+      wed: [{ start: "09:00", end: "18:00" }],
+      thu: [{ start: "09:00", end: "18:00" }],
+      fri: [{ start: "09:00", end: "18:00" }],
+      sat: [{ start: "10:00", end: "15:00" }],
+      sun: [],
+    },
+  };
+
+  it("derives daysOff, shared hours and per-day overrides from legacy workingHours", () => {
+    const normalized = normalizeConfig(legacy);
+    expect(normalized.schedule).toEqual({
+      daysOff: ["sun"],
+      hours: { openTime: "09:00", closeTime: "18:00" },
+      dayOverrides: { sat: { openTime: "10:00", closeTime: "15:00" } },
+      closedDates: [],
+    });
+    expect(normalized.timezone).toBe("Europe/Kyiv");
+  });
+
+  it("keeps only the first range when a legacy day has several", () => {
+    const normalized = normalizeConfig({
+      ...legacy,
+      workingHours: {
+        ...legacy.workingHours,
+        mon: [{ start: "09:00", end: "13:00" }, { start: "14:00", end: "18:00" }],
+        tue: [{ start: "09:00", end: "13:00" }],
+        wed: [{ start: "09:00", end: "13:00" }],
+        thu: [{ start: "09:00", end: "13:00" }],
+        fri: [{ start: "09:00", end: "13:00" }],
+      },
+    });
+    expect(normalized.schedule.hours).toEqual({ openTime: "09:00", closeTime: "13:00" });
+    expect(normalized.schedule.dayOverrides).toEqual({
+      sat: { openTime: "10:00", closeTime: "15:00" },
+    });
+    expect(normalized.schedule.daysOff).toEqual(["sun"]);
+  });
+
+  it("returns a config that already has a schedule untouched", () => {
+    const cfg = config();
+    expect(normalizeConfig(cfg)).toBe(cfg);
+  });
+
+  it("fails closed when neither schedule nor workingHours is present", () => {
+    const normalized = normalizeConfig({ timezone: "UTC", statuses: config().statuses });
+    expect(normalized.schedule.daysOff).toEqual<Weekday[]>(
+      ["mon", "tue", "wed", "thu", "fri", "sat", "sun"],
+    );
+    expect(getWorkingIntervals(normalized, "2026-12-18")).toEqual([]);
+  });
+});

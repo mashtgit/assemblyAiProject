@@ -62,6 +62,7 @@ describe("normalizeConfig", () => {
       closedDates: [],
     });
     expect(normalized.timezone).toBe("Europe/Kyiv");
+    expect("workingHours" in normalized).toBe(false);
   });
 
   it("keeps only the first range when a legacy day has several", () => {

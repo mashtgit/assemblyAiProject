@@ -26,8 +26,10 @@ export function normalizeConfig(raw: Record<string, unknown>): BusinessConfig {
     }
   }
 
+  // Drop the legacy key so a migrated config no longer carries both shapes.
+  const { workingHours: _dropped, ...rest } = raw;
   return {
-    ...config,
+    ...(rest as Omit<BusinessConfig, "schedule">),
     schedule: {
       daysOff: WEEKDAYS.filter((day) => !workingDays.includes(day)),
       hours,

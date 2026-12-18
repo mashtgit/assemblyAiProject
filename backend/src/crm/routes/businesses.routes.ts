@@ -9,17 +9,25 @@ import { parseName } from "../services/name.js";
 import { type Actor, type ModuleKey } from "../services/authorization.js";
 import { applyTemplate } from "../services/apply-template.js";
 import { requireMembership } from "../services/membership.js";
+import { normalizeConfig } from "../services/schedule.js";
 import { DEFAULT_PLAN_KEY, evaluateModules } from "../services/policy.js";
 
 export const businessesRoutes: FastifyPluginAsync<{ config: Config }> = async (app, { config }) => {
   const guard = authGuard({ secret: config.sessionSecret });
+
+  // Legacy rows (per-day workingHours) are served in the schedule shape on read.
+  function withNormalizedConfig<T extends { config?: unknown }>(business: T): T {
+    const raw = business.config;
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) return business;
+    return { ...business, config: normalizeConfig(raw as Record<string, unknown>) };
+  }
 
   app.get("/api/businesses", { preHandler: guard }, async (req) => {
     const businesses = await prisma.business.findMany({
       where: { members: { some: { userId: req.userId! } } },
       orderBy: { createdAt: "asc" },
     });
-    return { businesses };
+    return { businesses: businesses.map(withNormalizedConfig) };
   });
 
   // Published template versions for the Create-New-CRM wizard: one row per
@@ -86,7 +94,7 @@ export const businessesRoutes: FastifyPluginAsync<{ config: Config }> = async (a
     }
     const stored = version.config as BusinessConfig & { modules?: unknown };
     delete stored.modules;
-    const config: BusinessConfig = { ...stored, timezone };
+    const config: BusinessConfig = { ...normalizeConfig(stored as unknown as Record<string, unknown>), timezone };
     const invalidConfig = validateConfig(config);
     if (invalidConfig) {
       return reply.code(400).send(invalidConfig);
@@ -133,7 +141,7 @@ export const businessesRoutes: FastifyPluginAsync<{ config: Config }> = async (a
     }
 
     const business = await prisma.business.update({ where: { id: businessId }, data });
-    return { business };
+    return { business: withNormalizedConfig(business) };
   });
 
   app.put("/api/businesses/:businessId/config", { preHandler: guard }, async (req, reply) => {

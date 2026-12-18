@@ -143,6 +143,42 @@ describe("POST /api/businesses (template-based creation)", () => {
     });
   });
 
+  it("migrates a legacy stored template config (per-day workingHours) to schedule on create", async () => {
+    mockPrisma.crmTemplateVersion.findFirst.mockResolvedValue({
+      ...publishedVersion(),
+      config: {
+        statuses: TEMPLATE_CONFIG.statuses,
+        workingHours: {
+          mon: [{ start: "09:00", end: "18:00" }],
+          tue: [{ start: "09:00", end: "18:00" }],
+          wed: [{ start: "09:00", end: "18:00" }],
+          thu: [{ start: "09:00", end: "18:00" }],
+          fri: [{ start: "09:00", end: "18:00" }],
+          sat: [{ start: "10:00", end: "15:00" }],
+          sun: [],
+        },
+      },
+    });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/businesses", headers,
+      payload: { name: "Legacy salon", industry: "beauty_salon", timezone: "Europe/Kyiv" },
+    });
+    expect(res.statusCode).toBe(200);
+    const config = mockPrisma.business.create.mock.calls[0][0].data.config as Record<string, unknown>;
+    expect(config).not.toHaveProperty("workingHours");
+    expect(config).toMatchObject({
+      timezone: "Europe/Kyiv",
+      schedule: {
+        daysOff: ["sun"],
+        hours: { openTime: "09:00", closeTime: "18:00" },
+        dayOverrides: { sat: { openTime: "10:00", closeTime: "15:00" } },
+        closedDates: [],
+      },
+    });
+  });
+
   it("accepts an explicit templateVersionId", async () => {
     mockPrisma.crmTemplateVersion.findUnique.mockResolvedValue(publishedVersion());
     const app = await buildApp();

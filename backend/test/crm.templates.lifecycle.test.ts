@@ -300,6 +300,39 @@ describe("POST /api/admin/templates/:id/versions", () => {
     expect(mockPrisma.businessTemplate.create).not.toHaveBeenCalled();
   });
 
+  it("copies a legacy per-day workingHours config as the schedule shape", async () => {
+    seededTemplate();
+    mockPrisma.crmTemplateVersion.findFirst.mockResolvedValue({
+      id: "v1", templateId: "t1", version: 1,
+      config: {
+        statuses: TEMPLATE_CONFIG.statuses,
+        workingHours: {
+          mon: [{ start: "09:00", end: "18:00" }],
+          tue: [{ start: "09:00", end: "18:00" }],
+          wed: [{ start: "09:00", end: "18:00" }],
+          thu: [{ start: "09:00", end: "18:00" }],
+          fri: [{ start: "09:00", end: "18:00" }],
+          sat: [{ start: "10:00", end: "15:00" }],
+          sun: [],
+        },
+      },
+      modules: [{ moduleKey: "contacts", enabled: true }],
+    });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/admin/templates/t1/versions", headers: adminHeaders, payload: {},
+    });
+    expect(res.statusCode).toBe(200);
+    const data = mockPrisma.crmTemplateVersion.create.mock.calls[0][0].data as { config: Record<string, unknown> };
+    expect(data.config).not.toHaveProperty("workingHours");
+    expect(data.config.schedule).toMatchObject({
+      daysOff: ["sun"],
+      hours: { openTime: "09:00", closeTime: "18:00" },
+      dayOverrides: { sat: { openTime: "10:00", closeTime: "15:00" } },
+    });
+  });
+
   it("400s a submitted module set that is incompatible with the industry", async () => {
     seededTemplate();
     const app = await buildApp();

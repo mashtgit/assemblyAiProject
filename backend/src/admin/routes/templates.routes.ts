@@ -5,6 +5,7 @@ import { prisma } from "../../db/client.js";
 import { INDUSTRIES, INDUSTRY_TEMPLATES } from "../../crm/settings/industry-templates.js";
 import type { IndustryKey } from "../../crm/settings/business-config.js";
 import { validateTemplateConfig, type ConfigError } from "../../crm/settings/validators.js";
+import { normalizeConfig } from "../../crm/services/schedule.js";
 import {
   deriveTemplateModules,
   validateTemplateModules,
@@ -144,7 +145,9 @@ export const templatesRoutes: FastifyPluginAsync<{ config: Config }> = async (ap
     });
     if (!latest) return reply.code(404).send({ error: "template has no version to copy" });
 
-    const config = body.config === undefined ? latest.config : body.config;
+    const config = body.config === undefined
+      ? normalizeConfig(latest.config as Record<string, unknown>)
+      : body.config;
     const configError = validateTemplateConfig(config);
     if (configError) return reply.code(400).send(configErrorBody(configError));
 

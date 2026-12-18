@@ -77,6 +77,35 @@ describe("GET /api/businesses", () => {
       orderBy: { createdAt: "asc" },
     }));
   });
+
+  it("normalizes a legacy per-day workingHours config to the schedule shape", async () => {
+    mockPrisma.business.findMany.mockResolvedValue([{
+      id: "b1",
+      name: "Legacy salon",
+      config: {
+        timezone: "UTC",
+        statuses: [{ key: "booked", label: "Booked", kind: "active" }],
+        workingHours: {
+          mon: [{ start: "09:00", end: "18:00" }],
+          tue: [], wed: [], thu: [], fri: [], sat: [], sun: [],
+        },
+      },
+    }]);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "GET", url: "/api/businesses", headers: { cookie: `session=${token}` },
+    });
+    expect(res.statusCode).toBe(200);
+    const business = (res.json() as { businesses: { config: Record<string, unknown> }[] }).businesses[0];
+    expect(business.config).not.toHaveProperty("workingHours");
+    expect(business.config.schedule).toEqual({
+      daysOff: ["tue", "wed", "thu", "fri", "sat", "sun"],
+      hours: { openTime: "09:00", closeTime: "18:00" },
+      dayOverrides: {},
+      closedDates: [],
+    });
+  });
 });
 
 describe("POST /api/businesses", () => {

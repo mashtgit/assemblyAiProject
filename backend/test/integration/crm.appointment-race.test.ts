@@ -39,6 +39,12 @@ describeWithDb("appointment double-booking race", () => {
         config: {
           timezone: "UTC",
           statuses: [{ key: "booked", label: "Booked", kind: "active", isFinal: false, sortOrder: 1 }],
+          schedule: {
+            daysOff: ["sun"],
+            hours: { openTime: "09:00", closeTime: "18:00" },
+            dayOverrides: {},
+            closedDates: [],
+          },
         },
       },
     });

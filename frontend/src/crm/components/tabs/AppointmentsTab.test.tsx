@@ -205,6 +205,37 @@ describe("AppointmentsTab slot picker", () => {
     );
   });
 
+  it("disables Done for a future appointment until it starts", async () => {
+    const futureStart = new Date(Date.now() + 2 * 86_400_000).toISOString();
+    mocked.listAppointments.mockResolvedValue({
+      appointments: [appointmentFixture({
+        startsAt: futureStart,
+        endsAt: new Date(Date.parse(futureStart) + 3_600_000).toISOString(),
+      })],
+    });
+    renderTab();
+    const select = await screen.findByLabelText("Status for Dana");
+    const done = select.querySelector('option[value="done"]') as HTMLOptionElement;
+    const cancelled = select.querySelector('option[value="cancelled"]') as HTMLOptionElement;
+    expect(done.disabled).toBe(true);
+    expect(cancelled.disabled).toBe(false);
+  });
+
+  it("says a future cancellation can be reopened instead of calling it final", async () => {
+    const futureStart = new Date(Date.now() + 2 * 86_400_000).toISOString();
+    mocked.listAppointments.mockResolvedValue({
+      appointments: [appointmentFixture({
+        startsAt: futureStart,
+        endsAt: new Date(Date.parse(futureStart) + 3_600_000).toISOString(),
+      })],
+    });
+    const confirmMock = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirmMock);
+    renderTab();
+    fireEvent.change(await screen.findByLabelText("Status for Dana"), { target: { value: "cancelled" } });
+    expect(confirmMock).toHaveBeenCalledWith(expect.stringMatching(/reopen it until the appointment starts/i));
+  });
+
   it("reopens a cancellation made before the slot time", async () => {
     const futureStart = new Date(Date.now() + 2 * 86_400_000).toISOString();
     mocked.listAppointments.mockResolvedValue({

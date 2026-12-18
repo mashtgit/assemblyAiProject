@@ -214,7 +214,7 @@ export default function AppointmentsTab({ business }: { business: Business }) {
     if (target && target.kind !== "active") {
       const upcoming = new Date(appointment.startsAt).getTime() > Date.now();
       const message = target.kind === "cancelled" && upcoming
-        ? `Mark as "${target.label}"? The time slot will be freed.`
+        ? `Mark as "${target.label}"? The time slot will be freed. You can reopen it until the appointment starts.`
         : `Mark as "${target.label}"? This is final and cannot be undone.`;
       if (!confirm(message)) return;
     }
@@ -457,7 +457,21 @@ export default function AppointmentsTab({ business }: { business: Business }) {
                     <td className="py-3 pr-4">
                       <select aria-label={`Status for ${contactName(appointment.contactId)}`} value={appointment.status} disabled={busyId !== null} onChange={(e) => void changeStatus(appointment, e.target.value)} className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm">
                         {!business.config.statuses.some((item) => item.key === appointment.status) && <option value={appointment.status}>{appointment.status}</option>}
-                        {business.config.statuses.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
+                        {business.config.statuses.map((item) => {
+                          // The visit outcome cannot be recorded before the appointment starts.
+                          const notStarted = item.kind === "completed"
+                            && new Date(appointment.startsAt).getTime() > Date.now();
+                          return (
+                            <option
+                              key={item.key}
+                              value={item.key}
+                              disabled={notStarted}
+                              title={notStarted ? "Available after the appointment starts" : undefined}
+                            >
+                              {item.label}
+                            </option>
+                          );
+                        })}
                       </select>
                       {statusKind(appointment.status) === "active" && new Date(appointment.endsAt).getTime() <= Date.now() && (
                         <span className="mt-1 block text-xs text-amber-700">Awaiting outcome</span>

@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { crmApi } from "../../api";
-import { dayKey } from "../../time";
+import { dayKey, formatSlotLabel } from "../../time";
 import type { Appointment, Business, BusinessConfig, Slot } from "../../types";
 import AppointmentsTab from "./AppointmentsTab";
 
@@ -25,8 +25,18 @@ const mocked = crmApi as unknown as Record<string, ReturnType<typeof vi.fn>>;
 
 const TZ = "Europe/Kyiv";
 const today = dayKey(new Date().toISOString(), TZ);
-const slot1: Slot = { startsAt: "2026-12-18T07:00:00.000Z", endsAt: "2026-12-18T08:00:00.000Z" };
-const slot2: Slot = { startsAt: "2026-12-18T09:00:00.000Z", endsAt: "2026-12-18T10:00:00.000Z" };
+// Future slots: past ones are filtered out by the live clock.
+const futureBase = Date.now() + 2 * 86_400_000;
+const slot1: Slot = {
+  startsAt: new Date(futureBase).toISOString(),
+  endsAt: new Date(futureBase + 3_600_000).toISOString(),
+};
+const slot2: Slot = {
+  startsAt: new Date(futureBase + 7_200_000).toISOString(),
+  endsAt: new Date(futureBase + 10_800_000).toISOString(),
+};
+const slotLabel = (slot: Slot) =>
+  `${formatSlotLabel(slot.startsAt, TZ)}–${formatSlotLabel(slot.endsAt, TZ)}`;
 
 function makeConfig(schedule: Partial<BusinessConfig["schedule"]> = {}): BusinessConfig {
   return {
@@ -116,7 +126,7 @@ describe("AppointmentsTab slot picker", () => {
     expect(within(form).queryByLabelText("Appointment ends at")).toBeNull();
     expect(within(form).queryByLabelText("Free slots")).toBeNull();
     expect(within(form).queryByLabelText("Status")).toBeNull();
-    await screen.findByRole("button", { name: "09:00–10:00" });
+    await screen.findByRole("button", { name: slotLabel(slot1) });
     expect(screen.getByText(new RegExp(`Times shown in ${TZ}`))).toBeTruthy();
   });
 
@@ -142,7 +152,7 @@ describe("AppointmentsTab slot picker", () => {
 
   it("fetches business-hours slots without an employee and warns conflicts are not checked", async () => {
     renderTab();
-    await screen.findByRole("button", { name: "09:00–10:00" });
+    await screen.findByRole("button", { name: slotLabel(slot1) });
     expect(mocked.listSlots).toHaveBeenCalledWith("b1", today, undefined, undefined);
     expect(screen.getByText(/conflicts are not checked/i)).toBeTruthy();
   });
@@ -154,10 +164,10 @@ describe("AppointmentsTab slot picker", () => {
     fireEvent.change(within(form).getByLabelText("Contact"), { target: { value: "c1" } });
     fireEvent.change(within(form).getByLabelText("Service"), { target: { value: "s1" } });
     fireEvent.change(within(form).getByLabelText("Employee"), { target: { value: "e1" } });
-    await screen.findByRole("button", { name: "11:00–12:00" });
+    await screen.findByRole("button", { name: slotLabel(slot2) });
     expect(mocked.listSlots).toHaveBeenLastCalledWith("b1", today, "e1", "s1");
 
-    fireEvent.click(screen.getByRole("button", { name: "11:00–12:00" }));
+    fireEvent.click(screen.getByRole("button", { name: slotLabel(slot2) }));
     fireEvent.click(screen.getByRole("button", { name: "Create appointment" }));
     await waitFor(() => expect(mocked.createAppointment).toHaveBeenCalled());
     const payload = mocked.createAppointment.mock.calls[0][1] as Record<string, unknown>;
@@ -175,8 +185,8 @@ describe("AppointmentsTab slot picker", () => {
     renderTab();
     await waitForFormReady();
     fireEvent.change(within(formRegion()).getByLabelText("Contact"), { target: { value: "c1" } });
-    await screen.findByRole("button", { name: "09:00–10:00" });
-    fireEvent.click(screen.getByRole("button", { name: "09:00–10:00" }));
+    await screen.findByRole("button", { name: slotLabel(slot1) });
+    fireEvent.click(screen.getByRole("button", { name: slotLabel(slot1) }));
     mocked.createAppointment.mockRejectedValue(Object.assign(new Error("HTTP 409: slot taken"), {
       code: "slot_taken", httpStatus: 409,
     }));
@@ -203,6 +213,22 @@ describe("AppointmentsTab slot picker", () => {
     await waitFor(() =>
       expect(mocked.updateAppointment).toHaveBeenCalledWith("b1", "ap1", { status: "cancelled" }),
     );
+  });
+
+  it("hides slots that already started in real time", async () => {
+    const now = Date.now();
+    const past: Slot = {
+      startsAt: new Date(now - 3_600_000).toISOString(),
+      endsAt: new Date(now - 1_800_000).toISOString(),
+    };
+    const future: Slot = {
+      startsAt: new Date(now + 3_600_000).toISOString(),
+      endsAt: new Date(now + 7_200_000).toISOString(),
+    };
+    mocked.listSlots.mockResolvedValue({ slots: [past, future] });
+    renderTab();
+    expect(await screen.findByRole("button", { name: slotLabel(future) })).toBeTruthy();
+    expect(screen.queryByRole("button", { name: slotLabel(past) })).toBeNull();
   });
 
   it("disables Done for a future appointment until it starts", async () => {
@@ -287,8 +313,8 @@ describe("AppointmentsTab slot picker", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Move appointment for Dana" }));
     expect(screen.getByRole("heading", { name: "Reschedule appointment" })).toBeTruthy();
     await waitForFormReady();
-    await screen.findByRole("button", { name: "11:00–12:00" });
-    fireEvent.click(screen.getByRole("button", { name: "11:00–12:00" }));
+    await screen.findByRole("button", { name: slotLabel(slot2) });
+    fireEvent.click(screen.getByRole("button", { name: slotLabel(slot2) }));
     fireEvent.click(screen.getByRole("button", { name: "Move appointment" }));
     await waitFor(() => expect(mocked.updateAppointment).toHaveBeenCalled());
     expect(mocked.updateAppointment).toHaveBeenCalledWith("b1", "ap1", { startsAt: slot2.startsAt });

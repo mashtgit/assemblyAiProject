@@ -5,7 +5,7 @@ import { signSession } from "../src/auth/session.js";
 import type { Config } from "../src/config.js";
 import { crmRoutes } from "../src/crm/index.js";
 import { MODULE_KEYS } from "../src/crm/services/authorization.js";
-import { createAppointment } from "../src/crm/services/appointments.js";
+import { createAppointment, listFreeSlots } from "../src/crm/services/appointments.js";
 import { templateConfig, type BusinessConfig } from "../src/crm/templates/index.js";
 
 const SECRET = "test-secret";
@@ -452,7 +452,7 @@ describe("GET /api/businesses/:businessId/slots", () => {
     stubMember();
     const app = await buildApp();
     apps.push(app);
-    for (const query of ["day=2026-12-10", "day=2026-12-10&employeeId="]) {
+    for (const query of ["day=2027-01-05", "day=2027-01-05&employeeId="]) {
       const res = await getSlots(app, query);
       expect(res.statusCode).toBe(200);
       expect(res.json().slots).toHaveLength(35);
@@ -465,17 +465,17 @@ describe("GET /api/businesses/:businessId/slots", () => {
     mockPrisma.appointment.findMany.mockResolvedValue([]);
     const app = await buildApp();
     apps.push(app);
-    // 2026-12-10 is Thursday: beauty_salon works 09:00-18:00 Kyiv (EET, UTC+2).
-    const res = await getSlots(app, "day=2026-12-10&employeeId=e1");
+    // 2027-01-05 is Tuesday (in the future): beauty_salon works 09:00-18:00 Kyiv (EET, UTC+2).
+    const res = await getSlots(app, "day=2027-01-05&employeeId=e1");
     expect(res.statusCode).toBe(200);
     const slots = res.json().slots as { startsAt: string; endsAt: string }[];
     expect(slots).toHaveLength(35);
-    expect(slots[0]).toEqual({ startsAt: "2026-12-10T07:00:00.000Z", endsAt: "2026-12-10T07:30:00.000Z" });
-    expect(slots.at(-1)).toEqual({ startsAt: "2026-12-10T15:30:00.000Z", endsAt: "2026-12-10T16:00:00.000Z" });
+    expect(slots[0]).toEqual({ startsAt: "2027-01-05T07:00:00.000Z", endsAt: "2027-01-05T07:30:00.000Z" });
+    expect(slots.at(-1)).toEqual({ startsAt: "2027-01-05T15:30:00.000Z", endsAt: "2027-01-05T16:00:00.000Z" });
     expect(mockPrisma.appointment.findMany).toHaveBeenCalledWith({
       where: {
         businessId: "b1", employeeId: "e1", status: { in: ["booked"] },
-        startsAt: { gte: new Date("2026-12-09T22:00:00.000Z"), lt: new Date("2026-12-10T22:00:00.000Z") },
+        startsAt: { gte: new Date("2027-01-04T22:00:00.000Z"), lt: new Date("2027-01-05T22:00:00.000Z") },
       },
     });
   });
@@ -486,10 +486,38 @@ describe("GET /api/businesses/:businessId/slots", () => {
     mockPrisma.appointment.findMany.mockResolvedValue([]);
     const app = await buildApp();
     apps.push(app);
-    const res = await getSlots(app, "day=2026-12-10&employeeId=e1&serviceId=s1");
+    const res = await getSlots(app, "day=2027-01-05&employeeId=e1&serviceId=s1");
     expect(res.statusCode).toBe(200);
     const slots = res.json().slots as { startsAt: string }[];
-    expect(slots.at(-1)?.startsAt).toBe("2026-12-10T14:00:00.000Z");
+    expect(slots.at(-1)?.startsAt).toBe("2027-01-05T14:00:00.000Z");
+  });
+
+  it("hides slots that already started before now", async () => {
+    stubMember();
+    mockPrisma.appointment.findMany.mockResolvedValue([]);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await getSlots(app, "day=2026-12-10&employeeId=e1");
+    expect(res.statusCode).toBe(200);
+    // Without an injected clock every slot of that past day is already over.
+    expect(res.json().slots).toEqual([]);
+  });
+
+  it("keeps only slots starting after the given now", async () => {
+    stubMember();
+    mockPrisma.appointment.findMany.mockResolvedValue([]);
+    const result = await listFreeSlots({
+      businessId: "b1",
+      day: "2026-12-10",
+      employeeId: "e1",
+      config: templateConfig("beauty_salon", "Europe/Kyiv"),
+      now: new Date("2026-12-10T09:00:00.000Z"), // 11:00 Kyiv: 09:00-11:00 slots are over
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.value).toHaveLength(26);
+    expect(result.value[0].startsAt).toBe("2026-12-10T09:15:00.000Z");
+    expect(result.value.at(-1)?.startsAt).toBe("2026-12-10T15:30:00.000Z");
   });
 
   it("404s for a service from another business", async () => {

@@ -541,6 +541,7 @@ export async function listFreeSlots(input: {
   employeeId?: unknown;
   serviceId?: unknown;
   config?: unknown;
+  now?: Date;
 }): Promise<ServiceResult<Awaited<ReturnType<typeof computeFreeSlots>>>> {
   const { businessId } = input;
   const day = typeof input.day === "string" ? input.day : "";
@@ -577,12 +578,14 @@ export async function listFreeSlots(input: {
         },
       })
     : [];
+  // Slots that already started (or belong to a past day) are not bookable.
+  const now = input.now ?? new Date();
   const slots = computeFreeSlots({
     day,
     workingHours: getWorkingIntervals(config, day),
     busy,
     durationMinutes,
     timeZone: config.timezone,
-  });
+  }).filter((slot) => new Date(slot.startsAt).getTime() > now.getTime());
   return { ok: true, value: slots };
 }

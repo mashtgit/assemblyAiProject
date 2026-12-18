@@ -28,7 +28,14 @@ function errorText(error: unknown): string {
 export default function AppointmentsTab({ business }: { business: Business }) {
   const timeZone = business.config.timezone;
   const schedule = business.config.schedule;
-  const today = dayKey(new Date().toISOString(), timeZone);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  const today = dayKey(new Date(nowMs).toISOString(), timeZone);
+
+  // Re-evaluate the clock every 30s so expired slots disappear without a refetch.
+  useEffect(() => {
+    const timer = setInterval(() => setNowMs(Date.now()), 30_000);
+    return () => clearInterval(timer);
+  }, []);
   const [vehiclesEnabled, setVehiclesEnabled] = useState(false);
   const initialStatus = business.config.statuses.find((status) => status.kind === "active")?.key
     ?? business.config.statuses[0]?.key ?? "";
@@ -67,6 +74,10 @@ export default function AppointmentsTab({ business }: { business: Business }) {
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (selectedSlot && new Date(selectedSlot.startsAt).getTime() <= nowMs) setSelectedSlot(null);
+  }, [nowMs, selectedSlot]);
 
   useEffect(() => {
     let active = true;
@@ -270,6 +281,7 @@ export default function AppointmentsTab({ business }: { business: Business }) {
     ? Math.round((new Date(selectedSlot.endsAt).getTime() - new Date(selectedSlot.startsAt).getTime()) / 60_000)
     : 0;
   const movingLocked = Boolean(moving);
+  const visibleSlots = slots.filter((slot) => new Date(slot.startsAt).getTime() > nowMs);
 
   return (
     <div className="space-y-6">
@@ -373,10 +385,10 @@ export default function AppointmentsTab({ business }: { business: Business }) {
             )}
             {slotsLoading && <p className="mt-1 text-sm text-slate-400">Loading free slots...</p>}
             {slotsError && <p className="mt-1 text-sm text-red-700">{slotsError}</p>}
-            {slotsLoaded && !slotsError && slots.length === 0 && <p className="mt-1 text-sm text-slate-400">No free slots on this day</p>}
-            {slotsLoaded && slots.length > 0 && (
+            {slotsLoaded && !slotsError && visibleSlots.length === 0 && <p className="mt-1 text-sm text-slate-400">No free slots on this day</p>}
+            {slotsLoaded && visibleSlots.length > 0 && (
               <div role="group" aria-label="Time slots" className="mt-2 flex flex-wrap gap-2">
-                {slots.map((slot) => {
+                {visibleSlots.map((slot) => {
                   const label = `${formatSlotLabel(slot.startsAt, timeZone)}–${formatSlotLabel(slot.endsAt, timeZone)}`;
                   const active = selectedSlot?.startsAt === slot.startsAt;
                   return (
@@ -460,7 +472,7 @@ export default function AppointmentsTab({ business }: { business: Business }) {
                         {business.config.statuses.map((item) => {
                           // The visit outcome cannot be recorded before the appointment starts.
                           const notStarted = item.kind === "completed"
-                            && new Date(appointment.startsAt).getTime() > Date.now();
+                            && new Date(appointment.startsAt).getTime() > nowMs;
                           return (
                             <option
                               key={item.key}
@@ -473,12 +485,12 @@ export default function AppointmentsTab({ business }: { business: Business }) {
                           );
                         })}
                       </select>
-                      {statusKind(appointment.status) === "active" && new Date(appointment.endsAt).getTime() <= Date.now() && (
+                      {statusKind(appointment.status) === "active" && new Date(appointment.endsAt).getTime() <= nowMs && (
                         <span className="mt-1 block text-xs text-amber-700">Awaiting outcome</span>
                       )}
                     </td>
                     <td className="flex gap-1 py-3">
-                      {statusKind(appointment.status) === "cancelled" && new Date(appointment.startsAt).getTime() > Date.now() && (
+                      {statusKind(appointment.status) === "cancelled" && new Date(appointment.startsAt).getTime() > nowMs && (
                         <Button type="button" size="sm" variant="secondary" disabled={busyId !== null} aria-label={`Reopen appointment for ${contactName(appointment.contactId)}`} onClick={() => void reopen(appointment)}>Reopen</Button>
                       )}
                       <Button type="button" size="sm" variant="secondary" disabled={busyId !== null} aria-label={`Move appointment for ${contactName(appointment.contactId)}`} onClick={() => startMove(appointment)}>Move</Button>

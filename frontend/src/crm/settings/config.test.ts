@@ -113,22 +113,28 @@ describe("validateConfig (settings module)", () => {
     });
   });
 
-  it("rejects an inverted closed-date range", () => {
+  it("rejects any of the removed legacy closed-date range entries", () => {
     const config = validConfig();
-    config.schedule.closedDates = [{ dateFrom: "2026-12-10", dateTo: "2026-12-01" }];
+    config.schedule.closedDates = [{ dateFrom: "2026-12-10", dateTo: "2026-12-01" } as never];
     expect(validateConfig(config)).toContainEqual({
       field: "closedDates",
-      message: "dateTo must be on or after dateFrom",
+      message: "Use YYYY-MM-DD for closed dates",
     });
   });
 
   it("rejects a malformed closed date", () => {
     const config = validConfig();
-    config.schedule.closedDates = [{ dateFrom: "2026-12-31", dateTo: "2026-13-01" }];
+    config.schedule.closedDates = [{ date: "2026-13-01" }];
     expect(validateConfig(config)).toContainEqual({
       field: "closedDates",
       message: "Use YYYY-MM-DD for closed dates",
     });
+  });
+
+  it("accepts concrete closed dates with an optional note", () => {
+    const config = validConfig();
+    config.schedule.closedDates = [{ date: "2026-12-31", note: "NYE" }, { date: "2027-01-01" }];
+    expect(validateConfig(config)).toEqual([]);
   });
 
   it("accepts a config without the removed legacy modules field", () => {

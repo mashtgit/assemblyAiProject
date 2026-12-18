@@ -56,8 +56,8 @@ function validateConfigShape(raw: unknown, requireTimezone: boolean): ConfigErro
     return { error: "invalid working hours", code: "invalid_working_hours", field: "workingHours" };
   }
   for (const entry of closedDates) {
-    const { dateFrom, dateTo, note } = (entry ?? {}) as { dateFrom?: unknown; dateTo?: unknown; note?: unknown };
-    if (!isLocalDate(dateFrom) || !isLocalDate(dateTo) || (dateTo as string) < (dateFrom as string)) {
+    const { date, note } = (entry ?? {}) as { date?: unknown; note?: unknown };
+    if (!isLocalDate(date)) {
       return { error: "invalid closed dates", code: "invalid_closed_dates", field: "closedDates" };
     }
     if (note !== undefined && typeof note !== "string") {

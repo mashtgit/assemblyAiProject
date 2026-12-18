@@ -4,7 +4,7 @@ import { Button } from "../../../theme";
 import { crmApi } from "../../api";
 import { validateConfig } from "../../config";
 import TimezonePicker from "../TimezonePicker";
-import type { Business, BusinessConfig, BusinessStatus, ClosedDate, DayHours, StatusKind, Weekday } from "../../types";
+import type { Business, BusinessConfig, BusinessStatus, DayHours, StatusKind, Weekday } from "../../types";
 
 const WEEKDAYS: { key: Weekday; label: string }[] = [
   { key: "mon", label: "Monday" },
@@ -50,6 +50,26 @@ function todayLocal(): string {
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 }
 
+function pad2(value: number): string {
+  return String(value).padStart(2, "0");
+}
+
+/** Day cells for one month ("YYYY-MM"), Monday-first; null pads the leading gap. */
+function monthDays(month: string): (string | null)[] {
+  const [year, mon] = month.split("-").map(Number);
+  const startsOn = (new Date(Date.UTC(year, mon - 1, 1)).getUTCDay() + 6) % 7;
+  const count = new Date(Date.UTC(year, mon, 0)).getUTCDate();
+  const cells: (string | null)[] = Array(startsOn).fill(null);
+  for (let day = 1; day <= count; day += 1) cells.push(`${year}-${pad2(mon)}-${pad2(day)}`);
+  return cells;
+}
+
+function shiftMonth(month: string, delta: number): string {
+  const [year, mon] = month.split("-").map(Number);
+  const date = new Date(Date.UTC(year, mon - 1 + delta, 1));
+  return `${date.getUTCFullYear()}-${pad2(date.getUTCMonth() + 1)}`;
+}
+
 export default function ParamsTab({ business, onUpdated }: {
   business: Business;
   onUpdated: (business: Business) => void;
@@ -59,8 +79,7 @@ export default function ParamsTab({ business, onUpdated }: {
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
   const [appointmentsWarning, setAppointmentsWarning] = useState("");
-  const [addingClosed, setAddingClosed] = useState(false);
-  const [draftClosed, setDraftClosed] = useState<ClosedDate>({ dateFrom: "", dateTo: "", note: "" });
+  const [month, setMonth] = useState(() => todayLocal().slice(0, 7));
   const [showPast, setShowPast] = useState(false);
 
   useEffect(() => {
@@ -68,7 +87,7 @@ export default function ParamsTab({ business, onUpdated }: {
     setError("");
     setSaved(false);
     setAppointmentsWarning("");
-    setAddingClosed(false);
+    setMonth(todayLocal().slice(0, 7));
   }, [business.id]);
 
   function change(next: BusinessConfig) {
@@ -112,15 +131,25 @@ export default function ParamsTab({ business, onUpdated }: {
     setSchedule({ dayOverrides });
   }
 
-  function addClosedDate() {
-    if (!draftClosed.dateFrom || !draftClosed.dateTo) return;
-    setSchedule({ closedDates: [...config.schedule.closedDates, { ...draftClosed, note: draftClosed.note || undefined }] });
-    setDraftClosed({ dateFrom: "", dateTo: "", note: "" });
-    setAddingClosed(false);
+  function toggleClosedDate(date: string) {
+    const exists = config.schedule.closedDates.some((entry) => entry.date === date);
+    setSchedule({
+      closedDates: exists
+        ? config.schedule.closedDates.filter((entry) => entry.date !== date)
+        : [...config.schedule.closedDates, { date }],
+    });
   }
 
-  function removeClosedDate(index: number) {
-    setSchedule({ closedDates: config.schedule.closedDates.filter((_, i) => i !== index) });
+  function setClosedNote(date: string, note: string) {
+    setSchedule({
+      closedDates: config.schedule.closedDates.map((entry) =>
+        entry.date === date ? { date, ...(note ? { note } : {}) } : entry,
+      ),
+    });
+  }
+
+  function removeClosedDate(date: string) {
+    setSchedule({ closedDates: config.schedule.closedDates.filter((entry) => entry.date !== date) });
   }
 
   async function save(e: FormEvent) {
@@ -137,11 +166,11 @@ export default function ParamsTab({ business, onUpdated }: {
     try {
       if (!appointmentsWarning) {
         // Only dates added in this session are checked; pre-existing ones were confirmed before.
-        const known = new Set(business.config.schedule.closedDates.map((d) => `${d.dateFrom}|${d.dateTo}`));
-        const added = config.schedule.closedDates.filter((d) => !known.has(`${d.dateFrom}|${d.dateTo}`));
+        const known = new Set(business.config.schedule.closedDates.map((d) => d.date));
+        const added = config.schedule.closedDates.filter((d) => !known.has(d.date));
         let count = 0;
         for (const entry of added) {
-          const result = await crmApi.listAppointments(business.id, { from: entry.dateFrom, to: entry.dateTo });
+          const result = await crmApi.listAppointments(business.id, { from: entry.date, to: entry.date });
           count += result.appointments.length;
         }
         if (count > 0) {
@@ -164,9 +193,10 @@ export default function ParamsTab({ business, onUpdated }: {
   const schedule = config.schedule;
   const timezoneChanged = config.timezone !== business.config.timezone;
   const today = todayLocal();
-  const closedWithIndex = schedule.closedDates
-    .map((entry, index) => ({ entry, index }))
-    .filter(({ entry }) => showPast || entry.dateTo >= today);
+  const selected = new Set(schedule.closedDates.map((entry) => entry.date));
+  const closedDates = [...schedule.closedDates]
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .filter((entry) => showPast || entry.date >= today);
 
   return (
     <form onSubmit={save} className="space-y-6 rounded-xl border border-slate-200 bg-white p-5">
@@ -329,62 +359,63 @@ export default function ParamsTab({ business, onUpdated }: {
       <section>
         <div className="mb-3 flex items-center justify-between">
           <h2 className="font-semibold">Closed dates</h2>
-          <div className="flex items-center gap-3">
-            <label className="flex items-center gap-1 text-sm text-slate-500">
-              <input type="checkbox" checked={showPast} onChange={(e) => setShowPast(e.target.checked)} />
-              Show past
-            </label>
-            <Button type="button" size="sm" variant="secondary" onClick={() => setAddingClosed((v) => !v)}>
-              {addingClosed ? "Cancel" : "+ Add"}
-            </Button>
+          <label className="flex items-center gap-1 text-sm text-slate-500">
+            <input type="checkbox" checked={showPast} onChange={(e) => setShowPast(e.target.checked)} />
+            Show past
+          </label>
+        </div>
+        <p className="mb-2 text-xs text-slate-500">
+          Click days to select them. The business does not work on the selected dates.
+        </p>
+        <div className="max-w-md rounded-lg border border-slate-200 p-3">
+          <div className="mb-2 flex items-center justify-between">
+            <Button type="button" size="sm" variant="ghost" aria-label="Previous month" onClick={() => setMonth(shiftMonth(month, -1))}>‹</Button>
+            <p className="text-sm font-medium">{month}</p>
+            <Button type="button" size="sm" variant="ghost" aria-label="Next month" onClick={() => setMonth(shiftMonth(month, 1))}>›</Button>
+          </div>
+          <div className="grid grid-cols-7 gap-1 text-center">
+            {WEEKDAYS.map(({ key, label }) => (
+              <span key={key} className="text-xs text-slate-400">{label.slice(0, 3)}</span>
+            ))}
+            {monthDays(month).map((date, index) => (date ? (
+              <button
+                key={date}
+                type="button"
+                aria-label={date}
+                aria-pressed={selected.has(date)}
+                onClick={() => toggleClosedDate(date)}
+                className={`rounded-md py-1 text-sm ${
+                  selected.has(date) ? "bg-primary text-white" : "text-slate-700 hover:bg-slate-100"
+                }`}
+              >
+                {Number(date.slice(-2))}
+              </button>
+            ) : (
+              <span key={`empty-${index}`} />
+            )))}
           </div>
         </div>
 
-        {addingClosed && (
-          <div className="mb-3 grid gap-2 rounded-lg bg-slate-50 p-3 sm:grid-cols-[1fr_1fr_1fr_auto]">
-            <label className="text-sm">Closed from
-              <input
-                type="date"
-                value={draftClosed.dateFrom}
-                onChange={(e) => setDraftClosed({ ...draftClosed, dateFrom: e.target.value })}
-                className={inputClass}
-              />
-            </label>
-            <label className="text-sm">Closed to
-              <input
-                type="date"
-                value={draftClosed.dateTo}
-                onChange={(e) => setDraftClosed({ ...draftClosed, dateTo: e.target.value })}
-                className={inputClass}
-              />
-            </label>
-            <label className="text-sm">Note
+        {closedDates.length === 0 && <p className="mt-3 text-sm text-slate-400">No closed dates</p>}
+        <ul className="mt-3 space-y-2">
+          {closedDates.map((entry) => (
+            <li key={entry.date} className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-2 text-sm">
+              <span className="w-28 shrink-0">{entry.date}</span>
               <input
                 type="text"
                 maxLength={100}
-                value={draftClosed.note ?? ""}
-                onChange={(e) => setDraftClosed({ ...draftClosed, note: e.target.value })}
+                aria-label={`Note for ${entry.date}`}
+                placeholder="Note"
+                value={entry.note ?? ""}
+                onChange={(e) => setClosedNote(entry.date, e.target.value)}
                 className={inputClass}
               />
-            </label>
-            <Button type="button" size="sm" onClick={addClosedDate}>Add</Button>
-          </div>
-        )}
-
-        {closedWithIndex.length === 0 && <p className="text-sm text-slate-400">No closed dates</p>}
-        <ul className="space-y-2">
-          {closedWithIndex.map(({ entry, index }) => (
-            <li key={`${entry.dateFrom}-${entry.dateTo}-${index}`} className="flex items-center justify-between rounded-lg border border-slate-200 px-3 py-2 text-sm">
-              <span>
-                {entry.dateFrom} – {entry.dateTo}
-                {entry.note ? <span className="text-slate-500"> · {entry.note}</span> : null}
-              </span>
               <Button
                 type="button"
                 size="sm"
                 variant="ghost"
-                aria-label={`Remove closed dates ${entry.dateFrom}`}
-                onClick={() => removeClosedDate(index)}
+                aria-label={`Remove closed date ${entry.date}`}
+                onClick={() => removeClosedDate(entry.date)}
               >
                 <Trash2 className="h-4 w-4" aria-hidden="true" />
               </Button>

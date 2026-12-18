@@ -18,12 +18,14 @@ describe("getWorkingIntervals", () => {
     expect(getWorkingIntervals(config(), "2026-12-20")).toEqual([]);
   });
 
-  it("returns nothing inside a closed-date range, including its edges", () => {
+  it("returns nothing on a closed date and keeps neighbouring days open", () => {
     const cfg = config();
-    cfg.schedule.closedDates = [{ dateFrom: "2026-01-01", dateTo: "2026-01-08" }];
+    cfg.schedule.closedDates = [{ date: "2026-01-01" }, { date: "2026-01-08" }];
     expect(getWorkingIntervals(cfg, "2026-01-01")).toEqual([]);
     expect(getWorkingIntervals(cfg, "2026-01-08")).toEqual([]);
-    // Days just outside the range keep their normal hours (2025-12-31 = Wed, 2026-01-09 = Fri).
+    // Not a range anymore: the day between two closed dates stays open (2026-01-02 = Fri).
+    expect(getWorkingIntervals(cfg, "2026-01-02")).toEqual([{ start: "09:00", end: "18:00" }]);
+    // Days just outside the closed dates keep their normal hours (2025-12-31 = Wed, 2026-01-09 = Fri).
     expect(getWorkingIntervals(cfg, "2025-12-31")).toEqual([{ start: "09:00", end: "18:00" }]);
     expect(getWorkingIntervals(cfg, "2026-01-09")).toEqual([{ start: "09:00", end: "18:00" }]);
   });
@@ -63,6 +65,30 @@ describe("normalizeConfig", () => {
     });
     expect(normalized.timezone).toBe("Europe/Kyiv");
     expect("workingHours" in normalized).toBe(false);
+  });
+
+  it("expands legacy closed-date ranges into individual dates", () => {
+    const cfg = config();
+    const withLegacy = {
+      ...cfg,
+      schedule: {
+        ...cfg.schedule,
+        closedDates: [{ dateFrom: "2026-01-01", dateTo: "2026-01-03", note: "New Year" }],
+      },
+    };
+    const normalized = normalizeConfig(withLegacy as unknown as Record<string, unknown>);
+    expect(normalized.schedule.closedDates).toEqual([
+      { date: "2026-01-01", note: "New Year" },
+      { date: "2026-01-02", note: "New Year" },
+      { date: "2026-01-03", note: "New Year" },
+    ]);
+  });
+
+  it("leaves already-individual closed dates untouched", () => {
+    const cfg = config();
+    cfg.schedule.closedDates = [{ date: "2026-12-31", note: "NYE" }];
+    const normalized = normalizeConfig(cfg as unknown as Record<string, unknown>);
+    expect(normalized.schedule.closedDates).toEqual([{ date: "2026-12-31", note: "NYE" }]);
   });
 
   it("keeps only the first range when a legacy day has several", () => {

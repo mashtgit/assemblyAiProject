@@ -84,6 +84,44 @@ describe("ParamsTab working hours", () => {
     expect(list?.querySelectorAll("option").length ?? 0).toBeGreaterThan(0);
   });
 
+  // Next month's days, so they are never filtered out as past dates.
+  function nextMonthDay(day: number): string {
+    const now = new Date();
+    const date = new Date(now.getFullYear(), now.getMonth() + 1, day);
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+  }
+
+  it("marks specific numbers in the calendar as closed with no range inputs", () => {
+    renderTab();
+    expect(screen.queryByLabelText(/Closed from|Closed to/)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Next month" }));
+    const day = nextMonthDay(15);
+    const button = screen.getByRole("button", { name: day });
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-pressed")).toBe("true");
+    expect(screen.getByLabelText(`Remove closed date ${day}`)).toBeTruthy();
+    fireEvent.click(button);
+    expect(button.getAttribute("aria-pressed")).toBe("false");
+    expect(screen.queryByLabelText(`Remove closed date ${day}`)).toBeNull();
+  });
+
+  it("can select several numbers at once and saves all of them", async () => {
+    mocked.updateConfig.mockResolvedValue({ business });
+    mocked.listAppointments.mockResolvedValue({ appointments: [] });
+    renderTab();
+    fireEvent.click(screen.getByRole("button", { name: "Next month" }));
+    const days = [nextMonthDay(10), nextMonthDay(15), nextMonthDay(20)];
+    for (const day of days) fireEvent.click(screen.getByRole("button", { name: day }));
+    for (const day of days) {
+      expect(screen.getByRole("button", { name: day }).getAttribute("aria-pressed")).toBe("true");
+    }
+    fireEvent.click(screen.getByRole("button", { name: "Save configuration" }));
+    await waitFor(() => expect(mocked.updateConfig).toHaveBeenCalled());
+    const saved = mocked.updateConfig.mock.calls[0][1] as BusinessConfig;
+    expect(saved.schedule.closedDates.map((entry) => entry.date).sort()).toEqual([...days].sort());
+  });
+
   // jsdom + the full IANA datalist makes DOM queries slow under parallel load.
   it("warns about existing appointments on a new closed date before saving", { timeout: 15000 }, async () => {
     mocked.updateConfig.mockResolvedValue({ business });
@@ -91,17 +129,14 @@ describe("ParamsTab working hours", () => {
       appointments: [{ id: "a1" }, { id: "a2" }, { id: "a3" }],
     });
     renderTab();
-
-    fireEvent.click(screen.getByRole("button", { name: "+ Add" }));
-    fireEvent.change(screen.getByLabelText("Closed from"), { target: { value: "2026-12-24" } });
-    fireEvent.change(screen.getByLabelText("Closed to"), { target: { value: "2026-12-26" } });
-    fireEvent.click(screen.getByRole("button", { name: "Add" }));
-    expect(screen.getByText("2026-12-24 – 2026-12-26")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Next month" }));
+    const day = nextMonthDay(15);
+    fireEvent.click(screen.getByRole("button", { name: day }));
 
     fireEvent.click(screen.getByRole("button", { name: "Save configuration" }));
     expect(await screen.findByText("3 appointments on these dates")).toBeTruthy();
     expect(mocked.updateConfig).not.toHaveBeenCalled();
-    expect(mocked.listAppointments).toHaveBeenCalledWith("b1", { from: "2026-12-24", to: "2026-12-26" });
+    expect(mocked.listAppointments).toHaveBeenCalledWith("b1", { from: day, to: day });
 
     // Confirming the warning saves without further prompts.
     fireEvent.click(screen.getByRole("button", { name: "Save configuration" }));

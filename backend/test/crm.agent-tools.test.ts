@@ -280,7 +280,7 @@ describe("executeCrmTool - trusted scope and delegation", () => {
 describe("executeCrmTool - get_business_hours", () => {
   it("reports a closed date as closed with no intervals", async () => {
     const config = templateConfig("beauty_salon", "UTC");
-    config.schedule.closedDates = [{ dateFrom: "2026-01-01", dateTo: "2026-01-01", note: "New Year" }];
+    config.schedule.closedDates = [{ date: "2026-01-01", note: "New Year" }];
     mockPrisma.business.findUnique.mockResolvedValue({ ...businessRow, config });
     const result = await executeCrmTool(ctx, { tool: "get_business_hours", input: { date: "2026-01-01" } });
     expect(result).toEqual({

@@ -222,7 +222,7 @@ describe("PUT /api/businesses/:businessId/appointments/:id", () => {
 
   it("400s a reschedule onto a closed date", async () => {
     const config = templateConfig("beauty_salon", "Europe/Kyiv");
-    config.schedule.closedDates = [{ dateFrom: "2026-01-01", dateTo: "2026-01-08" }];
+    config.schedule.closedDates = [{ date: "2026-01-02" }];
     stubMember();
     mockPrisma.businessMember.findFirst.mockResolvedValue(membership(config));
     const app = await buildApp();

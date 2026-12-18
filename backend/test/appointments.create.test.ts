@@ -222,13 +222,13 @@ describe("POST /api/businesses/:businessId/appointments", () => {
 
   it("400s a booking on a closed date", async () => {
     const config = templateConfig("beauty_salon", "Europe/Kyiv");
-    config.schedule.closedDates = [{ dateFrom: "2026-01-01", dateTo: "2026-01-08", note: "New Year" }];
+    config.schedule.closedDates = [{ date: "2026-01-02", note: "New Year" }];
     stubMember();
     mockPrisma.businessMember.findFirst.mockResolvedValue(membership(config));
     const app = await buildApp();
     apps.push(app);
     const res = await post(app, body({
-      startsAt: "2026-01-02T10:00:00.000Z", // 12:00 Kyiv, inside the closed range
+      startsAt: "2026-01-02T10:00:00.000Z", // 12:00 Kyiv, on the closed date
       endsAt: "2026-01-02T11:00:00.000Z",
     }));
     expect(res.statusCode).toBe(400);

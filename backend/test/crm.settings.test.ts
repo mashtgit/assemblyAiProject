@@ -97,9 +97,9 @@ describe("validateConfig", () => {
     });
   });
 
-  it("rejects an inverted closed-date range", () => {
+  it("rejects any of the removed legacy closed-date range entries", () => {
     const config = validConfig();
-    config.schedule.closedDates = [{ dateFrom: "2026-12-10", dateTo: "2026-12-01" }];
+    config.schedule.closedDates = [{ dateFrom: "2026-12-10", dateTo: "2026-12-01" } as never];
     expect(validateConfig(config)).toMatchObject({
       code: "invalid_closed_dates",
       field: "closedDates",
@@ -108,11 +108,17 @@ describe("validateConfig", () => {
 
   it("rejects a malformed closed date", () => {
     const config = validConfig();
-    config.schedule.closedDates = [{ dateFrom: "2026-12-31", dateTo: "2026-13-01" }];
+    config.schedule.closedDates = [{ date: "2026-13-01" }];
     expect(validateConfig(config)).toMatchObject({
       code: "invalid_closed_dates",
       field: "closedDates",
     });
+  });
+
+  it("accepts concrete closed dates with an optional note", () => {
+    const config = validConfig();
+    config.schedule.closedDates = [{ date: "2026-12-31", note: "NYE" }, { date: "2027-01-01" }];
+    expect(validateConfig(config)).toBeNull();
   });
 
   it("rejects a day override that ends before it starts", () => {

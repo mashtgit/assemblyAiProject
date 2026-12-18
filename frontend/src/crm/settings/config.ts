@@ -106,10 +106,8 @@ export function validateConfig(config: BusinessConfig): ConfigValidationError[] 
     errors.push({ field: "closedDates", message: "Missing closed dates" });
   } else {
     for (const entry of schedule.closedDates) {
-      if (!validLocalDate(entry.dateFrom) || !validLocalDate(entry.dateTo)) {
+      if (!validLocalDate(entry.date)) {
         errors.push({ field: "closedDates", message: "Use YYYY-MM-DD for closed dates" });
-      } else if (entry.dateTo < entry.dateFrom) {
-        errors.push({ field: "closedDates", message: "dateTo must be on or after dateFrom" });
       }
     }
   }

@@ -6,6 +6,7 @@ import { api } from "../../lib/api";
 // for the saved payload). Unchecked = not granted (deny-by-default).
 const CRM_TOOL_NAMES = [
   "get_business",
+  "get_business_hours",
   "list_contacts",
   "create_contact",
   "list_services",

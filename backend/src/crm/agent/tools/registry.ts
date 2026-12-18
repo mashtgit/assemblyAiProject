@@ -2,6 +2,7 @@ import type { ModuleAction, ModuleKey } from "../../services/authorization.js";
 
 export const CRM_TOOL_NAMES = [
   "get_business",
+  "get_business_hours",
   "list_contacts",
   "create_contact",
   "list_services",
@@ -18,6 +19,7 @@ export type CrmToolName = (typeof CRM_TOOL_NAMES)[number];
 /** Tool -> module gate. `get_business` has no module gate; its scope still comes from the trusted context. */
 export const CRM_TOOL_MODULES: Record<CrmToolName, ModuleKey | null> = {
   get_business: null,
+  get_business_hours: null,
   list_contacts: "contacts",
   create_contact: "contacts",
   list_services: "services",
@@ -31,6 +33,7 @@ export const CRM_TOOL_MODULES: Record<CrmToolName, ModuleKey | null> = {
 
 export const CRM_TOOL_ACTIONS: Record<CrmToolName, ModuleAction> = {
   get_business: "read",
+  get_business_hours: "read",
   list_contacts: "read",
   create_contact: "write",
   list_services: "read",

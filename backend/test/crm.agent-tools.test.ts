@@ -277,6 +277,68 @@ describe("executeCrmTool - trusted scope and delegation", () => {
   });
 });
 
+describe("executeCrmTool - get_business_hours", () => {
+  it("reports a closed date as closed with no intervals", async () => {
+    const config = templateConfig("beauty_salon", "UTC");
+    config.schedule.closedDates = [{ dateFrom: "2026-01-01", dateTo: "2026-01-01", note: "New Year" }];
+    mockPrisma.business.findUnique.mockResolvedValue({ ...businessRow, config });
+    const result = await executeCrmTool(ctx, { tool: "get_business_hours", input: { date: "2026-01-01" } });
+    expect(result).toEqual({
+      ok: true,
+      data: {
+        timezone: "UTC",
+        days: [{ date: "2026-01-01", weekday: "thu", closed: true, intervals: [] }],
+      },
+    });
+  });
+
+  it("returns open intervals for a working day", async () => {
+    const result = await executeCrmTool(ctx, { tool: "get_business_hours", input: { date: "2026-12-18" } });
+    expect(result).toEqual({
+      ok: true,
+      data: {
+        timezone: "UTC",
+        days: [{ date: "2026-12-18", weekday: "fri", closed: false, intervals: [{ start: "09:00", end: "18:00" }] }],
+      },
+    });
+  });
+
+  it("honours a per-day override inside a date range", async () => {
+    const result = await executeCrmTool(ctx, {
+      tool: "get_business_hours",
+      input: { from: "2026-12-18", to: "2026-12-19" },
+    });
+    expect(result).toEqual({
+      ok: true,
+      data: {
+        timezone: "UTC",
+        days: [
+          { date: "2026-12-18", weekday: "fri", closed: false, intervals: [{ start: "09:00", end: "18:00" }] },
+          { date: "2026-12-19", weekday: "sat", closed: false, intervals: [{ start: "10:00", end: "15:00" }] },
+        ],
+      },
+    });
+  });
+
+  it("returns seven days starting from today in the business timezone when no dates are given", async () => {
+    const result = await executeCrmTool(ctx, { tool: "get_business_hours", input: {} });
+    const days = (result.data as { days: { date: string }[] }).days;
+    expect(days).toHaveLength(7);
+    expect(new Set(days.map((day) => day.date)).size).toBe(7);
+  });
+
+  it("denies the tool when it is not granted", async () => {
+    mockPrisma.agentPermission.findUnique.mockResolvedValue(null);
+    const result = await executeCrmTool(ctx, { tool: "get_business_hours", input: { date: "2026-12-18" } });
+    expect(result).toEqual({ ok: false, error: "not_granted" });
+  });
+
+  it("treats an unregistered tool name as unknown", async () => {
+    const result = await executeCrmTool(ctx, { tool: "get_business_hours_extra" as never, input: {} });
+    expect(result).toEqual({ ok: false, error: "unknown_tool" });
+  });
+});
+
 describe("executeCrmTool - audit trail", () => {
   it("logs a denied execution", async () => {
     mockPrisma.agentPermission.findUnique.mockResolvedValue(null);

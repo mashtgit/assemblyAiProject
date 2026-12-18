@@ -57,7 +57,7 @@ export function getWorkingIntervals(config: BusinessConfig, date: string): DayRa
   return [{ start: openTime, end: closeTime }];
 }
 
-function weekdayOf(date: string): Weekday {
+export function weekdayOf(date: string): Weekday {
   const names = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
   const [year, month, day] = date.split("-").map(Number);
   return names[new Date(Date.UTC(year, month - 1, day)).getUTCDay()];

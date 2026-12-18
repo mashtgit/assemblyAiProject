@@ -10,6 +10,8 @@ import {
 } from "../../services/appointments.js";
 import { createContact } from "../../services/contacts.js";
 import { IdempotencyConflictError, withIdempotency } from "../../services/idempotency.js";
+import { getWorkingIntervals, normalizeConfig, weekdayOf } from "../../services/schedule.js";
+import { isLocalDate } from "../../settings/validators.js";
 import type { ServiceError } from "../../services/service-result.js";
 import { ModuleAccessDenied, requireModuleAccess } from "../../services/policy.js";
 import { CRM_TOOL_ACTIONS, CRM_TOOL_MODULES, isCrmTool, type CrmToolName } from "./registry.js";
@@ -41,6 +43,29 @@ function parseDateInput(raw: unknown): Date | null {
 
 function strOrNull(raw: unknown): string | null {
   return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+}
+
+// shortcut: get_business_hours range answers are capped at 62 days; raise the cap if callers need longer spans.
+const MAX_HOURS_RANGE_DAYS = 62;
+
+function addDays(date: string, days: number): string {
+  const [year, month, day] = date.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
+}
+
+function localDateIn(now: Date, timeZone: string): string {
+  try {
+    const parts = new Intl.DateTimeFormat("en-GB", {
+      timeZone,
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+    }).formatToParts(now);
+    const get = (type: string) => parts.find((part) => part.type === type)?.value ?? "";
+    return `${get("year")}-${get("month")}-${get("day")}`;
+  } catch {
+    return now.toISOString().slice(0, 10);
+  }
 }
 
 /**
@@ -167,6 +192,40 @@ async function dispatch(
       const business = await prisma.business.findUnique({ where: { id: businessId } });
       if (!business) return deny("not_found");
       return { ok: true, data: { business: { id: business.id, name: business.name, industry: business.industry } } };
+    }
+
+    case "get_business_hours": {
+      const business = await prisma.business.findUnique({ where: { id: businessId } });
+      if (!business) return deny("not_found");
+      const config = normalizeConfig(business.config as Record<string, unknown>);
+      const date = strOrNull(input.date);
+      const from = strOrNull(input.from);
+      const to = strOrNull(input.to);
+      let dates: string[];
+      if (date) {
+        if (!isLocalDate(date)) return deny("invalid_date");
+        dates = [date];
+      } else if (from || to) {
+        if (!isLocalDate(from) || !isLocalDate(to) || to < from) return deny("invalid_date");
+        dates = [];
+        for (let day = from; day <= to; day = addDays(day, 1)) {
+          if (dates.length >= MAX_HOURS_RANGE_DAYS) return deny("invalid_range");
+          dates.push(day);
+        }
+      } else {
+        const start = localDateIn(new Date(), config.timezone);
+        dates = Array.from({ length: 7 }, (_, index) => addDays(start, index));
+      }
+      return {
+        ok: true,
+        data: {
+          timezone: config.timezone,
+          days: dates.map((day) => {
+            const intervals = getWorkingIntervals(config, day);
+            return { date: day, weekday: weekdayOf(day), closed: intervals.length === 0, intervals };
+          }),
+        },
+      };
     }
 
     case "list_contacts": {

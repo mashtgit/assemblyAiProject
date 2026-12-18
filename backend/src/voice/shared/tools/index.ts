@@ -30,6 +30,13 @@ function crmTool(name: string, description: string, properties: Record<string, u
 
 export const CRM_TOOL_SCHEMAS = [
   crmTool("get_business", "Get basic information about the business the caller is speaking with.", {}),
+  crmTool("get_business_hours",
+    "Get business working hours and closed dates; use it to answer questions like are you open on Jan 1?",
+    {
+      date: { type: "string", description: "Single local day in YYYY-MM-DD format" },
+      from: { type: "string", description: "Start of a local date range in YYYY-MM-DD format" },
+      to: { type: "string", description: "End of a local date range in YYYY-MM-DD format" },
+    }),
   crmTool("list_contacts", "Search or list known contacts (clients) of the business.", {
     q: { type: "string", description: "Optional search text matched against contact name or phone" },
   }),

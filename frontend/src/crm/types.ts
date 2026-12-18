@@ -6,7 +6,9 @@ export type {
   StatusKind,
   BusinessStatus,
   Weekday,
-  DayRange,
+  DayHours,
+  ClosedDate,
+  Schedule,
   BusinessConfig,
 } from "./settings/types";
 

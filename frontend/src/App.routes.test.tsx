@@ -41,14 +41,11 @@ vi.mock("./lib/api", async (importOriginal) => {
 const config: BusinessConfig = {
   timezone: "Europe/Kyiv",
   statuses: [{ key: "booked", label: "Booked", kind: "active" }],
-  workingHours: {
-    mon: [{ start: "09:00", end: "18:00" }],
-    tue: [{ start: "09:00", end: "18:00" }],
-    wed: [{ start: "09:00", end: "18:00" }],
-    thu: [{ start: "09:00", end: "18:00" }],
-    fri: [{ start: "09:00", end: "18:00" }],
-    sat: [],
-    sun: [],
+  schedule: {
+    daysOff: ["sat", "sun"],
+    hours: { openTime: "09:00", closeTime: "18:00" },
+    dayOverrides: {},
+    closedDates: [],
   },
 };
 

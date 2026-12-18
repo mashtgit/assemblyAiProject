@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { Button } from "../../theme";
+import TimezonePicker from "../components/TimezonePicker";
 import { crmApi, INDUSTRY_KEYS, industryLabel, type PublishedTemplate } from "../api";
 import type { IndustryKey } from "../types";
 
@@ -22,7 +23,7 @@ export default function CreateBusiness() {
   const [name, setName] = useState("");
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState(false);
-  const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const [timezone, setTimezone] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
 
   useEffect(() => {
     if (step !== "template") return;
@@ -137,7 +138,7 @@ export default function CreateBusiness() {
       {step === "details" && (
         <form onSubmit={(e) => { e.preventDefault(); setStep("review"); }} className="rounded-xl border border-slate-200 bg-white p-5">
           <h2 className="font-semibold mb-4">Details</h2>
-          <label className="block text-sm font-medium mb-1" htmlFor="new-business-name">Name</label>
+          <label htmlFor="new-business-name" className="block text-sm font-medium mb-1">Name</label>
           <input
             id="new-business-name"
             required
@@ -145,7 +146,14 @@ export default function CreateBusiness() {
             onChange={(e) => setName(e.target.value)}
             className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm mb-4"
           />
-          <p className="text-sm text-slate-500">Timezone: {timezone}</p>
+          <label htmlFor="new-business-timezone" className="block text-sm font-medium mb-1">Timezone</label>
+          <TimezonePicker
+            id="new-business-timezone"
+            value={timezone}
+            onChange={setTimezone}
+            className="w-full px-3 py-2 rounded-lg border border-slate-200 bg-white text-sm"
+          />
+          <p className="mt-1 mb-4 text-xs text-slate-500">detected from your browser — confirm or change</p>
           <div className="mt-4 flex gap-2">
             <Button size="sm" variant="secondary" onClick={() => setStep("template")} type="button">Back</Button>
             <Button size="sm" type="submit" disabled={!name.trim()}>Continue</Button>

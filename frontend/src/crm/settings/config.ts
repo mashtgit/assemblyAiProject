@@ -1,4 +1,4 @@
-import type { BusinessConfig, StatusKind, Weekday } from "./types";
+import type { BusinessConfig, DayHours, StatusKind, Weekday } from "./types";
 
 export type ConfigValidationError = { field: string; message: string };
 
@@ -6,6 +6,7 @@ const WEEKDAYS: Weekday[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 const STATUS_KINDS: StatusKind[] = ["active", "completed", "cancelled"];
 const STATUS_KEY = /^[a-z][a-z0-9_]*$/;
 const HHMM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const LOCAL_DATE = /^\d{4}-\d{2}-\d{2}$/;
 
 function validTimezone(timezone: string): boolean {
   try {
@@ -13,6 +14,37 @@ function validTimezone(timezone: string): boolean {
     return true;
   } catch {
     return false;
+  }
+}
+
+function validLocalDate(value: string): boolean {
+  if (!LOCAL_DATE.test(value)) return false;
+  const [year, month, day] = value.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day;
+}
+
+function validateDayHours(hours: DayHours | undefined, errors: ConfigValidationError[]): void {
+  const invalid = (message: string) => errors.push({ field: "workingHours", message });
+  if (!hours || typeof hours.openTime !== "string" || typeof hours.closeTime !== "string") {
+    invalid("Missing working hours");
+    return;
+  }
+  if (!HHMM.test(hours.openTime) || !HHMM.test(hours.closeTime)) {
+    invalid("Use HH:MM for working hours");
+    return;
+  }
+  if (hours.closeTime <= hours.openTime) {
+    invalid("Close must be after open");
+    return;
+  }
+  const { breakStart, breakEnd } = hours;
+  const hasBreak = breakStart !== undefined && breakStart !== null;
+  const hasBreakEnd = breakEnd !== undefined && breakEnd !== null;
+  if (hasBreak !== hasBreakEnd
+    || (hasBreak && (!HHMM.test(breakStart!) || !HHMM.test(breakEnd!)
+      || !(breakStart! > hours.openTime) || !(breakEnd! < hours.closeTime) || !(breakEnd! > breakStart!)))) {
+    invalid("Break must be inside the working hours");
   }
 }
 
@@ -42,17 +74,42 @@ export function validateConfig(config: BusinessConfig): ConfigValidationError[] 
     }
   }
 
-  for (const day of WEEKDAYS) {
-    const ranges = config.workingHours?.[day];
-    if (!Array.isArray(ranges)) {
-      errors.push({ field: "workingHours", message: `Missing working hours for ${day}` });
-      continue;
+  const schedule = config.schedule;
+  if (!schedule || typeof schedule !== "object") {
+    errors.push({ field: "workingHours", message: "Missing schedule" });
+    return errors;
+  }
+
+  if (!Array.isArray(schedule.daysOff)) {
+    errors.push({ field: "workingHours", message: "Missing schedule" });
+  } else {
+    for (const day of schedule.daysOff) {
+      if (!WEEKDAYS.includes(day)) {
+        errors.push({ field: "workingHours", message: `Unknown weekday: ${day}` });
+      }
     }
-    for (const range of ranges) {
-      if (!HHMM.test(range.start) || !HHMM.test(range.end)) {
-        errors.push({ field: "workingHours", message: `Use HH:MM for ${day} working hours` });
-      } else if (range.end <= range.start) {
-        errors.push({ field: "workingHours", message: `End must be after start for ${day}` });
+  }
+
+  validateDayHours(schedule.hours, errors);
+
+  if (schedule.dayOverrides && typeof schedule.dayOverrides === "object") {
+    for (const [day, hours] of Object.entries(schedule.dayOverrides)) {
+      if (!WEEKDAYS.includes(day as Weekday)) {
+        errors.push({ field: "workingHours", message: `Unknown weekday: ${day}` });
+      } else {
+        validateDayHours(hours, errors);
+      }
+    }
+  }
+
+  if (!Array.isArray(schedule.closedDates)) {
+    errors.push({ field: "closedDates", message: "Missing closed dates" });
+  } else {
+    for (const entry of schedule.closedDates) {
+      if (!validLocalDate(entry.dateFrom) || !validLocalDate(entry.dateTo)) {
+        errors.push({ field: "closedDates", message: "Use YYYY-MM-DD for closed dates" });
+      } else if (entry.dateTo < entry.dateFrom) {
+        errors.push({ field: "closedDates", message: "dateTo must be on or after dateFrom" });
       }
     }
   }

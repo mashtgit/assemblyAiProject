@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { validateConfig } from "./config";
-import type { BusinessConfig, StatusKind } from "./types";
+import type { BusinessConfig, StatusKind, Weekday } from "./types";
 
 function validConfig(): BusinessConfig {
   return {
@@ -9,14 +9,11 @@ function validConfig(): BusinessConfig {
       { key: "booked", label: "Booked", kind: "active" },
       { key: "done", label: "Done", kind: "completed" },
     ],
-    workingHours: {
-      mon: [{ start: "09:00", end: "18:00" }],
-      tue: [{ start: "09:00", end: "18:00" }],
-      wed: [{ start: "09:00", end: "18:00" }],
-      thu: [{ start: "09:00", end: "18:00" }],
-      fri: [{ start: "09:00", end: "18:00" }],
-      sat: [],
-      sun: [],
+    schedule: {
+      daysOff: ["sat", "sun"],
+      hours: { openTime: "09:00", closeTime: "18:00" },
+      dayOverrides: {},
+      closedDates: [],
     },
   };
 }
@@ -62,30 +59,75 @@ describe("validateConfig (settings module)", () => {
     });
   });
 
-  it("rejects missing working hours for a weekday", () => {
+  it("rejects a config without a schedule", () => {
     const config = validConfig();
-    delete (config.workingHours as Partial<typeof config.workingHours>).mon;
+    delete (config as Partial<BusinessConfig>).schedule;
     expect(validateConfig(config)).toContainEqual({
       field: "workingHours",
-      message: "Missing working hours for mon",
+      message: "Missing schedule",
     });
   });
 
-  it("rejects a working-hours range that is not HH:MM", () => {
+  it("rejects working hours that are not HH:MM", () => {
     const config = validConfig();
-    config.workingHours.mon[0].start = "9:00";
+    config.schedule.hours.openTime = "9:00";
     expect(validateConfig(config)).toContainEqual({
       field: "workingHours",
-      message: "Use HH:MM for mon working hours",
+      message: "Use HH:MM for working hours",
     });
   });
 
-  it("rejects a working-hours range whose end is not after its start", () => {
+  it("rejects working hours whose close is not after the open", () => {
     const config = validConfig();
-    config.workingHours.mon[0].end = "09:00";
+    config.schedule.hours.closeTime = "09:00";
     expect(validateConfig(config)).toContainEqual({
       field: "workingHours",
-      message: "End must be after start for mon",
+      message: "Close must be after open",
+    });
+  });
+
+  it("rejects a break outside the working window", () => {
+    const config = validConfig();
+    config.schedule.hours = { openTime: "09:00", closeTime: "18:00", breakStart: "08:00", breakEnd: "09:00" };
+    expect(validateConfig(config)).toContainEqual({
+      field: "workingHours",
+      message: "Break must be inside the working hours",
+    });
+  });
+
+  it("rejects a day override that ends before it starts", () => {
+    const config = validConfig();
+    config.schedule.dayOverrides = { sat: { openTime: "10:00", closeTime: "09:00" } };
+    expect(validateConfig(config)).toContainEqual({
+      field: "workingHours",
+      message: "Close must be after open",
+    });
+  });
+
+  it("rejects an unknown weekday in daysOff", () => {
+    const config = validConfig();
+    config.schedule.daysOff = ["funday" as Weekday];
+    expect(validateConfig(config)).toContainEqual({
+      field: "workingHours",
+      message: "Unknown weekday: funday",
+    });
+  });
+
+  it("rejects an inverted closed-date range", () => {
+    const config = validConfig();
+    config.schedule.closedDates = [{ dateFrom: "2026-12-10", dateTo: "2026-12-01" }];
+    expect(validateConfig(config)).toContainEqual({
+      field: "closedDates",
+      message: "dateTo must be on or after dateFrom",
+    });
+  });
+
+  it("rejects a malformed closed date", () => {
+    const config = validConfig();
+    config.schedule.closedDates = [{ dateFrom: "2026-12-31", dateTo: "2026-13-01" }];
+    expect(validateConfig(config)).toContainEqual({
+      field: "closedDates",
+      message: "Use YYYY-MM-DD for closed dates",
     });
   });
 

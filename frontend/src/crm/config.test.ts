@@ -10,14 +10,11 @@ function validConfig(): BusinessConfig {
       { key: "booked", label: "Booked", kind: "active" },
       { key: "done", label: "Done", kind: "completed" },
     ],
-    workingHours: {
-      mon: [{ start: "09:00", end: "18:00" }],
-      tue: [{ start: "09:00", end: "18:00" }],
-      wed: [{ start: "09:00", end: "18:00" }],
-      thu: [{ start: "09:00", end: "18:00" }],
-      fri: [{ start: "09:00", end: "18:00" }],
-      sat: [],
-      sun: [],
+    schedule: {
+      daysOff: ["sat", "sun"],
+      hours: { openTime: "09:00", closeTime: "18:00" },
+      dayOverrides: {},
+      closedDates: [],
     },
   };
 }
@@ -45,9 +42,9 @@ describe("validateConfig", () => {
     expect(validateConfig(config)).toContainEqual(expect.objectContaining({ field: "statuses" }));
   });
 
-  it("rejects a working-hours range whose end is not after its start", () => {
+  it("rejects working hours whose close is not after the open", () => {
     const config = validConfig();
-    config.workingHours.mon[0].end = "09:00";
+    config.schedule.hours.closeTime = "09:00";
     expect(validateConfig(config)).toContainEqual(expect.objectContaining({ field: "workingHours" }));
   });
 

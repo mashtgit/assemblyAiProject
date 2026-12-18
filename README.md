@@ -47,6 +47,7 @@ assemblyai/
 1. **Auth**: `/login` → Google OAuth → Railway `/auth/google/callback` → upsert User → cookie → redirect `/dashboard`
 2. **Dashboard**: protected routes (`RequireAuth`), сайдбар навигации, `/auth/me` для проверки сессии
 3. **Voice cascade:** Twilio webhook → Media Streams → STT 3.7 → LLM Gateway/custom → TTS → Twilio media. BYO — единственный голосовой путь; откат — `git revert` + redeploy.
+4. **CRM:** `Business` (мультитенант через `BusinessMember`) → настройки (таймзона, часы, закрытые даты, статусы) → запись клиента через календарь и слоты → жизненный цикл статусов и журнал; голосовой агент может работать с CRM через разрешённые инструменты.
 
 ### Голосовая архитектура (текущее состояние)
 
@@ -58,6 +59,26 @@ assemblyai/
 - **Media Stream auth:** TwiML передаёт подписанный ограниченный по времени call-token в `start.customParameters`; WebSocket не принимает аудио без валидного token + `callId` + `agentId`.
 - **Откат:** `git revert` + redeploy; отдельного legacy-движка и kill switch больше нет.
 - **Единственная актуальная справка:** `docs/voice-runtime.md` — runtime-механизмы, security boundaries и verification gate. Архивные планы удалены из репозитория; их полные тексты остаются в истории git (`git log --all -- docs/superpowers/plans/`). Каталог `docs/` не отслеживается git (см. `.gitignore`) — файлы существуют только локально, из свежего клона недоступны; это относится ко всем ссылкам `docs/…` в этом README.
+
+---
+
+## CRM-система
+
+Модуль записи клиентов и ведения клиентской базы для малого бизнеса (beauty salon / auto service). Мультитенант: каждый `Business` доступен участникам через `BusinessMember`; конфиг бизнеса (`Business.config`) хранит таймзону, статусы и расписание.
+
+**Возможности**
+- **Настройки** (`/businesses/:businessId/crm/settings`): IANA-таймзона (все моменты хранятся в UTC, отображаются и трактуются в поясе бизнеса), настраиваемые статусы записей, часы работы (общий диапазон + перерыв + исключения по дням), выходные, закрытые даты (календарь с выбором конкретных дат, а не диапазонов), каталог услуг с длительностью.
+- **Запись на приём** (`/businesses/:businessId/crm/appointments`): контакт → услуга → сотрудник → календарь (прошедшие дни, выходные и закрытые даты недоступны) → слоты с шагом 15 минут из рабочих часов за вычетом занятых записей сотрудника. Длительность берётся из услуги, `endsAt` вычисляется сервером; просроченные слоты скрываются по реальному времени. Перенос — кнопкой **Move** через тот же выбор слота.
+- **Статусы записей** настраиваются с видом `active` / `completed` / `cancelled`: `booked` (active) держит слот; `done` (completed) — только после старта записи; `cancelled` — в любой момент, сразу освобождает слот и до старта записи может быть возвращена (**Reopen**). Момент решения фиксируется (`cancelledAt` / `completedAt`); финальные действия — с подтверждением.
+- **Справочники:** контакты, услуги, сотрудники (привязка к услугам `EmployeeService`), автомобили; для автосервиса — заказ-наряды (`RepairOrder`, опционально ссылаются на запись).
+- **Журнал** (`Activity`) — события звонков и записей со снимком имён; переживает удаление сущностей.
+- **Модули и права:** включение модулей по индустрии, плану и настройке бизнеса (`BusinessModule`).
+- **CRM-инструменты голосового агента:** `get_business`, `get_business_hours`, `list_contacts`, `create_contact`, `list_services`, `list_employees`, `list_slots`, `create_appointment`, `reschedule_appointment`, `cancel_appointment`, `get_vehicle`. Доступ — по персональным grant'ам (`AgentPermission`, deny-by-default), каждый вызов пишется в аудит (`AgentToolExecution`).
+
+**Где в коде**
+- Backend: `backend/src/crm/` — `routes/` (REST `/api/businesses/*`), `services/` (`appointments`, `schedule`, `slots`, `conflict`, `policy`, …), `settings/` (валидаторы конфига, шаблоны индустрий), `agent/tools/`; админка шаблонов — `backend/src/admin/routes/templates.routes.ts`.
+- Frontend: `frontend/src/crm/` — `api.ts`, `types.ts`, `time.ts`/`calendar.ts`, `components/tabs/*`, `pages/{CreateBusiness,MyBusinesses,Workspace}.tsx`.
+- Миграция legacy-конфига расписания: `backend/scripts/migrate-working-hours-config.ts` (опционально; новый код нормализует старые конфиги при чтении).
 
 ---
 
@@ -147,6 +168,7 @@ cd frontend; npm run dev               # :5173 (proxy /auth/* -> localhost:3000)
 - ✅ Google OAuth, Dashboard, Railway backend, Cloudflare Pages.
 - ✅ Twilio webhooks + номера + recording/transcript.
 - ✅ **BYO voice cascade** — единственный голосовой путь; детали — `docs/voice-runtime.md`; откат — `git revert` + redeploy и восстановление БД из бэкапа.
+- ✅ **CRM** — запись клиентов (календарь + слоты), настройки расписания/таймзоны/закрытых дат, статусы записей, журнал, модули, CRM-инструменты агента (см. раздел «CRM-система»).
 
 ---
 

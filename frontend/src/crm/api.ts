@@ -103,7 +103,8 @@ type AppointmentData = {
   vehicleId?: string | null;
   status: string;
   startsAt: string;
-  endsAt: string;
+  // Optional: the server derives it from the service duration when omitted.
+  endsAt?: string;
   note?: string | null;
 };
 
@@ -196,7 +197,7 @@ export const crmApi = {
   deleteAppointment: (businessId: string, id: string) =>
     request<{ ok: true }>(`${businessPath(businessId)}/appointments/${enc(id)}`, { method: "DELETE" }),
 
-  listSlots: (businessId: string, day: string, employeeId: string, serviceId?: string) =>
+  listSlots: (businessId: string, day: string, employeeId?: string, serviceId?: string) =>
     request<{ slots: Slot[] }>(withQuery(`${businessPath(businessId)}/slots`, { day, employeeId, serviceId })),
 
   getJournal: (businessId: string, days?: number) =>

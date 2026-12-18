@@ -36,6 +36,7 @@ const { mockPrisma } = vi.hoisted(() => ({
     industryModule: { findMany: vi.fn() },
     contact: { findFirst: vi.fn(), create: vi.fn() },
     employee: { findFirst: vi.fn() },
+    employeeService: { findUnique: vi.fn() },
     service: { findFirst: vi.fn() },
     vehicle: { findFirst: vi.fn() },
     appointment: { findFirst: vi.fn(), create: vi.fn(), count: vi.fn(), findMany: vi.fn() },
@@ -78,6 +79,7 @@ beforeEach(() => {
   mockPrisma.businessMember.findFirst.mockResolvedValue(membership);
   mockPrisma.contact.findFirst.mockResolvedValue({ id: "c1", name: "Dana" });
   mockPrisma.employee.findFirst.mockResolvedValue({ id: "e1", name: "Mary" });
+  mockPrisma.employeeService.findUnique.mockResolvedValue({ id: "es1" });
   mockPrisma.service.findFirst.mockResolvedValue({ id: "s1", name: "Haircut" });
   mockPrisma.vehicle.findFirst.mockResolvedValue({ id: "v1" });
   mockPrisma.appointment.count.mockResolvedValue(0);

@@ -1,0 +1,198 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { crmApi } from "../../api";
+import { dayKey } from "../../time";
+import type { Appointment, Business, BusinessConfig, Slot } from "../../types";
+import AppointmentsTab from "./AppointmentsTab";
+
+vi.mock("../../api", () => ({
+  crmApi: {
+    listContacts: vi.fn(),
+    listEmployees: vi.fn(),
+    listServices: vi.fn(),
+    listModules: vi.fn(),
+    listVehicles: vi.fn(),
+    listAppointments: vi.fn(),
+    listSlots: vi.fn(),
+    createAppointment: vi.fn(),
+    updateAppointment: vi.fn(),
+    deleteAppointment: vi.fn(),
+  },
+}));
+
+const mocked = crmApi as unknown as Record<string, ReturnType<typeof vi.fn>>;
+
+const TZ = "Europe/Kyiv";
+const today = dayKey(new Date().toISOString(), TZ);
+const slot1: Slot = { startsAt: "2026-12-18T07:00:00.000Z", endsAt: "2026-12-18T08:00:00.000Z" };
+const slot2: Slot = { startsAt: "2026-12-18T09:00:00.000Z", endsAt: "2026-12-18T10:00:00.000Z" };
+
+function makeConfig(schedule: Partial<BusinessConfig["schedule"]> = {}): BusinessConfig {
+  return {
+    timezone: TZ,
+    statuses: [
+      { key: "booked", label: "Booked", kind: "active" },
+      { key: "done", label: "Done", kind: "completed" },
+      { key: "cancelled", label: "Cancelled", kind: "cancelled" },
+    ],
+    schedule: {
+      daysOff: [],
+      hours: { openTime: "09:00", closeTime: "18:00" },
+      dayOverrides: {},
+      closedDates: [],
+      ...schedule,
+    },
+  };
+}
+
+function makeBusiness(config = makeConfig()): Business {
+  return {
+    id: "b1",
+    name: "Alpha Spa",
+    industry: "beauty_salon",
+    config,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+  };
+}
+
+function renderTab(config?: BusinessConfig) {
+  return render(<AppointmentsTab business={makeBusiness(config)} />);
+}
+
+beforeEach(() => {
+  for (const fn of Object.values(mocked)) fn.mockReset();
+  mocked.listContacts.mockResolvedValue({
+    contacts: [{ id: "c1", businessId: "b1", name: "Dana", phone: "+1555", note: null, createdAt: "", updatedAt: "" }],
+  });
+  mocked.listEmployees.mockResolvedValue({
+    employees: [{
+      id: "e1", businessId: "b1", name: "Anna", specialization: null,
+      services: [{ serviceId: "s1" }], createdAt: "", updatedAt: "",
+    }],
+  });
+  mocked.listServices.mockResolvedValue({
+    services: [{ id: "s1", businessId: "b1", name: "Manicure", durationMinutes: 60, createdAt: "", updatedAt: "" }],
+  });
+  mocked.listModules.mockResolvedValue({
+    modules: [{ key: "vehicles", label: "Vehicles", allowed: false, reason: "" }],
+  });
+  mocked.listVehicles.mockResolvedValue({ vehicles: [] });
+  mocked.listAppointments.mockResolvedValue({ appointments: [] });
+  mocked.listSlots.mockResolvedValue({ slots: [slot1, slot2] });
+  mocked.createAppointment.mockResolvedValue({ appointment: { id: "ap1" } });
+  mocked.updateAppointment.mockResolvedValue({ appointment: { id: "ap1" } });
+  mocked.deleteAppointment.mockResolvedValue({ ok: true });
+});
+
+afterEach(() => {
+  cleanup();
+});
+
+function formRegion() {
+  return screen.getByRole("region", { name: /new appointment|reschedule appointment/i });
+}
+
+async function waitForFormReady() {
+  await waitFor(() => expect(screen.queryByText(/Loading contacts/)).toBeNull());
+}
+
+describe("AppointmentsTab slot picker", () => {
+  it("has no manual start/end inputs or status choice and shows the business timezone", async () => {
+    renderTab();
+    const form = formRegion();
+    expect(within(form).queryByLabelText("Appointment starts at")).toBeNull();
+    expect(within(form).queryByLabelText("Appointment ends at")).toBeNull();
+    expect(within(form).queryByLabelText("Free slots")).toBeNull();
+    expect(within(form).queryByLabelText("Status")).toBeNull();
+    await screen.findByRole("button", { name: "09:00–10:00" });
+    expect(screen.getByText(new RegExp(`Times shown in ${TZ}`))).toBeTruthy();
+  });
+
+  it("disables a closed date and shows its note", () => {
+    renderTab(makeConfig({ closedDates: [{ date: today, note: "Christmas" }] }));
+    const day = screen.getByRole("button", { name: today }) as HTMLButtonElement;
+    expect(day.disabled).toBe(true);
+    expect(day.title).toBe("Christmas");
+  });
+
+  it("disables days off and past days", () => {
+    const weekday = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"][new Date(`${today}T00:00:00Z`).getUTCDay()];
+    renderTab(makeConfig({ daysOff: [weekday as BusinessConfig["schedule"]["daysOff"][number]] }));
+    const day = screen.getByRole("button", { name: today }) as HTMLButtonElement;
+    expect(day.disabled).toBe(true);
+    expect(day.title).toBe("Day off");
+    fireEvent.click(screen.getByRole("button", { name: "Previous month" }));
+    const days = screen.getAllByRole("button", { name: /^\d{4}-\d{2}-\d{2}$/ }) as HTMLButtonElement[];
+    expect(days.length).toBeGreaterThan(27);
+    expect(days.every((button) => button.disabled)).toBe(true);
+    expect(days.some((button) => button.title === "Past day")).toBe(true);
+  });
+
+  it("fetches business-hours slots without an employee and warns conflicts are not checked", async () => {
+    renderTab();
+    await screen.findByRole("button", { name: "09:00–10:00" });
+    expect(mocked.listSlots).toHaveBeenCalledWith("b1", today, undefined, undefined);
+    expect(screen.getByText(/conflicts are not checked/i)).toBeTruthy();
+  });
+
+  it("creates the appointment from the chosen slot without sending endsAt", async () => {
+    renderTab();
+    await waitForFormReady();
+    const form = formRegion();
+    fireEvent.change(within(form).getByLabelText("Contact"), { target: { value: "c1" } });
+    fireEvent.change(within(form).getByLabelText("Service"), { target: { value: "s1" } });
+    fireEvent.change(within(form).getByLabelText("Employee"), { target: { value: "e1" } });
+    await screen.findByRole("button", { name: "11:00–12:00" });
+    expect(mocked.listSlots).toHaveBeenLastCalledWith("b1", today, "e1", "s1");
+
+    fireEvent.click(screen.getByRole("button", { name: "11:00–12:00" }));
+    fireEvent.click(screen.getByRole("button", { name: "Create appointment" }));
+    await waitFor(() => expect(mocked.createAppointment).toHaveBeenCalled());
+    const payload = mocked.createAppointment.mock.calls[0][1] as Record<string, unknown>;
+    expect(payload).toMatchObject({
+      contactId: "c1",
+      employeeId: "e1",
+      serviceId: "s1",
+      status: "booked",
+      startsAt: slot2.startsAt,
+    });
+    expect(payload).not.toHaveProperty("endsAt");
+  });
+
+  it("shows a friendly message on slot_taken and refreshes the slots", async () => {
+    renderTab();
+    await waitForFormReady();
+    fireEvent.change(within(formRegion()).getByLabelText("Contact"), { target: { value: "c1" } });
+    await screen.findByRole("button", { name: "09:00–10:00" });
+    fireEvent.click(screen.getByRole("button", { name: "09:00–10:00" }));
+    mocked.createAppointment.mockRejectedValue(Object.assign(new Error("HTTP 409: slot taken"), {
+      code: "slot_taken", httpStatus: 409,
+    }));
+    const callsBefore = mocked.listSlots.mock.calls.length;
+    fireEvent.click(screen.getByRole("button", { name: "Create appointment" }));
+    expect(await screen.findByText(/already taken/i)).toBeTruthy();
+    await waitFor(() => expect(mocked.listSlots.mock.calls.length).toBeGreaterThan(callsBefore));
+  });
+
+  it("reschedules an appointment through the same slot picker", async () => {
+    const appointment: Appointment = {
+      id: "ap1", businessId: "b1", contactId: "c1", employeeId: "e1", serviceId: "s1",
+      vehicleId: null, status: "booked", startsAt: slot1.startsAt, endsAt: slot1.endsAt,
+      source: "manual", note: null, createdAt: "", updatedAt: "",
+    };
+    mocked.listAppointments.mockResolvedValue({ appointments: [appointment] });
+    renderTab();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Move appointment for Dana" }));
+    expect(screen.getByRole("heading", { name: "Reschedule appointment" })).toBeTruthy();
+    await waitForFormReady();
+    await screen.findByRole("button", { name: "11:00–12:00" });
+    fireEvent.click(screen.getByRole("button", { name: "11:00–12:00" }));
+    fireEvent.click(screen.getByRole("button", { name: "Move appointment" }));
+    await waitFor(() => expect(mocked.updateAppointment).toHaveBeenCalled());
+    expect(mocked.updateAppointment).toHaveBeenCalledWith("b1", "ap1", { startsAt: slot2.startsAt });
+    expect(mocked.createAppointment).not.toHaveBeenCalled();
+  });
+});

@@ -21,6 +21,7 @@ const { mockPrisma } = vi.hoisted(() => ({
     business: { findUnique: vi.fn() },
     industryModule: { findMany: vi.fn() },
     appointmentStatus: { findMany: vi.fn(), findFirst: vi.fn() },
+    employeeService: { findUnique: vi.fn() },
     appointment: { count: vi.fn(), create: vi.fn(), findMany: vi.fn(), findUnique: vi.fn() },
   },
 }));
@@ -90,6 +91,7 @@ function stubMember() {
     { key: "cancelled", kind: "cancelled", isFinal: true },
   ]);
   mockPrisma.appointment.count.mockResolvedValue(0);
+  mockPrisma.employeeService.findUnique.mockResolvedValue({ id: "es1" });
   mockPrisma.appointment.create.mockImplementation(async ({ data }: { data: unknown }) => ({ id: "ap1", ...(data as object) }));
 }
 
@@ -200,7 +202,7 @@ describe("POST /api/businesses/:businessId/appointments", () => {
       endsAt: "2026-12-13T11:00:00.000Z",
     }));
     expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({ code: "outside_working_hours" });
+    expect(res.json()).toMatchObject({ code: "day_off" });
     expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
   });
 
@@ -232,8 +234,69 @@ describe("POST /api/businesses/:businessId/appointments", () => {
       endsAt: "2026-01-02T11:00:00.000Z",
     }));
     expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({ code: "outside_working_hours" });
+    expect(res.json()).toMatchObject({ code: "closed_date" });
     expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
+  });
+
+  it("derives endsAt from the service duration when endsAt is omitted", async () => {
+    stubMember();
+    mockPrisma.service.findFirst.mockResolvedValue({ id: "s1", durationMinutes: 90 });
+    const app = await buildApp();
+    apps.push(app);
+    const payload = body({ serviceId: "s1" });
+    delete (payload as { endsAt?: string }).endsAt;
+    const res = await post(app, payload);
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.appointment.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        startsAt: new Date(startsAt),
+        endsAt: new Date("2026-12-10T11:30:00.000Z"),
+        serviceId: "s1",
+      }),
+    });
+  });
+
+  it("defaults endsAt to 30 minutes when neither endsAt nor service is given", async () => {
+    stubMember();
+    const app = await buildApp();
+    apps.push(app);
+    const payload = body();
+    delete (payload as { endsAt?: string }).endsAt;
+    const res = await post(app, payload);
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.appointment.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({
+        startsAt: new Date(startsAt),
+        endsAt: new Date("2026-12-10T10:30:00.000Z"),
+      }),
+    });
+  });
+
+  it("400s when the employee does not provide the selected service", async () => {
+    stubMember();
+    mockPrisma.employeeService.findUnique.mockResolvedValue(null);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await post(app, body({ serviceId: "s1" }));
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({
+      error: "employee does not provide this service",
+      code: "employee_not_eligible",
+      field: "employeeId",
+    });
+    expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
+  });
+
+  it("accepts the booking when the employee provides the service", async () => {
+    stubMember();
+    mockPrisma.employeeService.findUnique.mockResolvedValue({ id: "es1" });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await post(app, body({ serviceId: "s1" }));
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.employeeService.findUnique).toHaveBeenCalledWith({
+      where: { businessId_employeeId_serviceId: { businessId: "b1", employeeId: "e1", serviceId: "s1" } },
+    });
   });
 
   it("409s on a conflicting slot and creates when free", async () => {
@@ -385,14 +448,14 @@ describe("GET /api/businesses/:businessId/slots", () => {
     expect(mockPrisma.appointment.findMany).not.toHaveBeenCalled();
   });
 
-  it("400s when employeeId is missing or empty", async () => {
+  it("returns business-hours slots without conflict filtering when employeeId is missing", async () => {
     stubMember();
     const app = await buildApp();
     apps.push(app);
     for (const query of ["day=2026-12-10", "day=2026-12-10&employeeId="]) {
       const res = await getSlots(app, query);
-      expect(res.statusCode).toBe(400);
-      expect(res.json()).toMatchObject({ code: "employee_required", field: "employeeId" });
+      expect(res.statusCode).toBe(200);
+      expect(res.json().slots).toHaveLength(35);
     }
     expect(mockPrisma.appointment.findMany).not.toHaveBeenCalled();
   });

@@ -21,6 +21,7 @@ const { mockPrisma } = vi.hoisted(() => ({
     business: { findUnique: vi.fn() },
     industryModule: { findMany: vi.fn() },
     appointmentStatus: { findMany: vi.fn(), findFirst: vi.fn() },
+    employeeService: { findUnique: vi.fn() },
     appointment: {
       count: vi.fn(), create: vi.fn(), findMany: vi.fn(),
       findUnique: vi.fn(), update: vi.fn(), delete: vi.fn(),
@@ -86,6 +87,7 @@ function stubMember() {
   mockPrisma.businessMember.findFirst.mockResolvedValue(membership());
   mockPrisma.appointment.findUnique.mockResolvedValue(existing());
   mockPrisma.appointment.count.mockResolvedValue(0);
+  mockPrisma.employeeService.findUnique.mockResolvedValue({ id: "es1" });
   mockPrisma.appointment.update.mockImplementation(async ({ data }: { data: unknown }) => ({ id: "ap1", ...(data as object) }));
   mockPrisma.appointment.delete.mockResolvedValue({ id: "ap1" });
   mockPrisma.appointment.findMany.mockResolvedValue([existing()]);
@@ -231,7 +233,36 @@ describe("PUT /api/businesses/:businessId/appointments/:id", () => {
       startsAt: "2026-01-02T10:00:00.000Z", endsAt: "2026-01-02T11:00:00.000Z",
     });
     expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({ code: "outside_working_hours" });
+    expect(res.json()).toMatchObject({ code: "closed_date" });
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+  });
+
+  it("keeps the current duration when only startsAt is moved", async () => {
+    stubMember();
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { startsAt: movedStartsAt });
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.appointment.update).toHaveBeenCalledWith({
+      where: { id: "ap1", businessId: "b1" },
+      data: { startsAt: new Date(movedStartsAt), endsAt: new Date(movedEndsAt) },
+    });
+  });
+
+  it("400s with employee_not_eligible when the new employee does not provide the service", async () => {
+    stubMember();
+    mockPrisma.appointment.findUnique.mockResolvedValue(existing({ serviceId: "s1" }));
+    mockPrisma.employee.findFirst.mockResolvedValue({ id: "e2" });
+    mockPrisma.employeeService.findUnique.mockResolvedValue(null);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { employeeId: "e2" });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({
+      error: "employee does not provide this service",
+      code: "employee_not_eligible",
+      field: "employeeId",
+    });
     expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
   });
 

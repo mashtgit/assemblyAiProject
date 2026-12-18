@@ -1,7 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../../db/client.js";
 import { addDays, computeFreeSlots, zonedWallToUtc } from "./slots.js";
-import { getWorkingIntervals, normalizeConfig } from "./schedule.js";
+import { getWorkingIntervals, normalizeConfig, weekdayOf } from "./schedule.js";
 import { findConflict } from "./conflict.js";
 import { activeStatusKeys, type BusinessConfig } from "../templates/index.js";
 import { recordActivity } from "./activity.js";
@@ -56,8 +56,21 @@ async function loadAllowedStatuses(businessId: string): Promise<Map<string, bool
   return result;
 }
 
-/** Wall-clock check in the business timezone; ranges never span midnight (validators reject end <= start). */
-function withinWorkingHours(config: BusinessConfig, startsAt: Date, endsAt: Date): boolean {
+const DEFAULT_DURATION_MINUTES = 30;
+
+const SCHEDULE_ERRORS = {
+  day_off: "business is closed on this day",
+  closed_date: "business is closed on this date",
+  outside_working_hours: "outside working hours",
+} as const;
+type ScheduleViolation = keyof typeof SCHEDULE_ERRORS;
+
+/**
+ * Wall-clock check in the business timezone; ranges never span midnight
+ * (validators reject end <= start). Returns the specific reason so the UI can
+ * tell a closed date apart from ordinary out-of-hours times.
+ */
+function scheduleViolation(config: BusinessConfig, startsAt: Date, endsAt: Date): ScheduleViolation | null {
   const partsOf = (d: Date) => new Intl.DateTimeFormat("en-CA", {
     timeZone: config.timezone, year: "numeric", month: "2-digit", day: "2-digit",
     hour: "2-digit", minute: "2-digit", hourCycle: "h23",
@@ -69,15 +82,28 @@ function withinWorkingHours(config: BusinessConfig, startsAt: Date, endsAt: Date
   const from = partsOf(startsAt);
   const to = partsOf(endsAt);
   const day = dayOf(from);
-  if (day !== dayOf(to)) return false;
+  if (day !== dayOf(to)) return "outside_working_hours";
+  const schedule = config.schedule;
+  if (schedule.daysOff.includes(weekdayOf(day))) return "day_off";
+  if (schedule.closedDates.some((entry) => entry.date === day)) return "closed_date";
   const minutes = (p: Intl.DateTimeFormatPart[]) => num(p, "hour") * 60 + num(p, "minute");
   const fromMin = minutes(from);
   const toMin = minutes(to);
-  return getWorkingIntervals(config, day).some((interval) => {
+  const fits = getWorkingIntervals(config, day).some((interval) => {
     const [sh, sm] = interval.start.split(":").map(Number);
     const [eh, em] = interval.end.split(":").map(Number);
     return fromMin >= sh * 60 + sm && toMin <= eh * 60 + em;
   });
+  return fits ? null : "outside_working_hours";
+}
+
+/** true when the employee is assigned to the service (either one absent = no restriction). */
+async function employeeOffersService(businessId: string, employeeId: string | null, serviceId: string | null): Promise<boolean> {
+  if (!employeeId || !serviceId) return true;
+  const row = await prisma.employeeService.findUnique({
+    where: { businessId_employeeId_serviceId: { businessId, employeeId, serviceId } },
+  });
+  return row !== null;
 }
 
 /** Route callers pass the membership config; other callers load it by business. */
@@ -167,8 +193,13 @@ export async function createAppointment(input: {
   if (employeeId && !await assertSameBusiness(ctx, "employee", employeeId)) {
     return reject(404, "employee not found", "employee_not_found", "employeeId");
   }
-  if (serviceId && !await assertSameBusiness(ctx, "service", serviceId)) {
-    return reject(404, "service not found", "service_not_found", "serviceId");
+  let serviceDurationMinutes: number | null = null;
+  if (serviceId) {
+    const service = await prisma.service.findFirst({ where: { id: serviceId, businessId } });
+    if (!service) {
+      return reject(404, "service not found", "service_not_found", "serviceId");
+    }
+    serviceDurationMinutes = service.durationMinutes;
   }
   if (vehicleId && !await assertSameBusiness(ctx, "vehicle", vehicleId)) {
     return reject(404, "vehicle not found", "vehicle_not_found", "vehicleId");
@@ -191,13 +222,24 @@ export async function createAppointment(input: {
   }
 
   const startsAt = parseDate(input.startsAt);
-  const endsAt = parseDate(input.endsAt);
+  const hasEndsAt = input.endsAt !== undefined && input.endsAt !== null && input.endsAt !== "";
+  const endsAt = hasEndsAt
+    ? parseDate(input.endsAt)
+    : startsAt
+      ? new Date(startsAt.getTime() + (serviceDurationMinutes || DEFAULT_DURATION_MINUTES) * 60_000)
+      : null;
   if (!startsAt || !endsAt || endsAt <= startsAt) {
     return reject(400, "invalid range", "invalid_range", "startsAt");
   }
   const cfg = await loadScheduleConfig(businessId, input.config);
-  if (cfg && !withinWorkingHours(cfg, startsAt, endsAt)) {
-    return reject(400, "outside working hours", "outside_working_hours", "startsAt");
+  if (cfg) {
+    const violation = scheduleViolation(cfg, startsAt, endsAt);
+    if (violation) {
+      return reject(400, SCHEDULE_ERRORS[violation], violation, "startsAt");
+    }
+  }
+  if (!await employeeOffersService(businessId, employeeId ?? null, serviceId ?? null)) {
+    return reject(400, "employee does not provide this service", "employee_not_eligible", "employeeId");
   }
 
   const note = typeof input.note === "string" ? input.note.trim() || null : null;
@@ -344,6 +386,10 @@ export async function updateAppointment(input: {
     }
     data.endsAt = endsAt;
   }
+  // Moving only the start keeps the booked duration.
+  if (data.startsAt !== undefined && data.endsAt === undefined) {
+    data.endsAt = new Date(data.startsAt.getTime() + (current.endsAt.getTime() - current.startsAt.getTime()));
+  }
   const startsAt = data.startsAt ?? current.startsAt;
   const endsAt = data.endsAt ?? current.endsAt;
   if (endsAt <= startsAt) {
@@ -353,8 +399,18 @@ export async function updateAppointment(input: {
   // appointments that were booked before this rule existed.
   if (data.startsAt !== undefined || data.endsAt !== undefined) {
     const cfg = await loadScheduleConfig(businessId, input.config);
-    if (cfg && !withinWorkingHours(cfg, startsAt, endsAt)) {
-      return reject(400, "outside working hours", "outside_working_hours", "startsAt");
+    if (cfg) {
+      const violation = scheduleViolation(cfg, startsAt, endsAt);
+      if (violation) {
+        return reject(400, SCHEDULE_ERRORS[violation], violation, "startsAt");
+      }
+    }
+  }
+  if (data.employeeId !== undefined || data.serviceId !== undefined) {
+    const pairEmployee = data.employeeId !== undefined ? data.employeeId : current.employeeId;
+    const pairService = data.serviceId !== undefined ? data.serviceId : current.serviceId;
+    if (!await employeeOffersService(businessId, pairEmployee ?? null, pairService ?? null)) {
+      return reject(400, "employee does not provide this service", "employee_not_eligible", "employeeId");
     }
   }
   if ("note" in body) {
@@ -458,10 +514,9 @@ export async function listFreeSlots(input: {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(day) || Number.isNaN(Date.parse(`${day}T00:00:00Z`))) {
     return reject(400, "invalid day", "invalid_day", "day");
   }
+  // No employee = business-hours grid with no conflict filtering (an unassigned
+  // booking never conflicts with anyone, so nothing is subtracted).
   const employeeId = typeof input.employeeId === "string" ? input.employeeId.trim() : "";
-  if (!employeeId) {
-    return reject(400, "employeeId is required", "employee_required", "employeeId");
-  }
 
   const config = (await loadScheduleConfig(businessId, input.config)) as BusinessConfig;
   const serviceId = optionalId(input.serviceId);
@@ -477,16 +532,18 @@ export async function listFreeSlots(input: {
     durationMinutes = service.durationMinutes;
   }
 
-  const busy = await prisma.appointment.findMany({
-    where: {
-      businessId, employeeId,
-      status: { in: activeStatusKeys(config) },
-      startsAt: {
-        gte: zonedWallToUtc(day, "00:00", config.timezone),
-        lt: zonedWallToUtc(addDays(day, 1), "00:00", config.timezone),
-      },
-    },
-  });
+  const busy = employeeId
+    ? await prisma.appointment.findMany({
+        where: {
+          businessId, employeeId,
+          status: { in: activeStatusKeys(config) },
+          startsAt: {
+            gte: zonedWallToUtc(day, "00:00", config.timezone),
+            lt: zonedWallToUtc(addDays(day, 1), "00:00", config.timezone),
+          },
+        },
+      })
+    : [];
   const slots = computeFreeSlots({
     day,
     workingHours: getWorkingIntervals(config, day),

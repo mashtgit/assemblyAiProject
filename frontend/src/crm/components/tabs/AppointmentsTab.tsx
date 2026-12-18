@@ -2,15 +2,31 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Trash2 } from "lucide-react";
 import { Button } from "../../../theme";
 import { crmApi } from "../../api";
+import { monthDays, shiftMonth, weekdayOf } from "../../calendar";
 import { eligibleEmployees } from "../../employee-filter";
-import { formatSlotLabel, zonedDateTimeToIso } from "../../time";
+import { dayKey, formatSlotLabel, zonedDateTimeToIso } from "../../time";
 import type { Appointment, Business, Contact, Employee, Service, Slot, Vehicle } from "../../types";
 
 const inputClass = "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm";
 type AppointmentFilters = { from?: string; to?: string; employeeId?: string; status?: string };
 
+const ERROR_TEXT: Record<string, string> = {
+  slot_taken: "This time slot is already taken. Choose another free slot.",
+  closed_date: "The business is closed on this date.",
+  day_off: "The business is closed on this day of the week.",
+  outside_working_hours: "This time is outside working hours.",
+  employee_not_eligible: "This employee does not provide the selected service.",
+};
+
+function errorText(error: unknown): string {
+  const e = error as Error & { code?: string };
+  return (e.code && ERROR_TEXT[e.code]) || String(e?.message ?? error);
+}
+
 export default function AppointmentsTab({ business }: { business: Business }) {
   const timeZone = business.config.timezone;
+  const schedule = business.config.schedule;
+  const today = dayKey(new Date().toISOString(), timeZone);
   const [vehiclesEnabled, setVehiclesEnabled] = useState(false);
   const initialStatus = business.config.statuses.find((status) => status.kind === "active")?.key
     ?? business.config.statuses[0]?.key ?? "";
@@ -37,19 +53,18 @@ export default function AppointmentsTab({ business }: { business: Business }) {
   const [employeeId, setEmployeeId] = useState("");
   const [serviceId, setServiceId] = useState("");
   const [vehicleId, setVehicleId] = useState("");
-  const [startsAt, setStartsAt] = useState("");
-  const [endsAt, setEndsAt] = useState("");
-  const [status, setStatus] = useState(initialStatus);
+  const [day, setDay] = useState(today);
+  const [month, setMonth] = useState(today.slice(0, 7));
   const [slots, setSlots] = useState<Slot[]>([]);
   const [slotsLoading, setSlotsLoading] = useState(false);
   const [slotsLoaded, setSlotsLoaded] = useState(false);
   const [slotsError, setSlotsError] = useState("");
   const [selectedSlot, setSelectedSlot] = useState<Slot | null>(null);
   const [slotRefresh, setSlotRefresh] = useState(0);
+  const [moving, setMoving] = useState<Appointment | null>(null);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState("");
   const [busyId, setBusyId] = useState<string | null>(null);
-  const slotDay = startsAt.slice(0, 10);
 
   useEffect(() => {
     let active = true;
@@ -96,20 +111,13 @@ export default function AppointmentsTab({ business }: { business: Business }) {
   }, [business.id, filters]);
 
   useEffect(() => {
-    setSelectedSlot(null);
-    if (!employeeId || !/^\d{4}-\d{2}-\d{2}$/.test(slotDay)) {
-      setSlots([]);
-      setSlotsLoading(false);
-      setSlotsLoaded(false);
-      setSlotsError("");
-      return;
-    }
     let active = true;
+    setSelectedSlot(null);
     setSlots([]);
     setSlotsLoading(true);
     setSlotsLoaded(false);
     setSlotsError("");
-    crmApi.listSlots(business.id, slotDay, employeeId, serviceId || undefined)
+    crmApi.listSlots(business.id, day, employeeId || undefined, serviceId || undefined)
       .then((result) => {
         if (!active) return;
         setSlots(result.slots);
@@ -118,7 +126,17 @@ export default function AppointmentsTab({ business }: { business: Business }) {
       .catch((e) => { if (active) setSlotsError(String((e as Error).message)); })
       .finally(() => { if (active) setSlotsLoading(false); });
     return () => { active = false; };
-  }, [business.id, slotDay, employeeId, serviceId, slotRefresh]);
+  }, [business.id, day, employeeId, serviceId, slotRefresh]);
+
+  function resetForm() {
+    setContactId("");
+    setEmployeeId("");
+    setServiceId("");
+    setVehicleId("");
+    setSelectedSlot(null);
+    setMoving(null);
+    setFormError("");
+  }
 
   function applyFilters(e: FormEvent) {
     e.preventDefault();
@@ -135,50 +153,53 @@ export default function AppointmentsTab({ business }: { business: Business }) {
     }
   }
 
-  async function create(e: FormEvent) {
+  async function submit(e: FormEvent) {
     e.preventDefault();
+    if (!selectedSlot) {
+      setFormError("Pick a free time slot");
+      return;
+    }
     setSaving(true);
     setFormError("");
     try {
-      let range = selectedSlot;
-      if (!range) {
-        const startIso = zonedDateTimeToIso(startsAt, timeZone);
-        const endIso = zonedDateTimeToIso(endsAt, timeZone);
-        if (new Date(endIso) <= new Date(startIso)) {
-          setFormError("End must be after start");
-          return;
-        }
-        range = { startsAt: startIso, endsAt: endIso };
+      if (moving) {
+        await crmApi.updateAppointment(business.id, moving.id, { startsAt: selectedSlot.startsAt });
+      } else {
+        await crmApi.createAppointment(business.id, {
+          contactId,
+          employeeId: employeeId || null,
+          serviceId: serviceId || null,
+          vehicleId: vehiclesEnabled ? vehicleId || null : null,
+          status: initialStatus,
+          startsAt: selectedSlot.startsAt,
+        });
       }
-      await crmApi.createAppointment(business.id, {
-        contactId,
-        employeeId: employeeId || null,
-        serviceId: serviceId || null,
-        vehicleId: vehiclesEnabled ? vehicleId || null : null,
-        status,
-        startsAt: range.startsAt,
-        endsAt: range.endsAt,
-      });
-      setContactId("");
-      setEmployeeId("");
-      setServiceId("");
-      setVehicleId("");
-      setStartsAt("");
-      setEndsAt("");
-      setSelectedSlot(null);
-      setStatus(initialStatus);
+      resetForm();
       setFilters((current) => ({ ...current }));
+      setSlotRefresh((value) => value + 1);
     } catch (e) {
       const error = e as Error & { code?: string; httpStatus?: number };
+      setFormError(errorText(error));
       if (error.httpStatus === 409 && error.code === "slot_taken") {
-        setFormError("This time slot is already taken (409 slot_taken). Choose another free slot.");
         setSlotRefresh((value) => value + 1);
-      } else {
-        setFormError(String(error.message));
       }
     } finally {
       setSaving(false);
     }
+  }
+
+  function startMove(appointment: Appointment) {
+    setMoving(appointment);
+    setContactId(appointment.contactId);
+    setEmployeeId(appointment.employeeId ?? "");
+    setServiceId(appointment.serviceId ?? "");
+    setVehicleId(appointment.vehicleId ?? "");
+    const appointmentDay = dayKey(appointment.startsAt, timeZone);
+    setDay(appointmentDay);
+    setMonth(appointmentDay.slice(0, 7));
+    setSelectedSlot(null);
+    setFormError("");
+    document.getElementById("new-appointment-title")?.scrollIntoView?.({ behavior: "smooth" });
   }
 
   async function changeStatus(appointment: Appointment, nextStatus: string) {
@@ -218,29 +239,36 @@ export default function AppointmentsTab({ business }: { business: Business }) {
     const vehicle = vehicles.find((item) => item.id === id);
     return vehicle ? `${vehicle.make} ${vehicle.model}${vehicle.plate ? ` · ${vehicle.plate}` : ""}` : "—";
   };
+  const slotDuration = selectedSlot
+    ? Math.round((new Date(selectedSlot.endsAt).getTime() - new Date(selectedSlot.startsAt).getTime()) / 60_000)
+    : 0;
+  const movingLocked = Boolean(moving);
 
   return (
     <div className="space-y-6">
       <section className="rounded-xl border border-slate-200 bg-white p-5" aria-labelledby="new-appointment-title">
-        <h2 id="new-appointment-title" className="mb-4 font-semibold">New appointment</h2>
+        <h2 id="new-appointment-title" className="mb-4 font-semibold">
+          {moving ? "Reschedule appointment" : "New appointment"}
+        </h2>
         {referenceLoading && <p className="mb-3 text-sm text-slate-400">Loading contacts and staff...</p>}
         {referenceError && <div className="mb-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{referenceError}</div>}
         {formError && <div role="alert" className="mb-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{formError}</div>}
-        <form onSubmit={create} className="grid gap-4 md:grid-cols-2">
+        <form onSubmit={submit} className="grid gap-4 md:grid-cols-2">
           <label className="text-sm font-medium">Contact
-            <select required value={contactId} onChange={(e) => { setContactId(e.target.value); setVehicleId(""); }} className={`${inputClass} mt-1`}>
+            <select disabled={movingLocked} required value={contactId} onChange={(e) => { setContactId(e.target.value); setVehicleId(""); }} className={`${inputClass} mt-1`}>
               <option value="">Select contact</option>
               {contacts.map((contact) => <option key={contact.id} value={contact.id}>{contact.name} · {contact.phone}</option>)}
             </select>
           </label>
           <label className="text-sm font-medium">Employee
-            <select value={employeeId} onChange={(e) => setEmployeeId(e.target.value)} className={`${inputClass} mt-1`}>
+            <select disabled={movingLocked} value={employeeId} onChange={(e) => setEmployeeId(e.target.value)} className={`${inputClass} mt-1`}>
               <option value="">Unassigned</option>
               {eligibleEmployees(employees, serviceId).map((employee) => <option key={employee.id} value={employee.id}>{employee.name}</option>)}
             </select>
           </label>
           <label className="text-sm font-medium">Service
             <select
+              disabled={movingLocked}
               value={serviceId}
               onChange={(e) => {
                 const next = e.target.value;
@@ -252,13 +280,13 @@ export default function AppointmentsTab({ business }: { business: Business }) {
               }}
               className={`${inputClass} mt-1`}
             >
-              <option value="">No service</option>
+              <option value="">No service (30 min)</option>
               {services.map((service) => <option key={service.id} value={service.id}>{service.name} · {service.durationMinutes} min</option>)}
             </select>
           </label>
           {vehiclesEnabled && (
             <label className="text-sm font-medium">Vehicle
-              <select value={vehicleId} onChange={(e) => setVehicleId(e.target.value)} className={`${inputClass} mt-1`}>
+              <select disabled={movingLocked} value={vehicleId} onChange={(e) => setVehicleId(e.target.value)} className={`${inputClass} mt-1`}>
                 <option value="">No vehicle</option>
                 {vehicles.filter((vehicle) => vehicle.contactId === contactId).map((vehicle) => (
                   <option key={vehicle.id} value={vehicle.id}>{vehicle.make} {vehicle.model}{vehicle.plate ? ` · ${vehicle.plate}` : ""}</option>
@@ -266,43 +294,94 @@ export default function AppointmentsTab({ business }: { business: Business }) {
               </select>
             </label>
           )}
-          <label className="text-sm font-medium">Starts at
-            <input aria-label="Appointment starts at" type="datetime-local" step={60} required value={startsAt} onChange={(e) => { setStartsAt(e.target.value); setSelectedSlot(null); }} className={`${inputClass} mt-1`} />
-          </label>
-          <label className="text-sm font-medium">Ends at
-            <input aria-label="Appointment ends at" type="datetime-local" step={60} required={!selectedSlot} value={endsAt} onChange={(e) => { setEndsAt(e.target.value); setSelectedSlot(null); }} className={`${inputClass} mt-1`} />
-          </label>
-          <label className="text-sm font-medium">Status
-            <select required value={status} onChange={(e) => setStatus(e.target.value)} className={`${inputClass} mt-1`}>
-              {business.config.statuses.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
-            </select>
-          </label>
-          {employeeId && /^\d{4}-\d{2}-\d{2}$/.test(slotDay) && (
-            <div className="md:col-span-2">
-              <label className="text-sm font-medium">Free slots
-                <select
-                  aria-label="Free slots"
-                  value={selectedSlot?.startsAt ?? ""}
-                  disabled={slotsLoading || !slotsLoaded || slots.length === 0}
-                  onChange={(e) => { setSelectedSlot(slots.find((slot) => slot.startsAt === e.target.value) ?? null); setFormError(""); }}
-                  className={`${inputClass} mt-1`}
-                >
-                  <option value="">Use manual start/end above</option>
-                  {slots.map((slot) => (
-                    <option key={slot.startsAt} value={slot.startsAt}>
-                      {formatSlotLabel(slot.startsAt, timeZone)}–{formatSlotLabel(slot.endsAt, timeZone)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-              {slotsLoading && <p className="mt-1 text-sm text-slate-400">Loading free slots...</p>}
-              {slotsError && <p className="mt-1 text-sm text-red-700">{slotsError}</p>}
-              {slotsLoaded && !slotsError && slots.length === 0 && <p className="mt-1 text-sm text-slate-400">No free slots for this day and employee</p>}
-              {selectedSlot && <p className="mt-1 text-sm text-green-700">The selected free slot will be used instead of the manual start/end times.</p>}
+
+          <div className="md:col-span-2" role="group" aria-label="Appointment calendar">
+            <p className="mb-2 text-sm font-medium">Date <span className="font-normal text-slate-400">(Times shown in {timeZone})</span></p>
+            <div className="max-w-md rounded-lg border border-slate-200 p-3">
+              <div className="mb-2 flex items-center justify-between">
+                <Button type="button" size="sm" variant="ghost" aria-label="Previous month" onClick={() => setMonth(shiftMonth(month, -1))}>‹</Button>
+                <p className="text-sm font-medium">{month}</p>
+                <Button type="button" size="sm" variant="ghost" aria-label="Next month" onClick={() => setMonth(shiftMonth(month, 1))}>›</Button>
+              </div>
+              <div className="grid grid-cols-7 gap-1 text-center">
+                {["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((label) => (
+                  <span key={label} className="text-xs text-slate-400">{label}</span>
+                ))}
+                {monthDays(month).map((date, index) => {
+                  if (!date) return <span key={`empty-${index}`} />;
+                  const closedEntry = schedule.closedDates.find((entry) => entry.date === date);
+                  const dayOff = schedule.daysOff.includes(weekdayOf(date));
+                  const past = date < today;
+                  const disabled = Boolean(closedEntry) || past || dayOff;
+                  const title = closedEntry ? (closedEntry.note || "Closed") : past ? "Past day" : dayOff ? "Day off" : undefined;
+                  return (
+                    <button
+                      key={date}
+                      type="button"
+                      aria-label={date}
+                      aria-pressed={day === date}
+                      disabled={disabled}
+                      title={title}
+                      onClick={() => setDay(date)}
+                      className={`rounded-md py-1 text-sm ${
+                        day === date
+                          ? "bg-primary text-white"
+                          : disabled
+                            ? "text-slate-300"
+                            : "text-slate-700 hover:bg-slate-100"
+                      }`}
+                    >
+                      {Number(date.slice(-2))}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          )}
+          </div>
+
           <div className="md:col-span-2">
-            <Button type="submit" size="sm" loading={saving} disabled={!referenceLoaded || !contactId || !status}>Create appointment</Button>
+            <p className="text-sm font-medium">Time</p>
+            {!employeeId && (
+              <p className="mt-1 text-xs text-amber-700">No employee selected — conflicts are not checked.</p>
+            )}
+            {slotsLoading && <p className="mt-1 text-sm text-slate-400">Loading free slots...</p>}
+            {slotsError && <p className="mt-1 text-sm text-red-700">{slotsError}</p>}
+            {slotsLoaded && !slotsError && slots.length === 0 && <p className="mt-1 text-sm text-slate-400">No free slots on this day</p>}
+            {slotsLoaded && slots.length > 0 && (
+              <div role="group" aria-label="Time slots" className="mt-2 flex flex-wrap gap-2">
+                {slots.map((slot) => {
+                  const label = `${formatSlotLabel(slot.startsAt, timeZone)}–${formatSlotLabel(slot.endsAt, timeZone)}`;
+                  const active = selectedSlot?.startsAt === slot.startsAt;
+                  return (
+                    <button
+                      key={slot.startsAt}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => { setSelectedSlot(slot); setFormError(""); }}
+                      className={`rounded-lg border px-3 py-1.5 text-sm ${
+                        active ? "border-primary bg-primary text-white" : "border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+            {selectedSlot && (
+              <p className="mt-2 text-sm text-slate-600">
+                Selected: {formatSlotLabel(selectedSlot.startsAt, timeZone)}–{formatSlotLabel(selectedSlot.endsAt, timeZone)} ({slotDuration} min)
+              </p>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2 md:col-span-2">
+            <Button type="submit" size="sm" loading={saving} disabled={!referenceLoaded || !contactId || !selectedSlot}>
+              {moving ? "Move appointment" : "Create appointment"}
+            </Button>
+            {moving && (
+              <Button type="button" size="sm" variant="secondary" onClick={resetForm}>Cancel reschedule</Button>
+            )}
           </div>
         </form>
       </section>
@@ -354,7 +433,10 @@ export default function AppointmentsTab({ business }: { business: Business }) {
                         {business.config.statuses.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
                       </select>
                     </td>
-                    <td className="py-3"><Button type="button" size="sm" variant="ghost" disabled={busyId !== null} aria-label={`Delete appointment for ${contactName(appointment.contactId)}`} onClick={() => void remove(appointment)}><Trash2 className="h-4 w-4" aria-hidden="true" /></Button></td>
+                    <td className="flex gap-1 py-3">
+                      <Button type="button" size="sm" variant="secondary" disabled={busyId !== null} aria-label={`Move appointment for ${contactName(appointment.contactId)}`} onClick={() => startMove(appointment)}>Move</Button>
+                      <Button type="button" size="sm" variant="ghost" disabled={busyId !== null} aria-label={`Delete appointment for ${contactName(appointment.contactId)}`} onClick={() => void remove(appointment)}><Trash2 className="h-4 w-4" aria-hidden="true" /></Button>
+                    </td>
                   </tr>
                 ))}
               </tbody>

@@ -17,6 +17,7 @@ const { mockPrisma } = vi.hoisted(() => ({
     industryModule: { findMany: vi.fn() },
     contact: { findFirst: vi.fn() },
     employee: { findFirst: vi.fn() },
+    employeeService: { findUnique: vi.fn() },
     service: { findFirst: vi.fn() },
     vehicle: { findFirst: vi.fn(), create: vi.fn() },
     appointment: { count: vi.fn(), create: vi.fn(), findMany: vi.fn(), findUnique: vi.fn(), findFirst: vi.fn(), update: vi.fn() },
@@ -70,6 +71,7 @@ function stubRefs() {
   mockPrisma.industryModule.findMany.mockResolvedValue(modules.map((moduleKey) => ({ moduleKey })));
   mockPrisma.contact.findFirst.mockResolvedValue({ id: "c1" });
   mockPrisma.employee.findFirst.mockResolvedValue({ id: "e1" });
+  mockPrisma.employeeService.findUnique.mockResolvedValue({ id: "es1" });
   mockPrisma.service.findFirst.mockResolvedValue({ id: "s1" });
   mockPrisma.vehicle.findFirst.mockResolvedValue({ id: "v1" });
   mockPrisma.appointment.count.mockResolvedValue(0);

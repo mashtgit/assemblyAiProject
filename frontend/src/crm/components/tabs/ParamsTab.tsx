@@ -3,6 +3,8 @@ import { Plus, Trash2 } from "lucide-react";
 import { Button } from "../../../theme";
 import { crmApi } from "../../api";
 import { validateConfig } from "../../config";
+import { monthDays, shiftMonth } from "../../calendar";
+import { dayKey } from "../../time";
 import TimezonePicker from "../TimezonePicker";
 import type { Business, BusinessConfig, BusinessStatus, DayHours, StatusKind, Weekday } from "../../types";
 
@@ -45,29 +47,13 @@ function nowIn(timezone: string): string {
   }
 }
 
-function todayLocal(): string {
-  const now = new Date();
-  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-}
-
-function pad2(value: number): string {
-  return String(value).padStart(2, "0");
-}
-
-/** Day cells for one month ("YYYY-MM"), Monday-first; null pads the leading gap. */
-function monthDays(month: string): (string | null)[] {
-  const [year, mon] = month.split("-").map(Number);
-  const startsOn = (new Date(Date.UTC(year, mon - 1, 1)).getUTCDay() + 6) % 7;
-  const count = new Date(Date.UTC(year, mon, 0)).getUTCDate();
-  const cells: (string | null)[] = Array(startsOn).fill(null);
-  for (let day = 1; day <= count; day += 1) cells.push(`${year}-${pad2(mon)}-${pad2(day)}`);
-  return cells;
-}
-
-function shiftMonth(month: string, delta: number): string {
-  const [year, mon] = month.split("-").map(Number);
-  const date = new Date(Date.UTC(year, mon - 1 + delta, 1));
-  return `${date.getUTCFullYear()}-${pad2(date.getUTCMonth() + 1)}`;
+/** Today's date in the business timezone (falls back to UTC while the field holds an invalid zone). */
+function todayIn(timeZone: string): string {
+  try {
+    return dayKey(new Date().toISOString(), timeZone);
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
 }
 
 export default function ParamsTab({ business, onUpdated }: {
@@ -79,7 +65,7 @@ export default function ParamsTab({ business, onUpdated }: {
   const [error, setError] = useState("");
   const [saved, setSaved] = useState(false);
   const [appointmentsWarning, setAppointmentsWarning] = useState("");
-  const [month, setMonth] = useState(() => todayLocal().slice(0, 7));
+  const [month, setMonth] = useState(() => todayIn(business.config.timezone).slice(0, 7));
   const [showPast, setShowPast] = useState(false);
 
   useEffect(() => {
@@ -87,7 +73,7 @@ export default function ParamsTab({ business, onUpdated }: {
     setError("");
     setSaved(false);
     setAppointmentsWarning("");
-    setMonth(todayLocal().slice(0, 7));
+    setMonth(todayIn(business.config.timezone).slice(0, 7));
   }, [business.id]);
 
   function change(next: BusinessConfig) {
@@ -192,7 +178,7 @@ export default function ParamsTab({ business, onUpdated }: {
 
   const schedule = config.schedule;
   const timezoneChanged = config.timezone !== business.config.timezone;
-  const today = todayLocal();
+  const today = todayIn(config.timezone);
   const selected = new Set(schedule.closedDates.map((entry) => entry.date));
   const closedDates = [...schedule.closedDates]
     .sort((a, b) => a.date.localeCompare(b.date))

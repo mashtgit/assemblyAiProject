@@ -450,6 +450,116 @@ describe("PUT /api/businesses/:businessId/appointments/:id", () => {
     expect(result.error.code).toBe("status_transition_not_allowed");
     expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
   });
+
+  it("rejects marking a future appointment done before it starts", async () => {
+    const futureStart = new Date(Date.now() + 2 * 86_400_000);
+    stubMember();
+    mockPrisma.appointment.findUnique.mockResolvedValue(existing({
+      startsAt: futureStart, endsAt: new Date(futureStart.getTime() + 3_600_000),
+    }));
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { status: "done" });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({
+      error: "cannot complete before the appointment starts",
+      code: "status_not_started",
+      field: "status",
+    });
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+  });
+
+  it("stamps completedAt when marking a started appointment done", async () => {
+    const pastStart = new Date(Date.now() - 2 * 86_400_000);
+    stubMember();
+    mockPrisma.appointment.findUnique.mockResolvedValue(existing({
+      startsAt: pastStart, endsAt: new Date(pastStart.getTime() + 3_600_000),
+    }));
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { status: "done" });
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.appointment.update).toHaveBeenCalledWith({
+      where: { id: "ap1", businessId: "b1" },
+      data: expect.objectContaining({ status: "done", completedAt: expect.any(Date) }),
+    });
+  });
+
+  it("stamps cancelledAt when cancelling an appointment", async () => {
+    const futureStart = new Date(Date.now() + 2 * 86_400_000);
+    stubMember();
+    mockPrisma.appointment.findUnique.mockResolvedValue(existing({
+      startsAt: futureStart, endsAt: new Date(futureStart.getTime() + 3_600_000),
+    }));
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { status: "cancelled" });
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.appointment.update).toHaveBeenCalledWith({
+      where: { id: "ap1", businessId: "b1" },
+      data: expect.objectContaining({ status: "cancelled", cancelledAt: expect.any(Date) }),
+    });
+  });
+
+  it("reopens a cancellation before the slot when the slot is still free", async () => {
+    const futureStart = new Date(Date.now() + 2 * 86_400_000);
+    stubMember();
+    mockPrisma.appointment.findUnique.mockResolvedValue(existing({
+      status: "cancelled", startsAt: futureStart, endsAt: new Date(futureStart.getTime() + 3_600_000),
+    }));
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { status: "booked" });
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.appointment.update).toHaveBeenCalledWith({
+      where: { id: "ap1", businessId: "b1" },
+      data: expect.objectContaining({ status: "booked", cancelledAt: null }),
+    });
+    // Reopening re-takes the slot, so conflicts are checked again (excluding this row).
+    expect(mockPrisma.appointment.count).toHaveBeenCalledWith(
+      expect.objectContaining({ where: expect.objectContaining({ id: { not: "ap1" } }) }),
+    );
+  });
+
+  it("rejects reopening a cancellation after the slot time", async () => {
+    const pastStart = new Date(Date.now() - 2 * 86_400_000);
+    stubMember();
+    mockPrisma.appointment.findUnique.mockResolvedValue(existing({
+      status: "cancelled", startsAt: pastStart, endsAt: new Date(pastStart.getTime() + 3_600_000),
+    }));
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { status: "booked" });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "status_transition_not_allowed", field: "status" });
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+  });
+
+  it("rejects moving a completed appointment to cancelled", async () => {
+    stubMember();
+    mockPrisma.appointment.findUnique.mockResolvedValue(existing({ status: "done" }));
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { status: "cancelled" });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "status_transition_not_allowed" });
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+  });
+
+  it("409s when reopening a cancellation whose slot was taken meanwhile", async () => {
+    const futureStart = new Date(Date.now() + 2 * 86_400_000);
+    stubMember();
+    mockPrisma.appointment.findUnique.mockResolvedValue(existing({
+      status: "cancelled", startsAt: futureStart, endsAt: new Date(futureStart.getTime() + 3_600_000),
+    }));
+    mockPrisma.appointment.count.mockResolvedValue(1);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { status: "booked" });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ code: "slot_taken", field: "startsAt" });
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+  });
 });
 
 describe("cancelAppointment (service)", () => {
@@ -480,7 +590,7 @@ describe("cancelAppointment (service)", () => {
     expect(result.ok).toBe(true);
     expect(mockPrisma.appointment.update).toHaveBeenCalledWith({
       where: { id: "ap1", businessId: "b1" },
-      data: { status: "cancelled" },
+      data: expect.objectContaining({ status: "cancelled", cancelledAt: expect.any(Date) }),
     });
   });
 });

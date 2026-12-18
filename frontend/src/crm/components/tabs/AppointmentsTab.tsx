@@ -16,6 +16,8 @@ const ERROR_TEXT: Record<string, string> = {
   day_off: "The business is closed on this day of the week.",
   outside_working_hours: "This time is outside working hours.",
   employee_not_eligible: "This employee does not provide the selected service.",
+  status_transition_not_allowed: "This appointment cannot change to that status anymore.",
+  status_not_started: "The appointment has not started yet — it can be marked Done only after it starts.",
 };
 
 function errorText(error: unknown): string {
@@ -202,8 +204,20 @@ export default function AppointmentsTab({ business }: { business: Business }) {
     document.getElementById("new-appointment-title")?.scrollIntoView?.({ behavior: "smooth" });
   }
 
+  function statusKind(key: string): string | undefined {
+    return business.config.statuses.find((item) => item.key === key)?.kind;
+  }
+
   async function changeStatus(appointment: Appointment, nextStatus: string) {
     if (nextStatus === appointment.status) return;
+    const target = business.config.statuses.find((item) => item.key === nextStatus);
+    if (target && target.kind !== "active") {
+      const upcoming = new Date(appointment.startsAt).getTime() > Date.now();
+      const message = target.kind === "cancelled" && upcoming
+        ? `Mark as "${target.label}"? The time slot will be freed.`
+        : `Mark as "${target.label}"? This is final and cannot be undone.`;
+      if (!confirm(message)) return;
+    }
     setBusyId(appointment.id);
     setListError("");
     try {
@@ -212,7 +226,20 @@ export default function AppointmentsTab({ business }: { business: Business }) {
         ? current.filter((item) => item.id !== appointment.id)
         : current.map((item) => item.id === appointment.id ? result.appointment : item));
     } catch (e) {
-      setListError(String((e as Error).message));
+      setListError(errorText(e));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function reopen(appointment: Appointment) {
+    setBusyId(appointment.id);
+    setListError("");
+    try {
+      const result = await crmApi.updateAppointment(business.id, appointment.id, { status: initialStatus });
+      setAppointments((current) => current.map((item) => item.id === appointment.id ? result.appointment : item));
+    } catch (e) {
+      setListError(errorText(e));
     } finally {
       setBusyId(null);
     }
@@ -432,8 +459,14 @@ export default function AppointmentsTab({ business }: { business: Business }) {
                         {!business.config.statuses.some((item) => item.key === appointment.status) && <option value={appointment.status}>{appointment.status}</option>}
                         {business.config.statuses.map((item) => <option key={item.key} value={item.key}>{item.label}</option>)}
                       </select>
+                      {statusKind(appointment.status) === "active" && new Date(appointment.endsAt).getTime() <= Date.now() && (
+                        <span className="mt-1 block text-xs text-amber-700">Awaiting outcome</span>
+                      )}
                     </td>
                     <td className="flex gap-1 py-3">
+                      {statusKind(appointment.status) === "cancelled" && new Date(appointment.startsAt).getTime() > Date.now() && (
+                        <Button type="button" size="sm" variant="secondary" disabled={busyId !== null} aria-label={`Reopen appointment for ${contactName(appointment.contactId)}`} onClick={() => void reopen(appointment)}>Reopen</Button>
+                      )}
                       <Button type="button" size="sm" variant="secondary" disabled={busyId !== null} aria-label={`Move appointment for ${contactName(appointment.contactId)}`} onClick={() => startMove(appointment)}>Move</Button>
                       <Button type="button" size="sm" variant="ghost" disabled={busyId !== null} aria-label={`Delete appointment for ${contactName(appointment.contactId)}`} onClick={() => void remove(appointment)}><Trash2 className="h-4 w-4" aria-hidden="true" /></Button>
                     </td>

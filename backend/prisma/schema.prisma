@@ -421,6 +421,8 @@ model Appointment {
   endsAt     DateTime
   source     String    @default("manual") // manual | agent (фаза 2)
   note       String?   @db.Text
+  cancelledAt DateTime?
+  completedAt DateTime?
   createdAt  DateTime  @default(now())
   updatedAt  DateTime  @updatedAt
   business   Business  @relation(fields: [businessId], references: [id], onDelete: Restrict)

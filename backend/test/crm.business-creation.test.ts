@@ -355,7 +355,7 @@ describe("POST /api/businesses (template-based creation)", () => {
     expect(result.ok).toBe(true);
     expect(mockPrisma.appointment.update).toHaveBeenCalledWith({
       where: { id: "ap1", businessId: "b1" },
-      data: { status: "cancelled" },
+      data: expect.objectContaining({ status: "cancelled", cancelledAt: expect.any(Date) }),
     });
   });
 });

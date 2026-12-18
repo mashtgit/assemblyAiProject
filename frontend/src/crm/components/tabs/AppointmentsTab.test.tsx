@@ -81,14 +81,24 @@ beforeEach(() => {
   mocked.listVehicles.mockResolvedValue({ vehicles: [] });
   mocked.listAppointments.mockResolvedValue({ appointments: [] });
   mocked.listSlots.mockResolvedValue({ slots: [slot1, slot2] });
-  mocked.createAppointment.mockResolvedValue({ appointment: { id: "ap1" } });
-  mocked.updateAppointment.mockResolvedValue({ appointment: { id: "ap1" } });
+  mocked.createAppointment.mockResolvedValue({ appointment: appointmentFixture() });
+  mocked.updateAppointment.mockResolvedValue({ appointment: appointmentFixture() });
   mocked.deleteAppointment.mockResolvedValue({ ok: true });
 });
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
 });
+
+function appointmentFixture(overrides: Partial<Appointment> = {}): Appointment {
+  return {
+    id: "ap1", businessId: "b1", contactId: "c1", employeeId: "e1", serviceId: "s1",
+    vehicleId: null, status: "booked", startsAt: slot1.startsAt, endsAt: slot1.endsAt,
+    source: "manual", note: null, createdAt: "", updatedAt: "",
+    ...overrides,
+  };
+}
 
 function formRegion() {
   return screen.getByRole("region", { name: /new appointment|reschedule appointment/i });
@@ -176,13 +186,71 @@ describe("AppointmentsTab slot picker", () => {
     await waitFor(() => expect(mocked.listSlots.mock.calls.length).toBeGreaterThan(callsBefore));
   });
 
+  it("asks for confirmation before closing a booking and respects cancel", async () => {
+    mocked.listAppointments.mockResolvedValue({ appointments: [appointmentFixture()] });
+    const confirmMock = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirmMock);
+    renderTab();
+
+    const select = await screen.findByLabelText("Status for Dana");
+    fireEvent.change(select, { target: { value: "cancelled" } });
+    expect(confirmMock).toHaveBeenCalled();
+    expect(mocked.updateAppointment).not.toHaveBeenCalled();
+    expect((select as HTMLSelectElement).value).toBe("booked");
+
+    confirmMock.mockReturnValue(true);
+    fireEvent.change(select, { target: { value: "cancelled" } });
+    await waitFor(() =>
+      expect(mocked.updateAppointment).toHaveBeenCalledWith("b1", "ap1", { status: "cancelled" }),
+    );
+  });
+
+  it("reopens a cancellation made before the slot time", async () => {
+    const futureStart = new Date(Date.now() + 2 * 86_400_000).toISOString();
+    mocked.listAppointments.mockResolvedValue({
+      appointments: [appointmentFixture({
+        status: "cancelled",
+        startsAt: futureStart,
+        endsAt: new Date(Date.parse(futureStart) + 3_600_000).toISOString(),
+      })],
+    });
+    mocked.updateAppointment.mockResolvedValue({ appointment: appointmentFixture() });
+    renderTab();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Reopen appointment for Dana" }));
+    await waitFor(() =>
+      expect(mocked.updateAppointment).toHaveBeenCalledWith("b1", "ap1", { status: "booked" }),
+    );
+  });
+
+  it("flags a past active appointment as awaiting outcome", async () => {
+    const pastStart = new Date(Date.now() - 2 * 86_400_000).toISOString();
+    mocked.listAppointments.mockResolvedValue({
+      appointments: [appointmentFixture({
+        startsAt: pastStart,
+        endsAt: new Date(Date.parse(pastStart) + 3_600_000).toISOString(),
+      })],
+    });
+    renderTab();
+    expect(await screen.findByText("Awaiting outcome")).toBeTruthy();
+  });
+
+  it("shows a friendly message when a status change is not allowed", async () => {
+    mocked.listAppointments.mockResolvedValue({
+      appointments: [appointmentFixture({ status: "done" })],
+    });
+    mocked.updateAppointment.mockRejectedValue(Object.assign(new Error("HTTP 400: status transition not allowed"), {
+      code: "status_transition_not_allowed", httpStatus: 400,
+    }));
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    renderTab();
+
+    fireEvent.change(await screen.findByLabelText("Status for Dana"), { target: { value: "cancelled" } });
+    expect(await screen.findByText(/cannot change to that status/i)).toBeTruthy();
+  });
+
   it("reschedules an appointment through the same slot picker", async () => {
-    const appointment: Appointment = {
-      id: "ap1", businessId: "b1", contactId: "c1", employeeId: "e1", serviceId: "s1",
-      vehicleId: null, status: "booked", startsAt: slot1.startsAt, endsAt: slot1.endsAt,
-      source: "manual", note: null, createdAt: "", updatedAt: "",
-    };
-    mocked.listAppointments.mockResolvedValue({ appointments: [appointment] });
+    mocked.listAppointments.mockResolvedValue({ appointments: [appointmentFixture()] });
     renderTab();
 
     fireEvent.click(await screen.findByRole("button", { name: "Move appointment for Dana" }));

@@ -35,22 +35,29 @@ function ctxFor(businessId: string, actor: Actor): BusinessContext {
   return { businessId, userId: actor.id, role: actor.kind };
 }
 
-async function loadAllowedStatuses(businessId: string): Promise<Map<string, boolean>> {
+type StatusMeta = { kind: string; isFinal: boolean };
+
+function statusMeta(kind: unknown): StatusMeta {
+  const value = kind === "completed" || kind === "cancelled" ? kind : "active";
+  return { kind: value, isFinal: value !== "active" };
+}
+
+async function loadAllowedStatuses(businessId: string): Promise<Map<string, StatusMeta>> {
   const rows = await prisma.appointmentStatus.findMany({
     where: { businessId },
-    select: { key: true, isFinal: true },
+    select: { key: true, kind: true, isFinal: true },
   });
   if (rows.length > 0) {
-    return new Map(rows.map((r) => [r.key, r.isFinal]));
+    return new Map(rows.map((r) => [r.key, { kind: r.kind, isFinal: r.isFinal }]));
   }
   // Fall back to config.statuses for businesses that haven't migrated
   // their statuses into the AppointmentStatus table yet.
   const config = await loadConfig(businessId, undefined);
   const statuses = (config as { statuses?: { key?: unknown; kind?: unknown }[] } | null)?.statuses;
-  const result = new Map<string, boolean>();
+  const result = new Map<string, StatusMeta>();
   for (const s of statuses ?? []) {
     if (typeof s.key === "string") {
-      result.set(s.key, s.kind === "completed" || s.kind === "cancelled");
+      result.set(s.key, statusMeta(s.kind));
     }
   }
   return result;
@@ -217,7 +224,7 @@ export async function createAppointment(input: {
   if (!allowedStatuses.has(status)) {
     return reject(400, "invalid status", "invalid_status", "status");
   }
-  if (allowedStatuses.get(status)) {
+  if (allowedStatuses.get(status)!.isFinal) {
     return reject(400, "cannot create appointment in final status", "status_transition_not_allowed", "status");
   }
 
@@ -298,8 +305,9 @@ export async function updateAppointment(input: {
   const data: {
     contactId?: string; employeeId?: string | null; serviceId?: string | null;
     vehicleId?: string | null; status?: string; startsAt?: Date; endsAt?: Date;
-    note?: string | null;
+    note?: string | null; cancelledAt?: Date | null; completedAt?: Date | null;
   } = {};
+  let reopening = false;
   if ("contactId" in body) {
     const contactId = typeof body.contactId === "string" ? body.contactId.trim() : "";
     if (!contactId) {
@@ -363,12 +371,37 @@ export async function updateAppointment(input: {
   if ("status" in body) {
     const status = typeof body.status === "string" ? body.status : "";
     const allowedStatuses = await loadAllowedStatuses(businessId);
-    if (!allowedStatuses.has(status)) {
+    const target = allowedStatuses.get(status);
+    if (!target) {
       return reject(400, "invalid status", "invalid_status", "status");
     }
-    // Cannot transition away from a final status.
-    if (allowedStatuses.get(current.status) && status !== current.status) {
-      return reject(400, "status transition not allowed", "status_transition_not_allowed", "status");
+    const currentMeta = allowedStatuses.get(current.status);
+    const now = new Date();
+    const changing = status !== current.status;
+    if (changing && currentMeta?.isFinal) {
+      // A final status is locked, except a cancellation made before the slot:
+      // it may be reopened while the appointment has not started yet.
+      const canReopen = currentMeta.kind === "cancelled" && !target.isFinal && now < current.startsAt;
+      if (!canReopen) {
+        return reject(400, "status transition not allowed", "status_transition_not_allowed", "status");
+      }
+      reopening = true;
+    }
+    // The visit outcome cannot be recorded before the visit starts.
+    if (changing && target.kind === "completed" && now < current.startsAt) {
+      return reject(400, "cannot complete before the appointment starts", "status_not_started", "status");
+    }
+    if (changing) {
+      if (target.kind === "completed") {
+        data.completedAt = now;
+        data.cancelledAt = null;
+      } else if (target.kind === "cancelled") {
+        data.cancelledAt = now;
+        data.completedAt = null;
+      } else {
+        data.cancelledAt = null;
+        data.completedAt = null;
+      }
     }
     data.status = status;
   }
@@ -418,7 +451,7 @@ export async function updateAppointment(input: {
   }
 
   const needsConflictCheck =
-    data.startsAt !== undefined || data.endsAt !== undefined || data.employeeId !== undefined;
+    data.startsAt !== undefined || data.endsAt !== undefined || data.employeeId !== undefined || reopening;
   const effectiveEmployeeId = data.employeeId !== undefined ? data.employeeId : current.employeeId;
   const persist = async (client: Prisma.TransactionClient): Promise<ServiceResult<AppointmentRow>> => {
     if (
@@ -485,7 +518,7 @@ export async function cancelAppointment(input: {
   }
   try {
     const appointment = await db.appointment.update({
-      where: { id, businessId }, data: { status: cancelledKey },
+      where: { id, businessId }, data: { status: cancelledKey, cancelledAt: new Date() },
     });
     await recordActivity({
       businessId, eventType: "appointment.cancelled", actorType: actor.kind, actorId: actor.id,

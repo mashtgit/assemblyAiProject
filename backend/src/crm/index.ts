@@ -6,7 +6,7 @@ import { contactsRoutes } from "./routes/contacts.routes.js";
 import { employeesRoutes } from "./routes/employees.routes.js";
 import { journalRoutes } from "./routes/journal.routes.js";
 import { servicesRoutes } from "./routes/services.routes.js";
-import { vehiclesRoutes } from "./routes/vehicles.routes.js";
+import { vehiclesRoutes } from "./modules/auto/vehicles.routes.js";
 import { repairOrdersRoutes } from "./modules/auto/repair-orders.routes.js";
 
 export const crmRoutes: FastifyPluginAsync<{ config: Config }> = async (app, { config }) => {

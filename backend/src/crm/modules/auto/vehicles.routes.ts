@@ -1,12 +1,12 @@
 import type { FastifyPluginAsync } from "fastify";
-import { authGuard } from "../../auth/middleware.js";
-import type { Config } from "../../config.js";
-import { prisma } from "../../db/client.js";
-import type { Actor } from "../services/authorization.js";
-import { requireMembership, type Membership } from "../services/membership.js";
-import { recordActivity } from "../services/activity.js";
-import { ModuleAccessDenied, requireModuleAccess } from "../services/policy.js";
-import { assertSameBusiness } from "../services/tenant-scope.js";
+import { authGuard } from "../../../auth/middleware.js";
+import type { Config } from "../../../config.js";
+import { prisma } from "../../../db/client.js";
+import type { Actor } from "../../services/authorization.js";
+import { requireMembership, type Membership } from "../../services/membership.js";
+import { recordActivity } from "../../services/activity.js";
+import { ModuleAccessDenied, requireModuleAccess } from "../../services/policy.js";
+import { assertSameBusiness } from "../../services/tenant-scope.js";
 
 // Maps any policy denial to this route's legacy 404 body; other failures still surface as 500.
 async function vehiclesDenied(

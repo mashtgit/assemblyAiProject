@@ -63,18 +63,18 @@ export const INDUSTRY_TEMPLATES: Record<IndustryKey, Omit<BusinessConfig, "timez
   beauty_salon: {
     statuses,
     schedule: {
-      daysOff: ["sun"],
-      hours: { openTime: "09:00", closeTime: "18:00" },
-      dayOverrides: { sat: { openTime: "10:00", closeTime: "15:00" } },
+      daysOff: [],
+      hours: { openTime: "08:00", closeTime: "20:00" },
+      dayOverrides: {},
       closedDates: [],
     },
   },
   auto_service: {
     statuses,
     schedule: {
-      daysOff: ["sun"],
-      hours: { openTime: "08:00", closeTime: "17:00" },
-      dayOverrides: { sat: { openTime: "09:00", closeTime: "13:00" } },
+      daysOff: [],
+      hours: { openTime: "08:00", closeTime: "20:00" },
+      dayOverrides: {},
       closedDates: [],
     },
   },

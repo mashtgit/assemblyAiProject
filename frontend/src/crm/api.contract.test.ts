@@ -52,8 +52,8 @@ async function invokeAll(): Promise<void> {
   await call("listBusinessAgents", () => crmApi.listBusinessAgents("b1"));
   await call("assignAgent", () => crmApi.assignAgent("b1", "a1", true));
   await call("listContacts", () => crmApi.listContacts("b1", "q"));
-  await call("createContact", () => crmApi.createContact("b1", { name: "C", phone: "+1" }));
-  await call("updateContact", () => crmApi.updateContact("b1", "c1", { name: "C" }));
+  await call("createContact", () => crmApi.createContact("b1", { firstName: "C", phone: "+1" }));
+  await call("updateContact", () => crmApi.updateContact("b1", "c1", { firstName: "C" }));
   await call("deleteContact", () => crmApi.deleteContact("b1", "c1"));
   await call("listEmployees", () => crmApi.listEmployees("b1"));
   await call("createEmployee", () => crmApi.createEmployee("b1", { name: "E" }));

@@ -64,7 +64,7 @@ export const INDUSTRY_TEMPLATES: Record<IndustryKey, Omit<BusinessConfig, "timez
     statuses,
     schedule: {
       daysOff: [],
-      hours: { openTime: "", closeTime: "" },
+      hours: { openTime: "09:00", closeTime: "18:00" },
       dayOverrides: {},
       closedDates: [],
     },
@@ -73,7 +73,7 @@ export const INDUSTRY_TEMPLATES: Record<IndustryKey, Omit<BusinessConfig, "timez
     statuses,
     schedule: {
       daysOff: [],
-      hours: { openTime: "", closeTime: "" },
+      hours: { openTime: "08:00", closeTime: "17:00" },
       dayOverrides: {},
       closedDates: [],
     },

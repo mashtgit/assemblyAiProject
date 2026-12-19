@@ -304,6 +304,9 @@ describe("executeCrmTool - get_business_hours", () => {
   });
 
   it("honours a per-day override inside a date range", async () => {
+    const config = templateConfig("beauty_salon", "UTC");
+    config.schedule.dayOverrides = { sat: { openTime: "10:00", closeTime: "15:00" } };
+    mockPrisma.business.findUnique.mockResolvedValue({ ...businessRow, config });
     const result = await executeCrmTool(ctx, {
       tool: "get_business_hours",
       input: { from: "2026-12-18", to: "2026-12-19" },

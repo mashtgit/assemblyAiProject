@@ -9,13 +9,17 @@ function config(): BusinessConfig {
 
 describe("getWorkingIntervals", () => {
   it("returns the Saturday override for a Saturday", () => {
-    expect(getWorkingIntervals(config(), "2026-12-19")).toEqual([
+    const cfg = config();
+    cfg.schedule.dayOverrides = { sat: { openTime: "10:00", closeTime: "15:00" } };
+    expect(getWorkingIntervals(cfg, "2026-12-19")).toEqual([
       { start: "10:00", end: "15:00" },
     ]);
   });
 
   it("returns nothing on a day off", () => {
-    expect(getWorkingIntervals(config(), "2026-12-20")).toEqual([]);
+    const cfg = config();
+    cfg.schedule.daysOff = ["sun"];
+    expect(getWorkingIntervals(cfg, "2026-12-20")).toEqual([]);
   });
 
   it("returns nothing on a closed date and keeps neighbouring days open", () => {

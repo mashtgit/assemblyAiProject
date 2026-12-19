@@ -193,7 +193,10 @@ describe("POST /api/businesses/:businessId/appointments", () => {
   });
 
   it("400s a booking on a day off", async () => {
+    const config = templateConfig("beauty_salon", "Europe/Kyiv");
+    config.schedule.daysOff = ["sun"];
     stubMember();
+    mockPrisma.businessMember.findFirst.mockResolvedValue(membership(config));
     const app = await buildApp();
     apps.push(app);
     // 2026-12-13 is Sunday (daysOff).

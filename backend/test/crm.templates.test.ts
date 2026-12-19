@@ -20,18 +20,18 @@ describe("INDUSTRY_TEMPLATES", () => {
     expect(statuses.every((s) => ["active", "completed", "cancelled"].includes(s.kind))).toBe(true);
   });
 
-  it.each(industries)("%s has the fixed schedule", (industry) => {
+  it.each(industries)("%s has neutral hours with no days off or overrides", (industry) => {
     const expected = industry === "beauty_salon"
       ? {
-          daysOff: ["sun"],
+          daysOff: [],
           hours: { openTime: "09:00", closeTime: "18:00" },
-          dayOverrides: { sat: { openTime: "10:00", closeTime: "15:00" } },
+          dayOverrides: {},
           closedDates: [],
         }
       : {
-          daysOff: ["sun"],
+          daysOff: [],
           hours: { openTime: "08:00", closeTime: "17:00" },
-          dayOverrides: { sat: { openTime: "09:00", closeTime: "13:00" } },
+          dayOverrides: {},
           closedDates: [],
         };
     expect(INDUSTRY_TEMPLATES[industry].schedule).toEqual(expected);

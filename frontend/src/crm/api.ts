@@ -83,7 +83,7 @@ function send(method: "POST" | "PUT", data: unknown): RequestInit {
   return { method, headers: { "content-type": "application/json" }, body: JSON.stringify(data) };
 }
 
-type ContactData = { name: string; phone: string; note?: string | null };
+type ContactData = { firstName: string; lastName?: string | null; phone: string; note?: string | null };
 type EmployeeData = { name: string; specialization?: string | null; serviceIds?: string[] };
 type ServiceData = { name: string; durationMinutes: number };
 type VehicleData = { contactId: string; make: string; model: string; plate?: string | null };

@@ -53,7 +53,7 @@ const businessRow = {
   },
 };
 
-const input = { name: "Dana", phone: "+15551234567" };
+const input = { firstName: "Dana", phone: "+15551234567" };
 
 /** Captures the requestHash the implementation computed for the first run. */
 function capturedHash(): string {
@@ -327,7 +327,7 @@ describe("executeCrmTool - idempotent writes", () => {
 
     expect(mockPrisma.$transaction).toHaveBeenCalledTimes(1);
     expect(mockContacts.createContact).toHaveBeenCalledWith(
-      expect.objectContaining({ businessId: "b1", name: "Dana" }),
+      expect.objectContaining({ businessId: "b1", firstName: "Dana" }),
       mockPrisma,
     );
     expect(mockPrisma.agentIdempotencyKey.update).toHaveBeenCalledWith(

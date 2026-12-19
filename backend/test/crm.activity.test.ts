@@ -144,7 +144,7 @@ describe("emission from Core mutations", () => {
     apps.push(app);
     const res = await app.inject({
       method: "POST", url: "/api/businesses/b1/contacts", headers,
-      payload: { name: "Dana", phone: "+15551234567" },
+      payload: { firstName: "Dana", phone: "+15551234567" },
     });
     expect(res.statusCode).toBe(200);
     expect(mockPrisma.activity.create).toHaveBeenCalledWith({

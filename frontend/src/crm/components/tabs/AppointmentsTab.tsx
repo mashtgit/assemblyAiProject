@@ -26,6 +26,7 @@ function errorText(error: unknown): string {
 }
 
 export default function AppointmentsTab({ business }: { business: Business }) {
+  const isAuto = business.industry === "auto_service";
   const timeZone = business.config.timezone;
   const schedule = business.config.schedule;
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -207,6 +208,16 @@ export default function AppointmentsTab({ business }: { business: Business }) {
       setFormError("Pick a free time slot");
       return;
     }
+    if (isAuto && !moving) {
+      if (!vehicleId) {
+        setFormError("Select a vehicle");
+        return;
+      }
+      if (!serviceId) {
+        setFormError("Select a service");
+        return;
+      }
+    }
     setSaving(true);
     setFormError("");
     try {
@@ -312,6 +323,14 @@ export default function AppointmentsTab({ business }: { business: Business }) {
     const vehicle = vehicles.find((item) => item.id === id);
     return vehicle ? `${vehicle.make} ${vehicle.model}${vehicle.plate ? ` · ${vehicle.plate}` : ""}` : "—";
   };
+  const makeServiced = (make: string) => {
+    const makes = business.config.makes;
+    if (!makes) return true;
+    return makes.some((item) => item.trim().toLowerCase() === make.trim().toLowerCase());
+  };
+  const contactVehicles = vehicles.filter(
+    (vehicle) => vehicle.contactId === contactId && (!isAuto || makeServiced(vehicle.make)),
+  );
   const slotDuration = selectedSlot
     ? Math.round((new Date(selectedSlot.endsAt).getTime() - new Date(selectedSlot.startsAt).getTime()) / 60_000)
     : 0;
@@ -354,7 +373,7 @@ export default function AppointmentsTab({ business }: { business: Business }) {
               }}
               className={`${inputClass} mt-1`}
             >
-              <option value="">No service (30 min)</option>
+              {!isAuto && <option value="">No service (30 min)</option>}
               {services.map((service) => <option key={service.id} value={service.id}>{service.name} · {service.durationMinutes} min</option>)}
             </select>
           </label>
@@ -362,8 +381,8 @@ export default function AppointmentsTab({ business }: { business: Business }) {
             <div className="flex items-end gap-2">
               <label className="text-sm font-medium shrink-0">Vehicle
                 <select disabled={movingLocked} value={vehicleId} onChange={(e) => setVehicleId(e.target.value)} className={`${inputClass} mt-1`}>
-                  <option value="">No vehicle</option>
-                  {vehicles.filter((vehicle) => vehicle.contactId === contactId).map((vehicle) => (
+                  {!isAuto && <option value="">No vehicle</option>}
+                  {contactVehicles.map((vehicle) => (
                     <option key={vehicle.id} value={vehicle.id}>{vehicle.make} {vehicle.model}{vehicle.plate ? ` · ${vehicle.plate}` : ""}</option>
                   ))}
                 </select>
@@ -475,7 +494,7 @@ export default function AppointmentsTab({ business }: { business: Business }) {
           </div>
 
           <div className="flex items-center gap-2 md:col-span-2">
-            <Button type="submit" size="sm" loading={saving} disabled={!referenceLoaded || !contactId || !selectedSlot}>
+            <Button type="submit" size="sm" loading={saving} disabled={!referenceLoaded || !contactId || !selectedSlot || (isAuto && !moving && (!vehicleId || !serviceId))}>
               {moving ? "Move appointment" : "Create appointment"}
             </Button>
             {moving && (

@@ -344,7 +344,9 @@ model BusinessMember {
 model Contact {
   id           String        @id @default(cuid())
   businessId   String
-  name         String
+  name         String // computed display name: firstName + lastName
+  firstName    String
+  lastName     String?
   phone        String // E.164
   note         String?       @db.Text
   createdAt    DateTime      @default(now())

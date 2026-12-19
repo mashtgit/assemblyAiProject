@@ -99,6 +99,9 @@ export default function WorkspaceLayout({
 
       <nav aria-label="Workspace" className="flex gap-1 overflow-x-auto rounded-xl border border-slate-200 bg-white p-1">
         <NavLink end to={base} className={navClass}>Overview</NavLink>
+        {business.industry === "auto_service" && (
+          <NavLink to={`${base}/make`} className={navClass}>Make</NavLink>
+        )}
         <ModuleNav businessId={business.id} />
         <NavLink to={`${base}/modules`} className={navClass}>Enabled modules</NavLink>
         <NavLink to={`${base}/settings`} className={navClass}>Settings</NavLink>

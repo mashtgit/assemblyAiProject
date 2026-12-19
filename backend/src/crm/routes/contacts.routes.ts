@@ -2,8 +2,7 @@ import type { FastifyPluginAsync } from "fastify";
 import { authGuard } from "../../auth/middleware.js";
 import type { Config } from "../../config.js";
 import { prisma } from "../../db/client.js";
-import { createContact, parsePhone } from "../services/contacts.js";
-import { parseName } from "../services/name.js";
+import { createContact, updateContact } from "../services/contacts.js";
 import { serviceErrorBody } from "../services/service-result.js";
 import { requireMembership } from "../services/membership.js";
 import { moduleDenied } from "../services/policy.js";
@@ -51,7 +50,7 @@ export const contactsRoutes: FastifyPluginAsync<{ config: Config }> = async (app
     const body = (req.body ?? {}) as Record<string, unknown>;
     const result = await createContact({
       businessId, actor: { kind: "user", id: req.userId! },
-      name: body.name, phone: body.phone, note: body.note,
+      firstName: body.firstName, lastName: body.lastName, phone: body.phone, note: body.note,
     });
     if (!result.ok) {
       return reply.code(result.error.status).send(serviceErrorBody(result.error));
@@ -69,45 +68,14 @@ export const contactsRoutes: FastifyPluginAsync<{ config: Config }> = async (app
     if (denied) return reply.code(404).send(denied);
 
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const data: { name?: string; phone?: string; note?: string | null } = {};
-    if (body.name !== undefined) {
-      const name = parseName(body.name);
-      if (name === null) {
-        return reply.code(400).send({ error: "name must be 1-100 characters", field: "name" });
-      }
-      data.name = name;
+    const result = await updateContact({
+      businessId, actor: { kind: "user", id: req.userId! }, id,
+      firstName: body.firstName, lastName: body.lastName, phone: body.phone, note: body.note,
+    });
+    if (!result.ok) {
+      return reply.code(result.error.status).send(serviceErrorBody(result.error));
     }
-    if (body.phone !== undefined) {
-      const phone = parsePhone(body.phone);
-      if (phone === null) {
-        return reply.code(400).send({ error: "invalid phone", code: "invalid_e164", field: "phone" });
-      }
-      const taken = await prisma.contact.findFirst({ where: { businessId, phone, id: { not: id } } });
-      if (taken) {
-        return reply.code(409).send({ error: "phone already in use", code: "phone_taken", field: "phone" });
-      }
-      data.phone = phone;
-    }
-    if (body.note !== undefined) {
-      data.note = typeof body.note === "string" ? body.note.trim() || null : null;
-    }
-    if (Object.keys(data).length === 0) {
-      return reply.code(400).send({ error: "no fields to update", code: "empty_update" });
-    }
-
-    try {
-      const contact = await prisma.contact.update({ where: { id, businessId }, data });
-      await recordActivity({
-        businessId, eventType: "contact.updated", actorType: "user", actorId: req.userId!,
-        entityType: "contact", entityId: contact.id, metadata: { name: contact.name },
-      });
-      return { contact };
-    } catch (e) {
-      if ((e as { code?: string }).code === "P2025") {
-        return reply.code(404).send({ error: "contact not found" });
-      }
-      throw e;
-    }
+    return { contact: result.value };
   });
 
   app.delete("/api/businesses/:businessId/contacts/:id", { preHandler: guard }, async (req, reply) => {

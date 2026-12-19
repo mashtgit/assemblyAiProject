@@ -128,14 +128,14 @@ describe("contacts isolation", () => {
 
 describe("POST /api/businesses/:businessId/contacts", () => {
   it("creates a contact with a normalized phone for a member", async () => {
-    const created = { id: "c1", businessId: "b1", name: "Ann", phone: "+14143386255", note: "VIP" };
+    const created = { id: "c1", businessId: "b1", name: "Ann", firstName: "Ann", lastName: null, phone: "+14143386255", note: "VIP" };
     mockPrisma.contact.findFirst.mockResolvedValue(null);
     mockPrisma.contact.create.mockResolvedValue(created);
     const app = await buildApp();
     apps.push(app);
     const res = await app.inject({
       method: "POST", url: "/api/businesses/b1/contacts", headers,
-      payload: { name: "  Ann  ", phone: "+1 (414) 338-6255", note: "VIP" },
+      payload: { firstName: "  Ann  ", phone: "+1 (414) 338-6255", note: "VIP" },
     });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ contact: created });
@@ -143,8 +143,21 @@ describe("POST /api/businesses/:businessId/contacts", () => {
       where: { businessId: "b1", phone: "+14143386255" },
     });
     expect(mockPrisma.contact.create).toHaveBeenCalledWith({
-      data: { businessId: "b1", name: "Ann", phone: "+14143386255", note: "VIP" },
+      data: { businessId: "b1", name: "Ann", firstName: "Ann", lastName: null, phone: "+14143386255", note: "VIP" },
     });
+  });
+
+  it("400s when firstName is missing", async () => {
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/businesses/b1/contacts", headers,
+      payload: { phone: "+14143386255" },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ field: "firstName" });
+    expect(mockPrisma.contact.findFirst).not.toHaveBeenCalled();
+    expect(mockPrisma.contact.create).not.toHaveBeenCalled();
   });
 
   it("400s with invalid_e164 on a bad phone", async () => {
@@ -152,7 +165,7 @@ describe("POST /api/businesses/:businessId/contacts", () => {
     apps.push(app);
     const res = await app.inject({
       method: "POST", url: "/api/businesses/b1/contacts", headers,
-      payload: { name: "Ann", phone: "garbage" },
+      payload: { firstName: "Ann", phone: "garbage" },
     });
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({ code: "invalid_e164", field: "phone" });
@@ -166,7 +179,7 @@ describe("POST /api/businesses/:businessId/contacts", () => {
     apps.push(app);
     const res = await app.inject({
       method: "POST", url: "/api/businesses/b1/contacts", headers,
-      payload: { name: "Ann", phone: "+1.414.338.6255" },
+      payload: { firstName: "Ann", phone: "+1.414.338.6255" },
     });
     expect(res.statusCode).toBe(409);
     expect(res.json().code).toBe("phone_taken");
@@ -214,25 +227,28 @@ describe("GET /api/businesses/:businessId/contacts", () => {
 });
 
 describe("PUT /api/businesses/:businessId/contacts/:id", () => {
+  const existing = { id: "c1", businessId: "b1", name: "Ann", firstName: "Ann", lastName: null, phone: "+14143386255" };
+
   it("updates a contact with normalized phone for a member", async () => {
-    const updated = { id: "c1", businessId: "b1", name: "Anna", phone: "+14143386255" };
-    mockPrisma.contact.findFirst.mockResolvedValue(null);
+    const updated = { id: "c1", businessId: "b1", name: "Anna", firstName: "Anna", lastName: null, phone: "+14143386255" };
+    mockPrisma.contact.findFirst.mockResolvedValueOnce(existing).mockResolvedValueOnce(null);
     mockPrisma.contact.update.mockResolvedValue(updated);
     const app = await buildApp();
     apps.push(app);
     const res = await app.inject({
       method: "PUT", url: "/api/businesses/b1/contacts/c1", headers,
-      payload: { name: " Anna ", phone: "+1 (414) 338-6255" },
+      payload: { firstName: " Anna ", phone: "+1 (414) 338-6255" },
     });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ contact: updated });
     expect(mockPrisma.contact.update).toHaveBeenCalledWith({
       where: { id: "c1", businessId: "b1" },
-      data: { name: "Anna", phone: "+14143386255" },
+      data: { firstName: "Anna", name: "Anna", phone: "+14143386255" },
     });
   });
 
   it("400s with an empty update", async () => {
+    mockPrisma.contact.findFirst.mockResolvedValue(existing);
     const app = await buildApp();
     apps.push(app);
     const res = await app.inject({
@@ -244,24 +260,38 @@ describe("PUT /api/businesses/:businessId/contacts/:id", () => {
   });
 
   it("404s when the contact does not exist (P2025)", async () => {
+    mockPrisma.contact.findFirst.mockResolvedValue(existing);
     mockPrisma.contact.update.mockRejectedValue(
       Object.assign(new Error("Record not found"), { code: "P2025" }),
     );
     const app = await buildApp();
     apps.push(app);
     const res = await app.inject({
-      method: "PUT", url: "/api/businesses/b1/contacts/c1", headers, payload: { name: "Anna" },
+      method: "PUT", url: "/api/businesses/b1/contacts/c1", headers, payload: { firstName: "Anna" },
     });
     expect(res.statusCode).toBe(404);
     expect(res.json()).toEqual({ error: "contact not found" });
   });
 
+  it("404s when the contact does not exist before update", async () => {
+    mockPrisma.contact.findFirst.mockResolvedValue(null);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/businesses/b1/contacts/c1", headers, payload: { firstName: "Anna" },
+    });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toEqual({ error: "contact not found" });
+    expect(mockPrisma.contact.update).not.toHaveBeenCalled();
+  });
+
   it("still surfaces non-P2025 update errors as 500", async () => {
+    mockPrisma.contact.findFirst.mockResolvedValue(existing);
     mockPrisma.contact.update.mockRejectedValue(new Error("db down"));
     const app = await buildApp();
     apps.push(app);
     const res = await app.inject({
-      method: "PUT", url: "/api/businesses/b1/contacts/c1", headers, payload: { name: "Anna" },
+      method: "PUT", url: "/api/businesses/b1/contacts/c1", headers, payload: { firstName: "Anna" },
     });
     expect(res.statusCode).toBe(500);
   });

@@ -25,6 +25,8 @@ export interface Contact {
   id: string;
   businessId: string;
   name: string;
+  firstName: string;
+  lastName: string | null;
   phone: string;
   note: string | null;
   createdAt: string;

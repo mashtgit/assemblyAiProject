@@ -5,7 +5,7 @@ import { crmApi } from "../../api";
 import type { Business, Contact, Vehicle } from "../../types";
 
 const inputClass = "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm";
-const emptyContact = { name: "", phone: "", note: "" };
+const emptyContact = { firstName: "", lastName: "", phone: "", note: "" };
 const emptyVehicle = { make: "", model: "", plate: "" };
 
 function VehiclesSection({ businessId, contactId }: { businessId: string; contactId: string }) {
@@ -157,7 +157,7 @@ export default function ContactsTab({ business }: { business: Business }) {
 
   function edit(contact: Contact) {
     setEditing(contact);
-    setDraft({ name: contact.name, phone: contact.phone, note: contact.note ?? "" });
+    setDraft({ firstName: contact.firstName, lastName: contact.lastName ?? "", phone: contact.phone, note: contact.note ?? "" });
     setFormError("");
   }
 
@@ -171,7 +171,12 @@ export default function ContactsTab({ business }: { business: Business }) {
     e.preventDefault();
     setSaving(true);
     setFormError("");
-    const data = { name: draft.name.trim(), phone: draft.phone.trim(), note: draft.note.trim() || null };
+    const data = {
+      firstName: draft.firstName.trim(),
+      lastName: draft.lastName.trim() || null,
+      phone: draft.phone.trim(),
+      note: draft.note.trim() || null,
+    };
     try {
       if (editing) await crmApi.updateContact(business.id, editing.id, data);
       else await crmApi.createContact(business.id, data);
@@ -203,7 +208,8 @@ export default function ContactsTab({ business }: { business: Business }) {
         {formError && <div className="mb-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{formError}</div>}
         <form onSubmit={save}>
           <div className="grid gap-3 md:grid-cols-2">
-            <input aria-label="Contact name" required maxLength={100} value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} className={inputClass} placeholder="Name" />
+            <input aria-label="Contact first name" required maxLength={100} value={draft.firstName} onChange={(e) => setDraft({ ...draft, firstName: e.target.value })} className={inputClass} placeholder="First name" />
+            <input aria-label="Contact last name" maxLength={100} value={draft.lastName} onChange={(e) => setDraft({ ...draft, lastName: e.target.value })} className={inputClass} placeholder="Last name (optional)" />
             <input aria-label="Contact phone" required value={draft.phone} onChange={(e) => setDraft({ ...draft, phone: e.target.value })} className={inputClass} placeholder="Phone, e.g. +380501234567" />
             <textarea aria-label="Contact note" value={draft.note} onChange={(e) => setDraft({ ...draft, note: e.target.value })} className={`${inputClass} md:col-span-2`} placeholder="Note (optional)" rows={2} />
           </div>

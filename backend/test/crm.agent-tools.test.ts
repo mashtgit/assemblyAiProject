@@ -163,7 +163,7 @@ describe("executeCrmTool - authorization", () => {
   it("grants a listed tool without consulting BusinessMember roles", async () => {
     mockContacts.createContact.mockResolvedValue({ ok: true, value: { id: "c1", name: "Dana", phone: "+15551234567" } });
     // There is no businessMember mock at all: a membership lookup would throw.
-    const result = await executeCrmTool(ctx, { tool: "create_contact", input: { name: "Dana", phone: "+15551234567" } });
+    const result = await executeCrmTool(ctx, { tool: "create_contact", input: { firstName: "Dana", phone: "+15551234567" } });
     expect(result.ok).toBe(true);
     expect(result.data).toEqual({ contact: { id: "c1", name: "Dana", phone: "+15551234567" } });
   });
@@ -172,11 +172,12 @@ describe("executeCrmTool - authorization", () => {
 describe("executeCrmTool - trusted scope and delegation", () => {
   it("scopes contact creation to the trusted business and the agent principal", async () => {
     mockContacts.createContact.mockResolvedValue({ ok: true, value: { id: "c1", name: "Dana", phone: "+15551234567" } });
-    await executeCrmTool(ctx, { tool: "create_contact", input: { name: "Dana", phone: "+15551234567" } });
+    await executeCrmTool(ctx, { tool: "create_contact", input: { firstName: "Dana", phone: "+15551234567" } });
     expect(mockContacts.createContact).toHaveBeenCalledWith({
       businessId: "b1",
       actor: { kind: "agent", id: "a1" },
-      name: "Dana",
+      firstName: "Dana",
+      lastName: undefined,
       phone: "+15551234567",
       note: null,
     }, undefined);

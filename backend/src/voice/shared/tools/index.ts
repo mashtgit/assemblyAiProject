@@ -29,7 +29,9 @@ function crmTool(name: string, description: string, properties: Record<string, u
 }
 
 export const CRM_TOOL_SCHEMAS = [
-  crmTool("get_business", "Get basic information about the business the caller is speaking with.", {}),
+  crmTool("get_business",
+    "Get basic information about the business the caller is speaking with, including the car makes it services (auto service).",
+    {}),
   crmTool("get_business_hours",
     "Get business working hours and closed dates; use it to answer questions like are you open on Jan 1?",
     {
@@ -41,10 +43,18 @@ export const CRM_TOOL_SCHEMAS = [
     q: { type: "string", description: "Optional search text matched against contact name or phone" },
   }),
   crmTool("create_contact", "Save a new contact (client) to the business address book.", {
-    name: { type: "string", description: "Contact's name" },
+    firstName: { type: "string", description: "Contact's first name (required)" },
+    lastName: { type: "string", description: "Contact's last name" },
     phone: { type: "string", description: "Phone number in international format, e.g. +14155550123" },
     note: { type: "string", description: "Optional note about the contact" },
-  }, ["name", "phone"]),
+  }, ["firstName", "phone"]),
+  crmTool("update_contact", "Update an existing contact (client) profile.", {
+    contactId: { type: "string", description: "Contact id to update" },
+    firstName: { type: "string", description: "New first name" },
+    lastName: { type: "string", description: "New last name" },
+    phone: { type: "string", description: "New phone number in international format" },
+    note: { type: "string", description: "New note" },
+  }, ["contactId"]),
   crmTool("list_services", "List the services offered by the business.", {}),
   crmTool("list_employees",
     "List the business's employees and their availability. available=false means the employee has no assigned services and must not be offered to the customer.",
@@ -54,13 +64,13 @@ export const CRM_TOOL_SCHEMAS = [
     employeeId: { type: "string", description: "Employee id to check availability for" },
     serviceId: { type: "string", description: "Optional service id; its duration defines the slot length" },
   }, ["day", "employeeId"]),
-  crmTool("create_appointment", "Book an appointment for a contact at the given start time.", {
+  crmTool("create_appointment", "Book an appointment for a contact at the given start time. For auto service, vehicleId and serviceId (from list_services) are required and the vehicle make must be serviced by the business.", {
     contactId: { type: "string", description: "Contact id from list_contacts" },
     startsAt: { type: "string", description: "Appointment start as ISO 8601 date-time" },
     endsAt: { type: "string", description: "Appointment end as ISO 8601 date-time; derived from the service duration when omitted" },
-    serviceId: { type: "string", description: "Optional service id from list_services" },
+    serviceId: { type: "string", description: "Service id from list_services; required for auto service" },
     employeeId: { type: "string", description: "Optional employee id" },
-    vehicleId: { type: "string", description: "Optional vehicle id" },
+    vehicleId: { type: "string", description: "Vehicle id from get_vehicle/create_vehicle; required for auto service" },
     status: { type: "string", description: "Optional appointment status key; defaults to booked" },
     note: { type: "string", description: "Optional note" },
   }, ["contactId", "startsAt"]),
@@ -77,4 +87,17 @@ export const CRM_TOOL_SCHEMAS = [
     contactId: { type: "string", description: "Optional contact id the vehicle belongs to" },
     vehicleId: { type: "string", description: "Optional exact vehicle id" },
   }),
+  crmTool("create_vehicle", "Save a vehicle for a contact (auto service). The make must be one the business services.", {
+    contactId: { type: "string", description: "Owner contact id" },
+    make: { type: "string", description: "Car make, e.g. Toyota" },
+    model: { type: "string", description: "Car model" },
+    plate: { type: "string", description: "Optional license plate" },
+  }, ["contactId", "make", "model"]),
+  crmTool("update_vehicle", "Update an existing vehicle (auto service).", {
+    vehicleId: { type: "string", description: "Vehicle id to update" },
+    contactId: { type: "string", description: "New owner contact id" },
+    make: { type: "string", description: "New car make (must be serviced by the business)" },
+    model: { type: "string", description: "New car model" },
+    plate: { type: "string", description: "New license plate" },
+  }, ["vehicleId"]),
 ];

@@ -15,4 +15,6 @@ export type BusinessConfig = {
   timezone: string;
   statuses: BusinessStatus[];
   schedule: Schedule;
+  /** auto_service only: car makes the business services (absent = unrestricted). */
+  makes?: string[];
 };

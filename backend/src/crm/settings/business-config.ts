@@ -16,6 +16,8 @@ export type BusinessConfig = {
   timezone: string; // IANA
   statuses: BusinessStatus[];
   schedule: Schedule;
+  /** auto_service only: car makes the business can service (absent = unrestricted). */
+  makes?: string[];
 };
 export type IndustryKey = "beauty_salon" | "auto_service";
 

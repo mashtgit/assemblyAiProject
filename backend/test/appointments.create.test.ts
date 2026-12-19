@@ -534,3 +534,71 @@ describe("GET /api/businesses/:businessId/slots", () => {
     expect(mockPrisma.appointment.findMany).not.toHaveBeenCalled();
   });
 });
+
+describe("auto_service appointment rules", () => {
+  function autoMembership() {
+    return {
+      businessId: "b1", userId: "u1", role: "owner",
+      business: { id: "b1", name: "Garage", industry: "auto_service", config: templateConfig("auto_service", "Europe/Kyiv") },
+    };
+  }
+  function stubAutoMember(make = "Toyota") {
+    mockPrisma.businessMember.findFirst.mockResolvedValue(autoMembership());
+    mockPrisma.business.findUnique.mockResolvedValue({ ...policyFacts(), industry: "auto_service" });
+    mockPrisma.industryModule.findMany.mockResolvedValue(MODULES.map((moduleKey) => ({ moduleKey })));
+    mockPrisma.contact.findFirst.mockResolvedValue({ id: "c1" });
+    mockPrisma.employee.findFirst.mockResolvedValue({ id: "e1" });
+    mockPrisma.service.findFirst.mockResolvedValue({ id: "s1", durationMinutes: 60 });
+    mockPrisma.vehicle.findFirst.mockResolvedValue({ id: "v1", contactId: "c1", make });
+    mockPrisma.vehicle.findUnique.mockResolvedValue({ id: "v1", contactId: "c1", make });
+    mockPrisma.appointmentStatus.findMany.mockResolvedValue([
+      { key: "booked", kind: "active", isFinal: false },
+      { key: "done", kind: "completed", isFinal: true },
+      { key: "cancelled", kind: "cancelled", isFinal: true },
+    ]);
+    mockPrisma.appointment.count.mockResolvedValue(0);
+    mockPrisma.employeeService.findUnique.mockResolvedValue({ id: "es1" });
+    mockPrisma.appointment.create.mockImplementation(async ({ data }: { data: unknown }) => ({ id: "ap1", ...(data as object) }));
+  }
+
+  it("requires a vehicle for auto service", async () => {
+    stubAutoMember();
+    const app = await buildApp();
+    apps.push(app);
+    const res = await post(app, body({ serviceId: "s1" }));
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "vehicle_required", field: "vehicleId" });
+    expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
+  });
+
+  it("requires a service for auto service", async () => {
+    stubAutoMember();
+    const app = await buildApp();
+    apps.push(app);
+    const res = await post(app, body({ vehicleId: "v1" }));
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "service_required", field: "serviceId" });
+    expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
+  });
+
+  it("rejects a vehicle make the business does not service", async () => {
+    stubAutoMember("Lada");
+    const app = await buildApp();
+    apps.push(app);
+    const res = await post(app, body({ vehicleId: "v1", serviceId: "s1" }));
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "vehicle_make_not_serviceable", field: "vehicleId" });
+    expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
+  });
+
+  it("accepts an appointment when vehicle and service are serviced", async () => {
+    stubAutoMember("Toyota");
+    const app = await buildApp();
+    apps.push(app);
+    const res = await post(app, body({ vehicleId: "v1", serviceId: "s1" }));
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.appointment.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ vehicleId: "v1", serviceId: "s1" }),
+    });
+  });
+});

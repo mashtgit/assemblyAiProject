@@ -1,6 +1,6 @@
 import type { Prisma } from "@prisma/client";
 import { prisma } from "../../../db/client.js";
-import { sanitize } from "../../services/activity.js";
+import { recordActivity, sanitize } from "../../services/activity.js";
 import type { Actor } from "../../services/authorization.js";
 import {
   createAppointment,
@@ -8,7 +8,8 @@ import {
   listFreeSlots,
   updateAppointment,
 } from "../../services/appointments.js";
-import { createContact } from "../../services/contacts.js";
+import { createContact, updateContact } from "../../services/contacts.js";
+import { isMakeServiceable } from "../../services/make-policy.js";
 import { IdempotencyConflictError, withIdempotency } from "../../services/idempotency.js";
 import { getWorkingIntervals, normalizeConfig, weekdayOf } from "../../services/schedule.js";
 import { isLocalDate } from "../../settings/validators.js";
@@ -43,6 +44,11 @@ function parseDateInput(raw: unknown): Date | null {
 
 function strOrNull(raw: unknown): string | null {
   return typeof raw === "string" && raw.trim() ? raw.trim() : null;
+}
+
+function parseText(raw: unknown, maxLength: number): string | null {
+  const value = typeof raw === "string" ? raw.trim() : "";
+  return value.length >= 1 && value.length <= maxLength ? value : null;
 }
 
 // shortcut: get_business_hours range answers are capped at 62 days; raise the cap if callers need longer spans.
@@ -191,7 +197,16 @@ async function dispatch(
     case "get_business": {
       const business = await prisma.business.findUnique({ where: { id: businessId } });
       if (!business) return deny("not_found");
-      return { ok: true, data: { business: { id: business.id, name: business.name, industry: business.industry } } };
+      const makes = (business.config as { makes?: unknown } | null)?.makes;
+      return {
+        ok: true,
+        data: {
+          business: {
+            id: business.id, name: business.name, industry: business.industry,
+            makes: Array.isArray(makes) ? makes : [],
+          },
+        },
+      };
     }
 
     case "get_business_hours": {
@@ -249,10 +264,24 @@ async function dispatch(
     case "create_contact": {
       return withKey(ctx, tool, idempotencyKey, input, async (tx) => {
         const created = await createContact({
-          businessId, actor, name: input.name, phone: input.phone, note: input.note ?? null,
+          businessId, actor, firstName: input.firstName, lastName: input.lastName,
+          phone: input.phone, note: input.note ?? null,
         }, tx);
         if (!created.ok) return serviceDeny(created.error);
         return { ok: true, data: { contact: created.value } };
+      });
+    }
+
+    case "update_contact": {
+      const id = strOrNull(input.contactId ?? input.id);
+      if (!id) return deny("not_found");
+      return withKey(ctx, tool, idempotencyKey, input, async (tx) => {
+        const updated = await updateContact({
+          businessId, actor, id,
+          firstName: input.firstName, lastName: input.lastName, phone: input.phone, note: input.note,
+        }, tx);
+        if (!updated.ok) return serviceDeny(updated.error);
+        return { ok: true, data: { contact: updated.value } };
       });
     }
 
@@ -381,6 +410,88 @@ async function dispatch(
         orderBy: { createdAt: "desc" },
       });
       return { ok: true, data: { vehicles } };
+    }
+
+    case "create_vehicle": {
+      const contactId = strOrNull(input.contactId);
+      if (!contactId) return deny("invalid_input");
+      const make = parseText(input.make, 100);
+      const model = parseText(input.model, 100);
+      if (!make || !model) return deny("invalid_input");
+      let plate: string | null = null;
+      if (input.plate !== undefined && input.plate !== null) {
+        plate = parseText(input.plate, 20);
+        if (plate === null) return deny("invalid_input");
+      }
+      const business = await prisma.business.findUnique({ where: { id: businessId } });
+      if (!business) return deny("not_found");
+      const config = normalizeConfig(business.config as Record<string, unknown>);
+      if (!isMakeServiceable(config, make)) return deny("vehicle_make_not_serviceable");
+      const contact = await prisma.contact.findFirst({ where: { id: contactId, businessId } });
+      if (!contact) return deny("not_found");
+      return withKey(ctx, tool, idempotencyKey, input, async (tx) => {
+        const db = tx ?? prisma;
+        const vehicle = await db.vehicle.create({ data: { businessId, contactId, make, model, plate } });
+        await recordActivity({
+          businessId, eventType: "vehicle.created", actorType: actor.kind, actorId: actor.id,
+          entityType: "vehicle", entityId: vehicle.id,
+          metadata: { make: vehicle.make, model: vehicle.model },
+        }, tx);
+        return { ok: true, data: { vehicle } };
+      });
+    }
+
+    case "update_vehicle": {
+      const vehicleId = strOrNull(input.vehicleId ?? input.id);
+      if (!vehicleId) return deny("not_found");
+      const existing = await prisma.vehicle.findFirst({ where: { id: vehicleId, businessId } });
+      if (!existing) return deny("not_found");
+      const data: { contactId?: string; make?: string; model?: string; plate?: string | null } = {};
+      if (input.contactId !== undefined) {
+        const contactId = strOrNull(input.contactId);
+        if (!contactId) return deny("invalid_input");
+        data.contactId = contactId;
+      }
+      if (input.make !== undefined) {
+        const make = parseText(input.make, 100);
+        if (!make) return deny("invalid_input");
+        data.make = make;
+      }
+      if (input.model !== undefined) {
+        const model = parseText(input.model, 100);
+        if (!model) return deny("invalid_input");
+        data.model = model;
+      }
+      if (input.plate !== undefined) {
+        if (input.plate === null || input.plate === "") {
+          data.plate = null;
+        } else {
+          const plate = parseText(input.plate, 20);
+          if (!plate) return deny("invalid_input");
+          data.plate = plate;
+        }
+      }
+      if (Object.keys(data).length === 0) return deny("empty_update");
+      if (data.contactId !== undefined) {
+        const contact = await prisma.contact.findFirst({ where: { id: data.contactId, businessId } });
+        if (!contact) return deny("not_found");
+      }
+      if (data.make !== undefined) {
+        const business = await prisma.business.findUnique({ where: { id: businessId } });
+        if (!business) return deny("not_found");
+        const config = normalizeConfig(business.config as Record<string, unknown>);
+        if (!isMakeServiceable(config, data.make)) return deny("vehicle_make_not_serviceable");
+      }
+      return withKey(ctx, tool, idempotencyKey, input, async (tx) => {
+        const db = tx ?? prisma;
+        const vehicle = await db.vehicle.update({ where: { id: vehicleId, businessId }, data });
+        await recordActivity({
+          businessId, eventType: "vehicle.updated", actorType: actor.kind, actorId: actor.id,
+          entityType: "vehicle", entityId: vehicle.id,
+          metadata: { make: vehicle.make, model: vehicle.model },
+        }, tx);
+        return { ok: true, data: { vehicle } };
+      });
     }
   }
 }

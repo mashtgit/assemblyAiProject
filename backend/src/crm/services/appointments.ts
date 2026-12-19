@@ -2,6 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "../../db/client.js";
 import { addDays, computeFreeSlots, zonedWallToUtc } from "./slots.js";
 import { getWorkingIntervals, normalizeConfig, weekdayOf } from "./schedule.js";
+import { isMakeServiceable } from "./make-policy.js";
 import { findConflict } from "./conflict.js";
 import { activeStatusKeys, type BusinessConfig } from "../templates/index.js";
 import { recordActivity } from "./activity.js";
@@ -126,6 +127,12 @@ async function loadScheduleConfig(businessId: string, provided: unknown): Promis
   return raw ? normalizeConfig(raw as Record<string, unknown>) : null;
 }
 
+async function loadIndustry(businessId: string, provided: unknown): Promise<string | null> {
+  if (typeof provided === "string" && provided) return provided;
+  const row = await prisma.business.findUnique({ where: { id: businessId }, select: { industry: true } });
+  return row?.industry ?? null;
+}
+
 // Journal display snapshot: names are copied at event time so the journal
 // survives deletion of the appointment (and of its contact/employee/service).
 export async function journalMeta(
@@ -172,6 +179,7 @@ export async function createAppointment(input: {
   endsAt?: unknown;
   note?: unknown;
   config?: unknown;
+  industry?: unknown;
 }, tx?: Prisma.TransactionClient): Promise<ServiceResult<AppointmentRow>> {
   const { businessId, actor } = input;
   const db = tx ?? prisma;
@@ -212,9 +220,20 @@ export async function createAppointment(input: {
     return reject(404, "vehicle not found", "vehicle_not_found", "vehicleId");
   }
 
+  const industry = await loadIndustry(businessId, input.industry);
+  if (industry === "auto_service") {
+    if (!vehicleId) {
+      return reject(400, "vehicleId is required for auto service", "vehicle_required", "vehicleId");
+    }
+    if (!serviceId) {
+      return reject(400, "serviceId is required for auto service", "service_required", "serviceId");
+    }
+  }
+
+  let vehicleRow: { contactId: string; make: string } | null = null;
   if (contactId && vehicleId) {
-    const vehicle = await prisma.vehicle.findUnique({ where: { id: vehicleId } });
-    if (vehicle?.contactId !== contactId) {
+    vehicleRow = await prisma.vehicle.findUnique({ where: { id: vehicleId }, select: { contactId: true, make: true } });
+    if (vehicleRow?.contactId !== contactId) {
       return reject(400, "vehicle does not belong to contact", "vehicle_contact_mismatch", "vehicleId");
     }
   }
@@ -239,6 +258,9 @@ export async function createAppointment(input: {
     return reject(400, "invalid range", "invalid_range", "startsAt");
   }
   const cfg = await loadScheduleConfig(businessId, input.config);
+  if (industry === "auto_service" && vehicleRow && !isMakeServiceable(cfg, vehicleRow.make)) {
+    return reject(400, "vehicle make is not serviced", "vehicle_make_not_serviceable", "vehicleId");
+  }
   if (cfg) {
     const violation = scheduleViolation(cfg, startsAt, endsAt);
     if (violation) {
@@ -292,6 +314,7 @@ export async function updateAppointment(input: {
   id: string;
   fields: Record<string, unknown>;
   config?: unknown;
+  industry?: unknown;
 }, tx?: Prisma.TransactionClient): Promise<ServiceResult<AppointmentRow>> {
   const { businessId, actor, id, fields: body } = input;
   const db = tx ?? prisma;
@@ -361,10 +384,27 @@ export async function updateAppointment(input: {
 
   const effectiveContactId = data.contactId ?? current.contactId;
   const effectiveVehicleId = data.vehicleId ?? current.vehicleId;
+  let effectiveVehicleMake: string | null = null;
   if (effectiveContactId && effectiveVehicleId) {
-    const vehicle = await prisma.vehicle.findUnique({ where: { id: effectiveVehicleId } });
+    const vehicle = await prisma.vehicle.findUnique({ where: { id: effectiveVehicleId }, select: { contactId: true, make: true } });
+    effectiveVehicleMake = vehicle?.make ?? null;
     if (vehicle?.contactId !== effectiveContactId) {
       return reject(400, "vehicle does not belong to contact", "vehicle_contact_mismatch", "vehicleId");
+    }
+  }
+
+  const industry = await loadIndustry(businessId, input.industry);
+  if (industry === "auto_service" && ("vehicleId" in body || "serviceId" in body || "contactId" in body)) {
+    const effectiveServiceId = data.serviceId !== undefined ? data.serviceId : current.serviceId;
+    if (!effectiveVehicleId) {
+      return reject(400, "vehicleId is required for auto service", "vehicle_required", "vehicleId");
+    }
+    if (!effectiveServiceId) {
+      return reject(400, "serviceId is required for auto service", "service_required", "serviceId");
+    }
+    const cfg = await loadScheduleConfig(businessId, input.config);
+    if (cfg && !isMakeServiceable(cfg, effectiveVehicleMake)) {
+      return reject(400, "vehicle make is not serviced", "vehicle_make_not_serviceable", "vehicleId");
     }
   }
 

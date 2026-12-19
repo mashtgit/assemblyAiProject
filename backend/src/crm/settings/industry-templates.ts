@@ -53,6 +53,42 @@ export const INDUSTRY_SERVICES: Record<IndustryKey, Array<{ name: string; durati
   ],
 };
 
+/** Default car makes an auto_service business can service; owner edits them per business. */
+export const AUTO_SERVICE_MAKES: string[] = [
+  "Toyota",
+  "Volkswagen",
+  "Ford",
+  "Nissan",
+  "BMW",
+  "Mercedes-Benz",
+  "Audi",
+  "Chevrolet",
+  "Mazda",
+  "Subaru",
+  "Suzuki",
+  "Mitsubishi",
+  "Jeep",
+  "Chinese Brands",
+  "Lexus",
+  "Honda",
+  "Tesla",
+  "Alfa Romeo",
+  "Hyundai",
+  "Kia",
+  "Infiniti",
+  "Acura",
+  "Land Rover",
+  "Porsche",
+  "Opel",
+  "Peugeot",
+  "Renault",
+  "Fiat",
+  "Volvo",
+  "Skoda",
+  "Citroen",
+  "MINI",
+];
+
 const statuses: BusinessStatus[] = [
   { key: "booked", label: "Booked", kind: "active" },
   { key: "done", label: "Done", kind: "completed" },
@@ -77,6 +113,7 @@ export const INDUSTRY_TEMPLATES: Record<IndustryKey, Omit<BusinessConfig, "timez
       dayOverrides: {},
       closedDates: [],
     },
+    makes: AUTO_SERVICE_MAKES,
   },
 };
 

@@ -7,6 +7,7 @@ import WorkspaceLayout from "../components/workspace/WorkspaceLayout";
 import AppointmentsTab from "../components/tabs/AppointmentsTab";
 import ContactsTab from "../components/tabs/ContactsTab";
 import JournalTab from "../components/tabs/JournalTab";
+import MakesTab from "../components/tabs/MakesTab";
 import ParamsTab from "../components/tabs/ParamsTab";
 import RepairOrdersTab from "../components/tabs/RepairOrdersTab";
 import VehiclesTab from "../components/tabs/VehiclesTab";
@@ -48,6 +49,7 @@ export default function Workspace() {
     <WorkspaceLayout business={business} businesses={businesses}>
       <Routes>
         <Route index element={<OverviewPanel key={businessId} business={business} businessCount={businesses.length} />} />
+        <Route path="make" element={<MakesTab key={businessId} business={business} onUpdated={updateBusiness} />} />
         <Route path="contacts" element={<ContactsTab key={businessId} business={business} />} />
         <Route path="staff" element={<EmployeesSection key={businessId} businessId={businessId} />} />
         <Route path="services" element={<ServicesSection key={businessId} businessId={businessId} />} />

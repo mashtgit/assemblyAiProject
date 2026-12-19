@@ -62,6 +62,11 @@ export default function AppointmentsTab({ business }: { business: Business }) {
   const [employeeId, setEmployeeId] = useState("");
   const [serviceId, setServiceId] = useState("");
   const [vehicleId, setVehicleId] = useState("");
+  const [creatingVehicle, setCreatingVehicle] = useState(false);
+  const [newVehicleMake, setNewVehicleMake] = useState("");
+  const [newVehicleModel, setNewVehicleModel] = useState("");
+  const [newVehiclePlate, setNewVehiclePlate] = useState("");
+  const [vehicleCreating, setVehicleCreating] = useState(false);
   const [day, setDay] = useState(today);
   const [month, setMonth] = useState(today.slice(0, 7));
   const [slots, setSlots] = useState<Slot[]>([]);
@@ -149,6 +154,36 @@ export default function AppointmentsTab({ business }: { business: Business }) {
     setSelectedSlot(null);
     setMoving(null);
     setFormError("");
+    cancelNewVehicle();
+  }
+
+  function cancelNewVehicle() {
+    setCreatingVehicle(false);
+    setNewVehicleMake("");
+    setNewVehicleModel("");
+    setNewVehiclePlate("");
+  }
+
+  async function createNewVehicle() {
+    if (!contactId) return;
+    setVehicleCreating(true);
+    setFormError("");
+    try {
+      const result = await crmApi.createVehicle(business.id, {
+        contactId,
+        make: newVehicleMake.trim(),
+        model: newVehicleModel.trim(),
+        plate: newVehiclePlate.trim() || null,
+      });
+      const vehicle = result.vehicle;
+      setVehicles((current) => [...current, vehicle]);
+      setVehicleId(vehicle.id);
+      cancelNewVehicle();
+    } catch (e) {
+      setFormError(String((e as Error).message));
+    } finally {
+      setVehicleCreating(false);
+    }
   }
 
   function applyFilters(e: FormEvent) {
@@ -324,14 +359,39 @@ export default function AppointmentsTab({ business }: { business: Business }) {
             </select>
           </label>
           {vehiclesEnabled && (
-            <label className="text-sm font-medium">Vehicle
-              <select disabled={movingLocked} value={vehicleId} onChange={(e) => setVehicleId(e.target.value)} className={`${inputClass} mt-1`}>
-                <option value="">No vehicle</option>
-                {vehicles.filter((vehicle) => vehicle.contactId === contactId).map((vehicle) => (
-                  <option key={vehicle.id} value={vehicle.id}>{vehicle.make} {vehicle.model}{vehicle.plate ? ` · ${vehicle.plate}` : ""}</option>
-                ))}
-              </select>
-            </label>
+            <div className="flex items-end gap-2">
+              <label className="text-sm font-medium shrink-0">Vehicle
+                <select disabled={movingLocked} value={vehicleId} onChange={(e) => setVehicleId(e.target.value)} className={`${inputClass} mt-1`}>
+                  <option value="">No vehicle</option>
+                  {vehicles.filter((vehicle) => vehicle.contactId === contactId).map((vehicle) => (
+                    <option key={vehicle.id} value={vehicle.id}>{vehicle.make} {vehicle.model}{vehicle.plate ? ` · ${vehicle.plate}` : ""}</option>
+                  ))}
+                </select>
+              </label>
+              {!creatingVehicle && contactId && (
+                <Button type="button" size="sm" onClick={() => setCreatingVehicle(true)} disabled={vehicleCreating}>Add vehicle</Button>
+              )}
+            </div>
+          )}
+          {creatingVehicle && contactId && (
+            <div className="md:col-span-2 rounded-lg border border-slate-200 bg-white p-3 mt-2">
+              <p className="mb-2 text-sm font-medium">New vehicle for {contacts.find((c) => c.id === contactId)?.name}</p>
+              <div className="grid gap-2 md:grid-cols-3">
+                <label className="text-sm font-medium">Make
+                  <input required value={newVehicleMake} onChange={(e) => setNewVehicleMake(e.target.value)} className={inputClass} placeholder="Make" />
+                </label>
+                <label className="text-sm font-medium">Model
+                  <input required value={newVehicleModel} onChange={(e) => setNewVehicleModel(e.target.value)} className={inputClass} placeholder="Model" />
+                </label>
+                <label className="text-sm font-medium">Plate
+                  <input value={newVehiclePlate} onChange={(e) => setNewVehiclePlate(e.target.value)} className={inputClass} placeholder="Plate (optional)" />
+                </label>
+              </div>
+              <div className="flex gap-2 mt-2">
+                <Button type="button" size="sm" variant="secondary" onClick={cancelNewVehicle} disabled={vehicleCreating}>Cancel</Button>
+                <Button type="button" size="sm" onClick={createNewVehicle} disabled={vehicleCreating || !newVehicleMake || !newVehicleModel}>Create</Button>
+              </div>
+            </div>
           )}
 
           <div className="md:col-span-2" role="group" aria-label="Appointment calendar">

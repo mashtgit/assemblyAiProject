@@ -184,7 +184,7 @@ export default function AppointmentsTab({ business }: { business: Business }) {
       setFormError("Pick a free time slot");
       return;
     }
-    const validationError = extension?.validateSubmit?.({ business, contactId, serviceId, values, modules, mode: "create" });
+    const validationError = extension?.validateSubmit?.({ business, contactId, serviceId, values, modules, mode });
     if (validationError) {
       setFormError(validationError);
       return;

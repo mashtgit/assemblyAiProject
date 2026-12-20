@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { crmApi } from "../../api";
+import { autoService } from "../../../templates/auto-service";
 import { autoServiceApi } from "../../../templates/auto-service/api";
 import { formatSlotLabel } from "../../time";
 import type { Appointment, Business, BusinessConfig, Slot } from "../../types";
@@ -225,6 +226,8 @@ describe("AppointmentsTab auto-service extension", () => {
     expect(screen.getByRole("heading", { name: "Reschedule appointment" })).toBeTruthy();
     await waitForFormReady();
 
+    const validateSubmitSpy = vi.spyOn(autoService.appointments!, "validateSubmit");
+
     const vehicleSelect = await screen.findByLabelText("Vehicle") as HTMLSelectElement;
     expect(vehicleSelect.value).toBe("v1");
 
@@ -233,6 +236,7 @@ describe("AppointmentsTab auto-service extension", () => {
     fireEvent.click(screen.getByRole("button", { name: "Move appointment" }));
 
     await waitFor(() => expect(mocked.updateAppointment).toHaveBeenCalled());
+    expect(validateSubmitSpy).toHaveBeenCalledWith(expect.objectContaining({ mode: "move" }));
     expect(mocked.updateAppointment).toHaveBeenCalledWith("b1", "ap1", { startsAt: slot2.startsAt });
     expect(mocked.createAppointment).not.toHaveBeenCalled();
   });

@@ -204,9 +204,9 @@ export const businessesRoutes: FastifyPluginAsync<{ config: Config }> = async (a
       return reply.code(404).send({ error: "business not found" });
     }
 
-    // FK-safe order: template pre-cleanup (auto: repair orders) -> core
-    // appointments -> template post-cleanup (auto: vehicles) -> agent unbind ->
-    // business delete (cascades the rest; agents use SetNull).
+    // FK-safe order: template pre-cleanup -> core appointments -> template
+    // post-cleanup -> agent unbind -> business delete (cascades the rest;
+    // agents use SetNull).
     await prisma.$transaction(async (tx) => {
       const template = getTemplate(membership.business.industry);
       await template?.cleanupBeforeAppointments?.(tx, businessId);

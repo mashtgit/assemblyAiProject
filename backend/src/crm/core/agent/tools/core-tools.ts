@@ -42,9 +42,9 @@ function localDateIn(now: Date, timeZone: string): string {
 }
 
 /**
- * The 11 core tools, in the existing relative order. Auto service extends
- * `get_business`/`create_appointment` via the template's `extendAgentTools`;
- * vehicle tools live in the auto-service template folder.
+ * The 11 core tools, in the existing relative order. Templates may extend
+ * `get_business`/`create_appointment` via `extendAgentTools`; template-specific
+ * tools live in their template folder.
  */
 export const coreToolDefinitions: readonly CrmToolDefinition[] = [
   {
@@ -305,10 +305,10 @@ export const coreToolDefinitions: readonly CrmToolDefinition[] = [
             actor: ctx.principal,
             source: "agent",
             body: {
+              ...input,
               contactId,
               employeeId: strOrNull(input.employeeId),
               serviceId,
-              vehicleId: strOrNull(input.vehicleId),
               status: typeof input.status === "string" && input.status ? input.status : "booked",
               startsAt,
               endsAt,

@@ -19,7 +19,7 @@ export type BusinessConfig = {
 };
 export type IndustryKey = string;
 export type ModuleKey = string;
-/** Core modules every template shares; auto_service adds vehicles/repair_orders. */
+/** Core modules every template shares. */
 export const CORE_MODULE_KEYS = ["contacts", "staff", "services", "appointments", "journal"] as const;
 
 export const WEEKDAYS: Weekday[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];

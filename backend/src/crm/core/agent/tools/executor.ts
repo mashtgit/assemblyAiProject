@@ -341,13 +341,16 @@ async function dispatch(
 
       return withKey(ctx, tool, idempotencyKey, input, async (tx) => {
         const created = await createAppointment({
-          businessId, actor, contactId,
-          employeeId: strOrNull(input.employeeId),
-          serviceId,
-          vehicleId: strOrNull(input.vehicleId),
-          status: typeof input.status === "string" && input.status ? input.status : "booked",
-          startsAt, endsAt, source: "agent",
-          note: typeof input.note === "string" ? input.note : null,
+          businessId, actor, source: "agent",
+          body: {
+            contactId,
+            employeeId: strOrNull(input.employeeId),
+            serviceId,
+            vehicleId: strOrNull(input.vehicleId),
+            status: typeof input.status === "string" && input.status ? input.status : "booked",
+            startsAt, endsAt,
+            note: typeof input.note === "string" ? input.note : null,
+          },
         }, tx);
         if (!created.ok) return serviceDeny(created.error);
         return { ok: true, data: { appointment: created.value } };
@@ -370,7 +373,7 @@ async function dispatch(
       return withKey(ctx, tool, idempotencyKey, input, async (tx) => {
         const updated = await updateAppointment({
           businessId, actor, id: appointmentId!,
-          fields: { startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString() },
+          body: { startsAt: startsAt.toISOString(), endsAt: endsAt.toISOString() },
         }, tx);
         if (!updated.ok) return serviceDeny(updated.error);
         return { ok: true, data: { appointment: updated.value } };

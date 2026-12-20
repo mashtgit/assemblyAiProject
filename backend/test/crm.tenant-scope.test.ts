@@ -54,6 +54,13 @@ function membership() {
   };
 }
 
+function autoMembership() {
+  return {
+    businessId: "b1", userId: "u1", role: "owner",
+    business: { id: "b1", name: "Garage", industry: "auto_service", config: templateConfig("auto_service", "UTC") },
+  };
+}
+
 function apptBody(overrides: Record<string, unknown> = {}) {
   return { contactId: "c1", employeeId: "e1", status: "booked", startsAt, endsAt, ...overrides };
 }
@@ -95,7 +102,7 @@ afterEach(async () => {
 });
 
 describe("assertSameBusiness", () => {
-  it.each<ScopedEntity>(["contact", "employee", "service", "vehicle", "appointment"])(
+  it.each<ScopedEntity>(["contact", "employee", "service", "appointment"])(
     "scopes the %s lookup to the context business and allows a same-business row",
     async (entity) => {
       mockPrisma[entity].findFirst.mockResolvedValue({ id: "x1" });
@@ -139,7 +146,6 @@ describe("cross-business references are denied by the shared scope", () => {
     { entity: "contact", field: "contactId", override: { contactId: "foreign-c" }, notFound: "contact_not_found" },
     { entity: "employee", field: "employeeId", override: { employeeId: "foreign-e" }, notFound: "employee_not_found" },
     { entity: "service", field: "serviceId", override: { serviceId: "foreign-s" }, notFound: "service_not_found" },
-    { entity: "vehicle", field: "vehicleId", override: { vehicleId: "foreign-v" }, notFound: "vehicle_not_found" },
   ])("appointment create referencing another business's $entity is denied", async ({ entity, field, override, notFound }) => {
     stubRefs();
     mockPrisma[entity as ScopedEntity].findFirst.mockResolvedValue(null);
@@ -148,6 +154,21 @@ describe("cross-business references are denied by the shared scope", () => {
     const res = await app.inject({ method: "POST", url: "/api/businesses/b1/appointments", headers, payload: apptBody(override) });
     expect(res.statusCode).toBe(404);
     expect(res.json()).toMatchObject({ code: notFound, field });
+    expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
+  });
+
+  it("appointment create referencing another business's vehicle is denied (auto)", async () => {
+    stubRefs();
+    mockPrisma.businessMember.findFirst.mockResolvedValue(autoMembership());
+    mockPrisma.vehicle.findFirst.mockResolvedValue(null);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/businesses/b1/appointments", headers,
+      payload: apptBody({ vehicleId: "foreign-v" }),
+    });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toMatchObject({ code: "vehicle_not_found", field: "vehicleId" });
     expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
   });
 

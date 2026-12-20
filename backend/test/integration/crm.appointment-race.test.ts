@@ -53,7 +53,7 @@ describeWithDb("appointment double-booking race", () => {
     // without it the status filter is empty and no conflict is ever seen.
     await prisma.businessMember.create({ data: { businessId, userId, role: "owner" } });
     contactId = (await prisma.contact.create({
-      data: { businessId, name: "Racer", phone: `+1555${String(Date.now()).slice(-7)}` },
+      data: { businessId, name: "Racer", firstName: "Racer", phone: `+1555${String(Date.now()).slice(-7)}` },
     })).id;
     employeeId = (await prisma.employee.create({ data: { businessId, name: "Stylist" } })).id;
   }, 120_000);
@@ -73,11 +73,13 @@ describeWithDb("appointment double-booking race", () => {
     const attempt = () => createAppointment({
       businessId,
       actor: { kind: "user", id: userId },
-      contactId,
-      employeeId,
-      status: "booked",
-      startsAt: "2027-01-15T10:00:00.000Z",
-      endsAt: "2027-01-15T11:00:00.000Z",
+      body: {
+        contactId,
+        employeeId,
+        status: "booked",
+        startsAt: "2027-01-15T10:00:00.000Z",
+        endsAt: "2027-01-15T11:00:00.000Z",
+      },
     });
     const results = await Promise.all([attempt(), attempt(), attempt(), attempt(), attempt(), attempt()]);
     const succeeded = results.filter((r) => r.ok);

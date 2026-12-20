@@ -279,23 +279,6 @@ describe("PUT /api/businesses/:businessId/appointments/:id", () => {
     expect(mockPrisma.appointment.count).not.toHaveBeenCalled();
   });
 
-  it("400s when the updated vehicle belongs to a different contact", async () => {
-    stubMember();
-    mockPrisma.appointment.findUnique.mockResolvedValue(existing());
-    mockPrisma.vehicle.findFirst.mockResolvedValue({ id: "v2", contactId: "c2" });
-    mockPrisma.vehicle.findUnique.mockResolvedValue({ id: "v2", contactId: "c2" });
-    const app = await buildApp();
-    apps.push(app);
-    const res = await update(app, "ap1", { vehicleId: "v2" });
-    expect(res.statusCode).toBe(400);
-    expect(res.json()).toEqual({
-      error: "vehicle does not belong to contact",
-      code: "vehicle_contact_mismatch",
-      field: "vehicleId",
-    });
-    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
-  });
-
   it("updates a free slot and excludes the appointment itself from the conflict count", async () => {
     stubMember();
     const app = await buildApp();
@@ -347,15 +330,13 @@ describe("PUT /api/businesses/:businessId/appointments/:id", () => {
     expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
   });
 
-  it("400s on object serviceId or vehicleId instead of silently clearing", async () => {
+  it("400s on an object serviceId instead of silently clearing", async () => {
     stubMember();
     const app = await buildApp();
     apps.push(app);
-    for (const payload of [{ serviceId: {} }, { vehicleId: { id: "v1" } }]) {
-      const res = await update(app, "ap1", payload);
-      expect(res.statusCode).toBe(400);
-      expect(res.json()).toMatchObject({ field: Object.keys(payload)[0] });
-    }
+    const res = await update(app, "ap1", { serviceId: {} });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ field: "serviceId" });
     expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
   });
 
@@ -444,7 +425,7 @@ describe("PUT /api/businesses/:businessId/appointments/:id", () => {
       businessId: "b1",
       actor: { kind: "user", id: "u1" },
       id: "ap1",
-      fields: { status: "booked" },
+      body: { status: "booked" },
     });
     expect(result.ok).toBe(false);
     expect(result.error.code).toBe("status_transition_not_allowed");
@@ -629,5 +610,145 @@ describe("DELETE /api/businesses/:businessId/appointments/:id", () => {
     expect(missing.json()).toEqual({ error: "appointment not found" });
     const broken = await remove(app);
     expect(broken.statusCode).toBe(500);
+  });
+});
+
+describe("PUT /api/businesses/:businessId/appointments/:id — auto service rules", () => {
+  function autoMembership() {
+    return {
+      businessId: "b1", userId: "u1", role: "owner",
+      business: {
+        id: "b1", name: "Garage", industry: "auto_service",
+        config: { ...templateConfig("auto_service", "Europe/Kyiv"), makes: ["Toyota"] },
+      },
+    };
+  }
+  function autoExisting() {
+    return existing({ serviceId: "s1", vehicleId: "v1" });
+  }
+  function stubAutoMember(make = "Lada") {
+    mockPrisma.businessMember.findFirst.mockResolvedValue(autoMembership());
+    mockPrisma.appointment.findUnique.mockResolvedValue(autoExisting());
+    mockPrisma.appointment.count.mockResolvedValue(0);
+    mockPrisma.employeeService.findUnique.mockResolvedValue({ id: "es1" });
+    mockPrisma.appointment.update.mockImplementation(async ({ data }: { data: unknown }) => ({ id: "ap1", ...(data as object) }));
+    mockPrisma.vehicle.findFirst.mockResolvedValue({ id: "v1", contactId: "c1" });
+    mockPrisma.vehicle.findUnique.mockResolvedValue({ id: "v1", contactId: "c1", make });
+  }
+
+  it("still allows a status-only update when the stored make is not serviced", async () => {
+    stubAutoMember("Lada");
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { status: "done" });
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.appointment.update).toHaveBeenCalled();
+    // The make check is gated on relation-touching keys, so status-only never queries the make.
+    expect(mockPrisma.vehicle.findUnique).not.toHaveBeenCalledWith({ where: { id: "v1" }, select: { make: true } });
+  });
+
+  it("still allows a note-only update when the stored make is not serviced", async () => {
+    stubAutoMember("Lada");
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { note: "x" });
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.appointment.update).toHaveBeenCalled();
+  });
+
+  it("still allows a time-only update when the stored make is not serviced", async () => {
+    stubAutoMember("Lada");
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { startsAt: movedStartsAt });
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.appointment.update).toHaveBeenCalled();
+  });
+
+  it("rejects a vehicle-touching update when the stored make is not serviced", async () => {
+    stubAutoMember("Lada");
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { vehicleId: "v1" });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "vehicle_make_not_serviceable", field: "vehicleId" });
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+  });
+
+  it("rejects a service-touching update when the stored make is not serviced", async () => {
+    stubAutoMember("Lada");
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { serviceId: "s1" });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "vehicle_make_not_serviceable", field: "vehicleId" });
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+  });
+
+  it("rejects a contact-touching update when the stored make is not serviced", async () => {
+    stubAutoMember("Lada");
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { contactId: "c1" });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "vehicle_make_not_serviceable", field: "vehicleId" });
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+  });
+
+  it("requires a service when clearing the service on an auto appointment", async () => {
+    stubAutoMember("Lada");
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { serviceId: null });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "service_required", field: "serviceId" });
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+  });
+
+  it("requires a vehicle when clearing the vehicle on an auto appointment", async () => {
+    stubAutoMember("Lada");
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { vehicleId: null });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "vehicle_required", field: "vehicleId" });
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+  });
+
+  it("404s when the new vehicle does not exist in the business", async () => {
+    stubAutoMember("Lada");
+    mockPrisma.vehicle.findFirst.mockResolvedValue(null);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { vehicleId: "v-new" });
+    expect(res.statusCode).toBe(404);
+    expect(res.json()).toMatchObject({ code: "vehicle_not_found", field: "vehicleId" });
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+  });
+
+  it("400s on an object vehicleId instead of silently clearing", async () => {
+    stubAutoMember("Lada");
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { vehicleId: { id: "v1" } });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ field: "vehicleId" });
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+  });
+
+  it("400s when the updated vehicle belongs to a different contact", async () => {
+    stubAutoMember("Lada");
+    mockPrisma.vehicle.findFirst.mockResolvedValue({ id: "v2", contactId: "c2" });
+    mockPrisma.vehicle.findUnique.mockResolvedValue({ id: "v2", contactId: "c2" });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { vehicleId: "v2" });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({
+      error: "vehicle does not belong to contact",
+      code: "vehicle_contact_mismatch",
+      field: "vehicleId",
+    });
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
   });
 });

@@ -92,7 +92,7 @@ export const repairOrdersRoutes: FastifyPluginAsync<{ config: Config }> = async 
     if (workSummary === undefined) return reply.code(400).send({ error: "workSummary must be a string up to 2000 characters", field: "workSummary" });
 
     if (!await assertSameBusiness(membership, "contact", contactId)) return reply.code(404).send(REF_ERRORS.contact);
-    if (!await assertSameBusiness(membership, "vehicle", vehicleId)) return reply.code(404).send(REF_ERRORS.vehicle);
+    if (!await prisma.vehicle.findFirst({ where: { id: vehicleId, businessId } })) return reply.code(404).send(REF_ERRORS.vehicle);
     if (!await assertSameBusiness(membership, "appointment", appointmentId)) return reply.code(404).send(REF_ERRORS.appointment);
 
     const vehicle = await prisma.vehicle.findUnique({ where: { id: vehicleId } });
@@ -162,7 +162,7 @@ export const repairOrdersRoutes: FastifyPluginAsync<{ config: Config }> = async 
     if (!existing) return reply.code(404).send({ error: "repair order not found" });
 
     if (data.contactId !== undefined && !await assertSameBusiness(membership, "contact", data.contactId)) return reply.code(404).send(REF_ERRORS.contact);
-    if (data.vehicleId !== undefined && !await assertSameBusiness(membership, "vehicle", data.vehicleId)) return reply.code(404).send(REF_ERRORS.vehicle);
+    if (data.vehicleId !== undefined && !await prisma.vehicle.findFirst({ where: { id: data.vehicleId, businessId } })) return reply.code(404).send(REF_ERRORS.vehicle);
     if (data.appointmentId && !await assertSameBusiness(membership, "appointment", data.appointmentId)) return reply.code(404).send(REF_ERRORS.appointment);
 
     const effectiveContactId = data.contactId ?? existing.contactId;

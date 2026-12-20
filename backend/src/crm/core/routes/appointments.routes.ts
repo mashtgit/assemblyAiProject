@@ -39,10 +39,7 @@ export const appointmentsRoutes: FastifyPluginAsync<{ config: Config }> = async 
     const body = (req.body ?? {}) as Record<string, unknown>;
     const result = await createAppointment({
       businessId, actor: { kind: "user", id: req.userId! }, source: "manual",
-      contactId: body.contactId, employeeId: body.employeeId, serviceId: body.serviceId,
-      vehicleId: body.vehicleId, status: body.status, startsAt: body.startsAt,
-      endsAt: body.endsAt, note: body.note, config: membership.business.config,
-      industry: membership.business.industry,
+      body, config: membership.business.config, industry: membership.business.industry,
     });
     if (!result.ok) {
       return reply.code(result.error.status).send(serviceErrorBody(result.error));
@@ -110,7 +107,7 @@ export const appointmentsRoutes: FastifyPluginAsync<{ config: Config }> = async 
 
     const body = (req.body ?? {}) as Record<string, unknown>;
     const result = await updateAppointment({
-      businessId, actor: { kind: "user", id: req.userId! }, id, fields: body,
+      businessId, actor: { kind: "user", id: req.userId! }, id, body,
       config: membership.business.config, industry: membership.business.industry,
     });
     if (!result.ok) {

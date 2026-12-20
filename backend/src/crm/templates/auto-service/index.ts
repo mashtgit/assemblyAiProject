@@ -1,6 +1,7 @@
 import type { BusinessStatus } from "../../core/settings/business-config.js";
 import { CORE_MODULE_KEYS } from "../../core/settings/business-config.js";
 import type { TemplateDefinition } from "../types.js";
+import { autoAppointmentHooks } from "./appointment-hooks.js";
 import { AUTO_SERVICE_MAKES, readMakes, validateAutoServiceConfig } from "./config.js";
 import { AUTO_SERVICE_SERVICES } from "./services.js";
 
@@ -29,4 +30,5 @@ export const AUTO_SERVICE_TEMPLATE: TemplateDefinition = {
   modules: [...CORE_MODULE_KEYS, "vehicles", "repair_orders"],
   validateConfig: validateAutoServiceConfig,
   businessInfo: ({ config }) => ({ makes: readMakes(config) ?? [] }),
+  appointments: autoAppointmentHooks,
 };

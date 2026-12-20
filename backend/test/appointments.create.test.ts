@@ -140,27 +140,11 @@ describe("POST /api/businesses/:businessId/appointments", () => {
     expect(mockPrisma.appointment.create).toHaveBeenCalledWith({
       data: {
         businessId: "b1", contactId: "c1", employeeId: "e1",
-        serviceId: null, vehicleId: null, status: "booked",
+        serviceId: null, status: "booked",
         startsAt: new Date(startsAt), endsAt: new Date(endsAt),
         source: "manual", note: "first visit",
       },
     });
-  });
-
-  it("400s when the vehicle belongs to a different contact", async () => {
-    stubMember();
-    mockPrisma.vehicle.findFirst.mockResolvedValue({ id: "v1", contactId: "c2" });
-    mockPrisma.vehicle.findUnique.mockResolvedValue({ id: "v1", contactId: "c2" });
-    const app = await buildApp();
-    apps.push(app);
-    const res = await post(app, body({ vehicleId: "v1" }));
-    expect(res.statusCode).toBe(400);
-    expect(res.json()).toEqual({
-      error: "vehicle does not belong to contact",
-      code: "vehicle_contact_mismatch",
-      field: "vehicleId",
-    });
-    expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
   });
 
   it("400s when the manual time is before opening hours", async () => {
@@ -396,13 +380,15 @@ describe("POST /api/businesses/:businessId/appointments", () => {
     const result = await createAppointment({
       businessId: "b1",
       actor: { kind: "user", id: "u1" },
-      contactId: "c1",
-      employeeId: "e1",
-      serviceId: "s1",
-      vehicleId: "v1",
-      status: "done",
-      startsAt: new Date(startsAt),
-      endsAt: new Date(endsAt),
+      body: {
+        contactId: "c1",
+        employeeId: "e1",
+        serviceId: "s1",
+        vehicleId: "v1",
+        status: "done",
+        startsAt: new Date(startsAt),
+        endsAt: new Date(endsAt),
+      },
     });
     expect(result.ok).toBe(false);
     expect(result.error.code).toBe("status_transition_not_allowed");
@@ -593,6 +579,50 @@ describe("auto_service appointment rules", () => {
 
   it("accepts an appointment when vehicle and service are serviced", async () => {
     stubAutoMember("Toyota");
+    const app = await buildApp();
+    apps.push(app);
+    const res = await post(app, body({ vehicleId: "v1", serviceId: "s1" }));
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.appointment.create).toHaveBeenCalledWith({
+      data: expect.objectContaining({ vehicleId: "v1", serviceId: "s1" }),
+    });
+  });
+
+  it("400s when the vehicle belongs to a different contact", async () => {
+    stubAutoMember();
+    mockPrisma.vehicle.findFirst.mockResolvedValue({ id: "v1", contactId: "c2" });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await post(app, body({ vehicleId: "v1", serviceId: "s1" }));
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toEqual({
+      error: "vehicle does not belong to contact",
+      code: "vehicle_contact_mismatch",
+      field: "vehicleId",
+    });
+    expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
+  });
+
+  it("requires a vehicle even when the vehicles module is disabled (unconditional rule)", async () => {
+    stubAutoMember();
+    mockPrisma.business.findUnique.mockResolvedValue({ ...policyFacts(["vehicles"]), industry: "auto_service" });
+    mockPrisma.industryModule.findMany.mockResolvedValue(
+      MODULES.filter((m) => m !== "vehicles").map((moduleKey) => ({ moduleKey })),
+    );
+    const app = await buildApp();
+    apps.push(app);
+    const res = await post(app, body({ serviceId: "s1" }));
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "vehicle_required", field: "vehicleId" });
+    expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
+  });
+
+  it("creates a valid auto appointment regardless of the vehicles module activation", async () => {
+    stubAutoMember("Toyota");
+    mockPrisma.business.findUnique.mockResolvedValue({ ...policyFacts(["vehicles"]), industry: "auto_service" });
+    mockPrisma.industryModule.findMany.mockResolvedValue(
+      MODULES.filter((m) => m !== "vehicles").map((moduleKey) => ({ moduleKey })),
+    );
     const app = await buildApp();
     apps.push(app);
     const res = await post(app, body({ vehicleId: "v1", serviceId: "s1" }));

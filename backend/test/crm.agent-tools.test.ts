@@ -214,11 +214,13 @@ describe("executeCrmTool - trusted scope and delegation", () => {
     expect(mockAppointments.createAppointment).toHaveBeenCalledWith(expect.objectContaining({
       businessId: "b1",
       actor: { kind: "agent", id: "a1" },
-      contactId: "c1",
-      serviceId: "s1",
       source: "agent",
-      status: "booked",
-      endsAt: new Date("2026-12-12T10:30:00.000Z"),
+      body: expect.objectContaining({
+        contactId: "c1",
+        serviceId: "s1",
+        status: "booked",
+        endsAt: new Date("2026-12-12T10:30:00.000Z"),
+      }),
     }), undefined);
   });
 

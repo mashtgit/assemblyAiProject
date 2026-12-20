@@ -130,6 +130,19 @@ describe("AppointmentsTab slot picker", () => {
     expect(screen.getByText(new RegExp(`Times shown in ${TZ}`))).toBeTruthy();
   });
 
+  it("offers No service and has no vehicle field, add-vehicle button, or vehicle column", async () => {
+    mocked.listAppointments.mockResolvedValue({ appointments: [appointmentFixture()] });
+    renderTab();
+    await waitForFormReady();
+    const form = formRegion();
+    expect(within(form).queryByLabelText("Vehicle")).toBeNull();
+    expect(within(form).queryByRole("button", { name: "Add vehicle" })).toBeNull();
+    expect(within(form).getByLabelText("Service").querySelector('option[value=""]')?.textContent)
+      .toBe("No service (30 min)");
+    await screen.findByLabelText("Status for Dana");
+    expect(screen.getAllByRole("columnheader").map((th) => th.textContent)).not.toContain("Vehicle");
+  });
+
   it("disables a closed date and shows its note", () => {
     renderTab(makeConfig({ closedDates: [{ date: today, note: "Christmas" }] }));
     const day = screen.getByRole("button", { name: today }) as HTMLButtonElement;
@@ -179,6 +192,7 @@ describe("AppointmentsTab slot picker", () => {
       startsAt: slot2.startsAt,
     });
     expect(payload).not.toHaveProperty("endsAt");
+    expect(payload).not.toHaveProperty("vehicleId");
   });
 
   it("shows a friendly message on slot_taken and refreshes the slots", async () => {

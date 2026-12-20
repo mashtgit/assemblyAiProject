@@ -5,7 +5,8 @@ import { crmApi } from "../../api";
 import { monthDays, shiftMonth, weekdayOf } from "../../calendar";
 import { eligibleEmployees } from "../../employee-filter";
 import { dayKey, formatSlotLabel, zonedDateTimeToIso } from "../../time";
-import type { Appointment, Business, Contact, Employee, Service, Slot, Vehicle } from "../../types";
+import { getTemplateUi } from "../../../templates";
+import type { Appointment, Business, Contact, Employee, ModuleStatus, Service, Slot } from "../../types";
 
 const inputClass = "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm";
 type AppointmentFilters = { from?: string; to?: string; employeeId?: string; status?: string };
@@ -20,13 +21,9 @@ const ERROR_TEXT: Record<string, string> = {
   status_not_started: "The appointment has not started yet — it can be marked Done only after it starts.",
 };
 
-function errorText(error: unknown): string {
-  const e = error as Error & { code?: string };
-  return (e.code && ERROR_TEXT[e.code]) || String(e?.message ?? error);
-}
-
 export default function AppointmentsTab({ business }: { business: Business }) {
-  const isAuto = business.industry === "auto_service";
+  const extension = getTemplateUi(business.industry)?.appointments;
+  const errorMessages = { ...ERROR_TEXT, ...(extension?.errorMessages ?? {}) };
   const timeZone = business.config.timezone;
   const schedule = business.config.schedule;
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -37,14 +34,15 @@ export default function AppointmentsTab({ business }: { business: Business }) {
     const timer = setInterval(() => setNowMs(Date.now()), 30_000);
     return () => clearInterval(timer);
   }, []);
-  const [vehiclesEnabled, setVehiclesEnabled] = useState(false);
+
   const initialStatus = business.config.statuses.find((status) => status.kind === "active")?.key
     ?? business.config.statuses[0]?.key ?? "";
 
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [employees, setEmployees] = useState<Employee[]>([]);
   const [services, setServices] = useState<Service[]>([]);
-  const [vehicles, setVehicles] = useState<Vehicle[]>([]);
+  const [modules, setModules] = useState<ModuleStatus[]>([]);
+  const [listData, setListData] = useState<unknown>(null);
   const [referenceLoading, setReferenceLoading] = useState(true);
   const [referenceLoaded, setReferenceLoaded] = useState(false);
   const [referenceError, setReferenceError] = useState("");
@@ -62,12 +60,7 @@ export default function AppointmentsTab({ business }: { business: Business }) {
   const [contactId, setContactId] = useState("");
   const [employeeId, setEmployeeId] = useState("");
   const [serviceId, setServiceId] = useState("");
-  const [vehicleId, setVehicleId] = useState("");
-  const [creatingVehicle, setCreatingVehicle] = useState(false);
-  const [newVehicleMake, setNewVehicleMake] = useState("");
-  const [newVehicleModel, setNewVehicleModel] = useState("");
-  const [newVehiclePlate, setNewVehiclePlate] = useState("");
-  const [vehicleCreating, setVehicleCreating] = useState(false);
+  const [values, setValues] = useState<Record<string, unknown>>(() => extension?.initialValues?.(null) ?? {});
   const [day, setDay] = useState(today);
   const [month, setMonth] = useState(today.slice(0, 7));
   const [slots, setSlots] = useState<Slot[]>([]);
@@ -98,20 +91,25 @@ export default function AppointmentsTab({ business }: { business: Business }) {
         crmApi.listModules(business.id).catch(() => null),
       ]);
       if (!active) return;
-      const allowed = modulesResult?.modules.some((m) => m.key === "vehicles" && m.allowed) ?? false;
-      setVehiclesEnabled(allowed);
-      const vehicleResult = allowed ? await crmApi.listVehicles(business.id) : { vehicles: [] as Vehicle[] };
-      if (!active) return;
       setContacts(contactResult.contacts);
       setEmployees(employeeResult.employees);
       setServices(serviceResult.services);
-      setVehicles(vehicleResult.vehicles);
+      setModules(modulesResult?.modules ?? []);
       setReferenceLoaded(true);
     })()
       .catch((e) => { if (active) setReferenceError(String((e as Error).message)); })
       .finally(() => { if (active) setReferenceLoading(false); });
     return () => { active = false; };
   }, [business.id]);
+
+  useEffect(() => {
+    if (!extension?.list) return;
+    let active = true;
+    extension.list.load({ business, modules })
+      .then((data) => { if (active) setListData(data); })
+      .catch(() => { if (active) setListData(null); });
+    return () => { active = false; };
+  }, [business.id, modules, extension]);
 
   useEffect(() => {
     let active = true;
@@ -147,44 +145,19 @@ export default function AppointmentsTab({ business }: { business: Business }) {
     return () => { active = false; };
   }, [business.id, day, employeeId, serviceId, slotRefresh]);
 
+  function errorText(error: unknown): string {
+    const e = error as Error & { code?: string };
+    return (e.code && errorMessages[e.code]) || String(e?.message ?? error);
+  }
+
   function resetForm() {
     setContactId("");
     setEmployeeId("");
     setServiceId("");
-    setVehicleId("");
+    setValues(extension?.initialValues?.(null) ?? {});
     setSelectedSlot(null);
     setMoving(null);
     setFormError("");
-    cancelNewVehicle();
-  }
-
-  function cancelNewVehicle() {
-    setCreatingVehicle(false);
-    setNewVehicleMake("");
-    setNewVehicleModel("");
-    setNewVehiclePlate("");
-  }
-
-  async function createNewVehicle() {
-    if (!contactId) return;
-    setVehicleCreating(true);
-    setFormError("");
-    try {
-      const result = await crmApi.createVehicle(business.id, {
-        contactId,
-        make: newVehicleMake.trim(),
-        model: newVehicleModel.trim(),
-        plate: newVehiclePlate.trim() || null,
-      });
-      const vehicle = result.vehicle;
-      setVehicles((current) => [...current, vehicle]);
-      setVehicleId(vehicle.id);
-      cancelNewVehicle();
-    } catch (e) {
-      setFormError(String((e as Error).message));
-    } finally {
-      setVehicleCreating(false);
-    }
   }
 
   function applyFilters(e: FormEvent) {
@@ -202,21 +175,19 @@ export default function AppointmentsTab({ business }: { business: Business }) {
     }
   }
 
+  const mode: "create" | "move" = moving ? "move" : "create";
+  const canSubmit = extension?.canSubmit?.({ business, contactId, serviceId, values, modules, mode }) ?? true;
+
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (!selectedSlot) {
       setFormError("Pick a free time slot");
       return;
     }
-    if (isAuto && !moving) {
-      if (!vehicleId) {
-        setFormError("Select a vehicle");
-        return;
-      }
-      if (!serviceId) {
-        setFormError("Select a service");
-        return;
-      }
+    const validationError = extension?.validateSubmit?.({ business, contactId, serviceId, values, modules, mode: "create" });
+    if (validationError) {
+      setFormError(validationError);
+      return;
     }
     setSaving(true);
     setFormError("");
@@ -228,9 +199,9 @@ export default function AppointmentsTab({ business }: { business: Business }) {
           contactId,
           employeeId: employeeId || null,
           serviceId: serviceId || null,
-          vehicleId: vehiclesEnabled ? vehicleId || null : null,
           status: initialStatus,
           startsAt: selectedSlot.startsAt,
+          ...values,
         });
       }
       resetForm();
@@ -252,7 +223,7 @@ export default function AppointmentsTab({ business }: { business: Business }) {
     setContactId(appointment.contactId);
     setEmployeeId(appointment.employeeId ?? "");
     setServiceId(appointment.serviceId ?? "");
-    setVehicleId(appointment.vehicleId ?? "");
+    setValues(extension?.initialValues?.(appointment) ?? {});
     const appointmentDay = dayKey(appointment.startsAt, timeZone);
     setDay(appointmentDay);
     setMonth(appointmentDay.slice(0, 7));
@@ -319,23 +290,13 @@ export default function AppointmentsTab({ business }: { business: Business }) {
   const contactName = (id: string) => contacts.find((contact) => contact.id === id)?.name ?? "—";
   const employeeName = (id: string | null) => employees.find((employee) => employee.id === id)?.name ?? "—";
   const serviceName = (id: string | null) => services.find((service) => service.id === id)?.name ?? "—";
-  const vehicleName = (id: string | null) => {
-    const vehicle = vehicles.find((item) => item.id === id);
-    return vehicle ? `${vehicle.make} ${vehicle.model}${vehicle.plate ? ` · ${vehicle.plate}` : ""}` : "—";
-  };
-  const makeServiced = (make: string) => {
-    const makes = business.config.makes;
-    if (!makes) return true;
-    return makes.some((item) => item.trim().toLowerCase() === make.trim().toLowerCase());
-  };
-  const contactVehicles = vehicles.filter(
-    (vehicle) => vehicle.contactId === contactId && (!isAuto || makeServiced(vehicle.make)),
-  );
   const slotDuration = selectedSlot
     ? Math.round((new Date(selectedSlot.endsAt).getTime() - new Date(selectedSlot.startsAt).getTime()) / 60_000)
     : 0;
   const movingLocked = Boolean(moving);
   const visibleSlots = slots.filter((slot) => new Date(slot.startsAt).getTime() > nowMs);
+  const columns = extension?.list?.columns(listData, { business, modules }) ?? [];
+  const FormFields = extension?.FormFields;
 
   return (
     <div className="space-y-6">
@@ -348,7 +309,7 @@ export default function AppointmentsTab({ business }: { business: Business }) {
         {formError && <div role="alert" className="mb-3 rounded-lg bg-red-50 p-3 text-sm text-red-700">{formError}</div>}
         <form onSubmit={submit} className="grid gap-4 md:grid-cols-2">
           <label className="text-sm font-medium">Contact
-            <select disabled={movingLocked} required value={contactId} onChange={(e) => { setContactId(e.target.value); setVehicleId(""); }} className={`${inputClass} mt-1`}>
+            <select disabled={movingLocked} required value={contactId} onChange={(e) => { setContactId(e.target.value); setValues(extension?.initialValues?.(null) ?? {}); }} className={`${inputClass} mt-1`}>
               <option value="">Select contact</option>
               {contacts.map((contact) => <option key={contact.id} value={contact.id}>{contact.name} · {contact.phone}</option>)}
             </select>
@@ -373,44 +334,21 @@ export default function AppointmentsTab({ business }: { business: Business }) {
               }}
               className={`${inputClass} mt-1`}
             >
-              {!isAuto && <option value="">No service (30 min)</option>}
+              {extension?.allowEmptyService !== false && <option value="">No service (30 min)</option>}
               {services.map((service) => <option key={service.id} value={service.id}>{service.name} · {service.durationMinutes} min</option>)}
             </select>
           </label>
-          {vehiclesEnabled && (
-            <div className="flex items-end gap-2">
-              <label className="text-sm font-medium shrink-0">Vehicle
-                <select disabled={movingLocked} value={vehicleId} onChange={(e) => setVehicleId(e.target.value)} className={`${inputClass} mt-1`}>
-                  {!isAuto && <option value="">No vehicle</option>}
-                  {contactVehicles.map((vehicle) => (
-                    <option key={vehicle.id} value={vehicle.id}>{vehicle.make} {vehicle.model}{vehicle.plate ? ` · ${vehicle.plate}` : ""}</option>
-                  ))}
-                </select>
-              </label>
-              {!creatingVehicle && contactId && (
-                <Button type="button" size="sm" onClick={() => setCreatingVehicle(true)} disabled={vehicleCreating}>Add vehicle</Button>
-              )}
-            </div>
-          )}
-          {creatingVehicle && contactId && (
-            <div className="md:col-span-2 rounded-lg border border-slate-200 bg-white p-3 mt-2">
-              <p className="mb-2 text-sm font-medium">New vehicle for {contacts.find((c) => c.id === contactId)?.name}</p>
-              <div className="grid gap-2 md:grid-cols-3">
-                <label className="text-sm font-medium">Make
-                  <input required value={newVehicleMake} onChange={(e) => setNewVehicleMake(e.target.value)} className={inputClass} placeholder="Make" />
-                </label>
-                <label className="text-sm font-medium">Model
-                  <input required value={newVehicleModel} onChange={(e) => setNewVehicleModel(e.target.value)} className={inputClass} placeholder="Model" />
-                </label>
-                <label className="text-sm font-medium">Plate
-                  <input value={newVehiclePlate} onChange={(e) => setNewVehiclePlate(e.target.value)} className={inputClass} placeholder="Plate (optional)" />
-                </label>
-              </div>
-              <div className="flex gap-2 mt-2">
-                <Button type="button" size="sm" variant="secondary" onClick={cancelNewVehicle} disabled={vehicleCreating}>Cancel</Button>
-                <Button type="button" size="sm" onClick={createNewVehicle} disabled={vehicleCreating || !newVehicleMake || !newVehicleModel}>Create</Button>
-              </div>
-            </div>
+          {FormFields && (
+            <FormFields
+              business={business}
+              contactId={contactId}
+              serviceId={serviceId}
+              appointment={moving}
+              values={values}
+              onChange={setValues}
+              disabled={movingLocked}
+              modules={modules}
+            />
           )}
 
           <div className="md:col-span-2" role="group" aria-label="Appointment calendar">
@@ -494,7 +432,7 @@ export default function AppointmentsTab({ business }: { business: Business }) {
           </div>
 
           <div className="flex items-center gap-2 md:col-span-2">
-            <Button type="submit" size="sm" loading={saving} disabled={!referenceLoaded || !contactId || !selectedSlot || (isAuto && !moving && (!vehicleId || !serviceId))}>
+            <Button type="submit" size="sm" loading={saving} disabled={!referenceLoaded || !contactId || !selectedSlot || !canSubmit}>
               {moving ? "Move appointment" : "Create appointment"}
             </Button>
             {moving && (
@@ -531,7 +469,7 @@ export default function AppointmentsTab({ business }: { business: Business }) {
             <table className="w-full text-sm">
               <thead><tr className="border-b border-slate-200 text-left text-slate-500">
                 <th className="py-2 pr-4 font-medium">When</th><th className="py-2 pr-4 font-medium">Contact</th><th className="py-2 pr-4 font-medium">Employee</th><th className="py-2 pr-4 font-medium">Service</th>
-                {vehiclesEnabled && <th className="py-2 pr-4 font-medium">Vehicle</th>}
+                {columns.map((col) => <th key={col.header} className="py-2 pr-4 font-medium">{col.header}</th>)}
                 <th className="py-2 pr-4 font-medium">Status</th><th className="py-2 font-medium">Actions</th>
               </tr></thead>
               <tbody className="divide-y divide-slate-100">
@@ -544,7 +482,7 @@ export default function AppointmentsTab({ business }: { business: Business }) {
                     <td className="py-3 pr-4 font-medium">{contactName(appointment.contactId)}{appointment.note && <p className="max-w-xs truncate font-normal text-slate-500">{appointment.note}</p>}</td>
                     <td className="py-3 pr-4">{employeeName(appointment.employeeId)}</td>
                     <td className="py-3 pr-4">{serviceName(appointment.serviceId)}</td>
-                    {vehiclesEnabled && <td className="py-3 pr-4">{vehicleName(appointment.vehicleId)}</td>}
+                    {columns.map((col) => <td key={col.header} className="py-3 pr-4">{col.render(appointment as Appointment & Record<string, unknown>)}</td>)}
                     <td className="py-3 pr-4">
                       <select aria-label={`Status for ${contactName(appointment.contactId)}`} value={appointment.status} disabled={busyId !== null} onChange={(e) => void changeStatus(appointment, e.target.value)} className="rounded-lg border border-slate-200 bg-white px-2 py-1.5 text-sm">
                         {!business.config.statuses.some((item) => item.key === appointment.status) && <option value={appointment.status}>{appointment.status}</option>}

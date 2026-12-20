@@ -2,7 +2,7 @@ import { useEffect, useState, type FormEvent } from "react";
 import { Plus, Trash2 } from "lucide-react";
 import { Button } from "../../../../theme";
 import { crmApi } from "../../api";
-import { validateConfig } from "../../config";
+import { validateConfigForIndustry } from "../../../templates";
 import { monthDays, shiftMonth } from "../../calendar";
 import { dayKey } from "../../time";
 import TimezonePicker from "../TimezonePicker";
@@ -140,7 +140,7 @@ export default function ParamsTab({ business, onUpdated }: {
 
   async function save(e: FormEvent) {
     e.preventDefault();
-    const validationErrors = validateConfig(config);
+    const validationErrors = validateConfigForIndustry(business.industry, config);
     if (validationErrors.length > 0) {
       setError(validationErrors.map(({ field, message }) => `${field}: ${message}`).join(" · "));
       setSaved(false);

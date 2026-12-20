@@ -149,3 +149,19 @@ describe("ParamsTab working hours", () => {
     expect(screen.getByText(/existing appointments keep their stored UTC times/i)).toBeTruthy();
   });
 });
+
+describe("ParamsTab industry validation", () => {
+  it("blocks saving an auto config with duplicate makes and does not call updateConfig", async () => {
+    const autoBusiness: Business = {
+      ...business,
+      industry: "auto_service",
+      config: { ...config, makes: ["Toyota", "toyota"] },
+    };
+    mocked.updateConfig.mockResolvedValue({ business: autoBusiness });
+    render(<ParamsTab business={autoBusiness} onUpdated={vi.fn()} />);
+
+    fireEvent.click(screen.getByRole("button", { name: "Save configuration" }));
+    expect(await screen.findByText(/makes:/i)).toBeTruthy();
+    expect(mocked.updateConfig).not.toHaveBeenCalled();
+  });
+});

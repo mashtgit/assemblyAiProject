@@ -1,6 +1,7 @@
 import type { BusinessStatus } from "../../core/settings/business-config.js";
 import { CORE_MODULE_KEYS } from "../../core/settings/business-config.js";
 import type { TemplateDefinition } from "../types.js";
+import { autoServiceAgentTools } from "./agent-tools.js";
 import { autoAppointmentHooks } from "./appointment-hooks.js";
 import { AUTO_SERVICE_MAKES, readMakes, validateAutoServiceConfig } from "./config.js";
 import { AUTO_SERVICE_SERVICES } from "./services.js";
@@ -30,5 +31,18 @@ export const AUTO_SERVICE_TEMPLATE: TemplateDefinition = {
   modules: [...CORE_MODULE_KEYS, "vehicles", "repair_orders"],
   validateConfig: validateAutoServiceConfig,
   businessInfo: ({ config }) => ({ makes: readMakes(config) ?? [] }),
+  agentTools: autoServiceAgentTools,
+  extendAgentTools: {
+    get_business: {
+      descriptionSuffix: ", including the car makes it services (auto service).",
+    },
+    create_appointment: {
+      descriptionSuffix:
+        " For auto service, vehicleId and serviceId (from list_services) are required and the vehicle make must be serviced by the business.",
+      parameters: {
+        vehicleId: { type: "string", description: "Vehicle id from get_vehicle/create_vehicle; required for auto service" },
+      },
+    },
+  },
   appointments: autoAppointmentHooks,
 };

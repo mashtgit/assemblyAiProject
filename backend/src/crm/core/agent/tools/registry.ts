@@ -1,59 +1,46 @@
-import type { ModuleAction, ModuleKey } from "../../services/authorization.js";
+import { listTemplates } from "../../../templates/index.js";
+import type { CrmToolDefinition } from "./contract.js";
+import { coreToolDefinitions } from "./core-tools.js";
 
-export const CRM_TOOL_NAMES = [
-  "get_business",
-  "get_business_hours",
-  "list_contacts",
-  "create_contact",
-  "update_contact",
-  "list_services",
-  "list_employees",
-  "list_slots",
-  "create_appointment",
-  "reschedule_appointment",
-  "cancel_appointment",
-  "get_vehicle",
-  "create_vehicle",
-  "update_vehicle",
-] as const;
+/** Any composed tool name (core + every template's `agentTools`). */
+export type CrmToolName = string;
 
-export type CrmToolName = (typeof CRM_TOOL_NAMES)[number];
+function clone(def: CrmToolDefinition): CrmToolDefinition {
+  return { ...def };
+}
 
-/** Tool -> module gate. `get_business` has no module gate; its scope still comes from the trusted context. */
-export const CRM_TOOL_MODULES: Record<CrmToolName, ModuleKey | null> = {
-  get_business: null,
-  get_business_hours: null,
-  list_contacts: "contacts",
-  create_contact: "contacts",
-  update_contact: "contacts",
-  list_services: "services",
-  list_employees: "staff",
-  list_slots: "appointments",
-  create_appointment: "appointments",
-  reschedule_appointment: "appointments",
-  cancel_appointment: "appointments",
-  get_vehicle: "vehicles",
-  create_vehicle: "vehicles",
-  update_vehicle: "vehicles",
-};
+/**
+ * The full composed tool set: the 11 core tools (in their existing order)
+ * followed by each template's `agentTools`, then each template's
+ * `extendAgentTools` patches applied in place (descriptionSuffix appended,
+ * parameters shallow-merged, required union de-duplicated). Order preserves
+ * the existing 14 names.
+ */
+export function listCrmTools(): CrmToolDefinition[] {
+  const tools: CrmToolDefinition[] = [
+    ...coreToolDefinitions.map(clone),
+    ...listTemplates().flatMap((template) => (template.agentTools ?? []).map(clone)),
+  ];
+  for (const template of listTemplates()) {
+    const patches = template.extendAgentTools;
+    if (!patches) continue;
+    for (const [name, patch] of Object.entries(patches)) {
+      const tool = tools.find((candidate) => candidate.name === name);
+      if (!tool) continue;
+      if (patch.descriptionSuffix) tool.description += patch.descriptionSuffix;
+      if (patch.parameters) tool.parameters = { ...tool.parameters, ...patch.parameters };
+      if (patch.required) {
+        tool.required = [...new Set([...(tool.required ?? []), ...patch.required])];
+      }
+    }
+  }
+  return tools;
+}
 
-export const CRM_TOOL_ACTIONS: Record<CrmToolName, ModuleAction> = {
-  get_business: "read",
-  get_business_hours: "read",
-  list_contacts: "read",
-  create_contact: "write",
-  update_contact: "write",
-  list_services: "read",
-  list_employees: "read",
-  list_slots: "read",
-  create_appointment: "write",
-  reschedule_appointment: "write",
-  cancel_appointment: "write",
-  get_vehicle: "read",
-  create_vehicle: "write",
-  update_vehicle: "write",
-};
+export function getCrmTool(name: string): CrmToolDefinition | undefined {
+  return listCrmTools().find((tool) => tool.name === name);
+}
 
 export function isCrmTool(name: string): name is CrmToolName {
-  return (CRM_TOOL_NAMES as readonly string[]).includes(name);
+  return listCrmTools().some((tool) => tool.name === name);
 }

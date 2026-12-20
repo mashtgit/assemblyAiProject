@@ -110,6 +110,23 @@ describe("PUT /api/agents/:id/permissions", () => {
     expect(mockPrisma.$transaction).not.toHaveBeenCalled();
   });
 
+  it("accepts get_vehicle and update_vehicle grants", async () => {
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/agents/a1/permissions", headers,
+      payload: { actions: ["get_vehicle", "update_vehicle"] },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ actions: ["get_vehicle", "update_vehicle"] });
+    expect(mockPrisma.agentPermission.createMany).toHaveBeenCalledWith({
+      data: [
+        { agentId: "a1", action: "get_vehicle" },
+        { agentId: "a1", action: "update_vehicle" },
+      ],
+    });
+  });
+
   it("404s for a non-owner without touching grants", async () => {
     mockPrisma.agent.findFirst.mockResolvedValue(null);
     const app = await buildApp();

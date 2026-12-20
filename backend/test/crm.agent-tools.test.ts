@@ -10,9 +10,10 @@ const { mockPrisma, mockContacts, mockAppointments } = vi.hoisted(() => ({
     industryModule: { findMany: vi.fn() },
     contact: { findMany: vi.fn(), findFirst: vi.fn() },
     service: { findMany: vi.fn(), findFirst: vi.fn() },
-    vehicle: { findMany: vi.fn(), findFirst: vi.fn() },
+    vehicle: { findMany: vi.fn(), findFirst: vi.fn(), create: vi.fn(), update: vi.fn() },
     employee: { findMany: vi.fn() },
     appointment: { findFirst: vi.fn() },
+    activity: { create: vi.fn() },
   },
   mockContacts: { createContact: vi.fn() },
   mockAppointments: {
@@ -342,6 +343,72 @@ describe("executeCrmTool - get_business_hours", () => {
   it("treats an unregistered tool name as unknown", async () => {
     const result = await executeCrmTool(ctx, { tool: "get_business_hours_extra" as never, input: {} });
     expect(result).toEqual({ ok: false, error: "unknown_tool" });
+  });
+});
+
+describe("executeCrmTool - get_business", () => {
+  it("returns the beauty business identity without makes", async () => {
+    mockPrisma.agentPermission.findUnique.mockResolvedValue({ agentId: "a1", action: "get_business" });
+    const result = await executeCrmTool(ctx, { tool: "get_business", input: {} });
+    expect(result).toEqual({
+      ok: true,
+      data: { business: { id: "b1", name: "My salon", industry: "beauty_salon" } },
+    });
+  });
+
+  it("returns the auto business makes from the template businessInfo", async () => {
+    const config = templateConfig("auto_service", "UTC");
+    (config as { makes?: unknown }).makes = ["Toyota"];
+    mockPrisma.business.findUnique.mockResolvedValue({ ...businessRow, industry: "auto_service", config });
+    const result = await executeCrmTool(ctx, { tool: "get_business", input: {} });
+    expect(result).toEqual({
+      ok: true,
+      data: { business: { id: "b1", name: "My salon", industry: "auto_service", makes: ["Toyota"] } },
+    });
+  });
+
+  it("returns an empty makes array when the auto config has none", async () => {
+    const config = templateConfig("auto_service", "UTC");
+    delete (config as { makes?: unknown }).makes;
+    mockPrisma.business.findUnique.mockResolvedValue({ ...businessRow, industry: "auto_service", config });
+    const result = await executeCrmTool(ctx, { tool: "get_business", input: {} });
+    expect(result).toEqual({
+      ok: true,
+      data: { business: { id: "b1", name: "My salon", industry: "auto_service", makes: [] } },
+    });
+  });
+});
+
+describe("executeCrmTool - vehicles", () => {
+  it("create_vehicle rejects an unserviced make", async () => {
+    mockPrisma.agentPermission.findUnique.mockResolvedValue({ agentId: "a1", action: "create_vehicle" });
+    mockPrisma.agentPermission.findMany.mockResolvedValue([{ agentId: "a1", action: "create_vehicle" }]);
+    const config = templateConfig("auto_service", "UTC");
+    (config as { makes?: unknown }).makes = ["Toyota"];
+    mockPrisma.business.findUnique.mockResolvedValue({ ...businessRow, industry: "auto_service", config });
+    const result = await executeCrmTool(ctx, {
+      tool: "create_vehicle",
+      input: { contactId: "c1", make: "Ford", model: "F-150" },
+    });
+    expect(result).toEqual({ ok: false, error: "vehicle_make_not_serviceable" });
+    expect(mockPrisma.vehicle.create).not.toHaveBeenCalled();
+  });
+
+  it("update_vehicle records a vehicle.updated activity", async () => {
+    mockPrisma.agentPermission.findUnique.mockResolvedValue({ agentId: "a1", action: "update_vehicle" });
+    mockPrisma.agentPermission.findMany.mockResolvedValue([{ agentId: "a1", action: "update_vehicle" }]);
+    mockPrisma.vehicle.findFirst.mockResolvedValue({ id: "v1", make: "Toyota", model: "Corolla", plate: "AA123" });
+    mockPrisma.vehicle.update.mockResolvedValue({ id: "v1", make: "Toyota", model: "Camry", plate: "AA123" });
+    mockPrisma.activity.create.mockResolvedValue({ id: "act1" });
+    const result = await executeCrmTool(ctx, { tool: "update_vehicle", input: { vehicleId: "v1", model: "Camry" } });
+    expect(result.ok).toBe(true);
+    expect(mockPrisma.vehicle.update).toHaveBeenCalledWith({
+      where: { id: "v1", businessId: "b1" },
+      data: { model: "Camry" },
+    });
+    expect(mockPrisma.activity.create).toHaveBeenCalledWith(
+      expect.objectContaining({ data: expect.objectContaining({ eventType: "vehicle.updated" }) }),
+    );
   });
 });
 

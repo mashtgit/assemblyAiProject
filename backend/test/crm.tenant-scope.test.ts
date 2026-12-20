@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { signSession } from "../src/auth/session.js";
 import type { Config } from "../src/config.js";
 import { crmRoutes } from "../src/crm/index.js";
-import { assertSameBusiness, type BusinessContext, type ScopedEntity } from "../src/crm/services/tenant-scope.js";
+import { assertSameBusiness, type BusinessContext, type ScopedEntity } from "../src/crm/core/services/tenant-scope.js";
 import { templateConfig } from "../src/crm/templates/index.js";
 
 const SECRET = "test-secret";

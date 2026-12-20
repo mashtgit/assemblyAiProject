@@ -1,6 +1,6 @@
 import type { Prisma } from "@prisma/client";
-import { prisma } from "../../db/client.js";
-import { normalizeE164 } from "../../validators/twilio.js";
+import { prisma } from "../../../db/client.js";
+import { normalizeE164 } from "../../../validators/twilio.js";
 import { parseName } from "./name.js";
 import { recordActivity } from "./activity.js";
 import type { Actor } from "./authorization.js";

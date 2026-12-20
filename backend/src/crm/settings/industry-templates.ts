@@ -1,4 +1,4 @@
-import type { BusinessConfig, BusinessStatus, IndustryKey } from "./business-config.js";
+import type { BusinessConfig, BusinessStatus, IndustryKey } from "../core/settings/business-config.js";
 
 export const INDUSTRIES: IndustryKey[] = ["beauty_salon", "auto_service"];
 

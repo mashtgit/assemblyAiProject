@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { Prisma } from "@prisma/client";
-import { prisma } from "../../db/client.js";
+import { prisma } from "../../../db/client.js";
 import type { AgentRuntimeContext } from "../agent/tools/executor.js";
 
 /** Same key + different payload for one principal/action. */

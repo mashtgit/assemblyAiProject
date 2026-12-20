@@ -1,5 +1,5 @@
 import type { Prisma } from "@prisma/client";
-import { INDUSTRY_SERVICES } from "../settings/industry-templates.js";
+import { INDUSTRY_SERVICES } from "../../settings/industry-templates.js";
 import type { IndustryKey } from "../settings/business-config.js";
 
 /**

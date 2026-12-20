@@ -4,8 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { signSession } from "../src/auth/session.js";
 import type { Config } from "../src/config.js";
 import { crmRoutes } from "../src/crm/index.js";
-import { MODULE_KEYS } from "../src/crm/services/authorization.js";
-import { cancelAppointment, type Actor, updateAppointment } from "../src/crm/services/appointments.js";
+import { MODULE_KEYS } from "../src/crm/core/services/authorization.js";
+import { cancelAppointment, type Actor, updateAppointment } from "../src/crm/core/services/appointments.js";
 import { templateConfig, type BusinessConfig } from "../src/crm/templates/index.js";
 
 const SECRET = "test-secret";

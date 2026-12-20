@@ -1,10 +1,10 @@
 import type { Prisma } from "@prisma/client";
-import { prisma } from "../../db/client.js";
+import { prisma } from "../../../db/client.js";
 import { addDays, computeFreeSlots, zonedWallToUtc } from "./slots.js";
 import { getWorkingIntervals, normalizeConfig, weekdayOf } from "./schedule.js";
 import { isMakeServiceable } from "./make-policy.js";
 import { findConflict } from "./conflict.js";
-import { activeStatusKeys, type BusinessConfig } from "../templates/index.js";
+import { activeStatusKeys, type BusinessConfig } from "../../templates/index.js";
 import { recordActivity } from "./activity.js";
 import type { Actor } from "./authorization.js";
 import { reject, type ServiceResult } from "./service-result.js";

@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { PrismaClient } from "@prisma/client";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { createAppointment } from "../../src/crm/services/appointments.js";
+import { createAppointment } from "../../src/crm/core/services/appointments.js";
 import { testDatabaseUrl } from "./setup";
 
 const backendDir = fileURLToPath(new URL("../../", import.meta.url));

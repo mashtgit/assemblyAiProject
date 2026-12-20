@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { getWorkingIntervals, normalizeConfig } from "../src/crm/services/schedule.js";
+import { getWorkingIntervals, normalizeConfig } from "../src/crm/core/services/schedule.js";
 import { templateConfig } from "../src/crm/templates/index.js";
-import type { BusinessConfig, Weekday } from "../src/crm/settings/business-config.js";
+import type { BusinessConfig, Weekday } from "../src/crm/core/settings/business-config.js";
 
 function config(): BusinessConfig {
   return templateConfig("beauty_salon", "Europe/Kyiv");

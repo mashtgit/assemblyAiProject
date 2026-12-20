@@ -1,5 +1,5 @@
 import type { Prisma } from "@prisma/client";
-import { prisma } from "../../../db/client.js";
+import { prisma } from "../../../../db/client.js";
 import { recordActivity, sanitize } from "../../services/activity.js";
 import type { Actor } from "../../services/authorization.js";
 import {

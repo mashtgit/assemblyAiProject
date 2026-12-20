@@ -9,13 +9,13 @@ import {
   ModuleAccessDenied,
   evaluateModules,
   requireModuleAccess,
-} from "../src/crm/services/policy.js";
+} from "../src/crm/core/services/policy.js";
 import {
   type Actor,
   type PermissionProvider,
   MODULE_KEYS,
-} from "../src/crm/services/authorization.js";
-import type { BusinessContext } from "../src/crm/services/tenant-scope.js";
+} from "../src/crm/core/services/authorization.js";
+import type { BusinessContext } from "../src/crm/core/services/tenant-scope.js";
 import { templateConfig, type BusinessConfig } from "../src/crm/templates/index.js";
 
 const SECRET = "test-secret";

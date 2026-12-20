@@ -7,14 +7,14 @@ export type {
   Weekday,
   BusinessConfig,
   IndustryKey,
-} from "../settings/business-config.js";
-export { WEEKDAYS } from "../settings/business-config.js";
+} from "../core/settings/business-config.js";
+export { WEEKDAYS } from "../core/settings/business-config.js";
 export { INDUSTRIES, INDUSTRY_TEMPLATES, templateConfig } from "../settings/industry-templates.js";
-export { STATUS_KINDS, ACTIVE_STATUS_KEYS } from "../settings/status-catalog.js";
-export { validateConfig, isValidTimezone, type ConfigError } from "../settings/validators.js";
-export { parseName } from "../services/name.js";
+export { STATUS_KINDS, ACTIVE_STATUS_KEYS } from "../core/settings/status-catalog.js";
+export { validateConfig, isValidTimezone, type ConfigError } from "../core/settings/validators.js";
+export { parseName } from "../core/services/name.js";
 
-import { ACTIVE_STATUS_KEYS } from "../settings/status-catalog.js";
+import { ACTIVE_STATUS_KEYS } from "../core/settings/status-catalog.js";
 
 /** @deprecated use ACTIVE_STATUS_KEYS */
 export const activeStatusKeys = ACTIVE_STATUS_KEYS;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { addDays, computeFreeSlots, zonedWallToUtc } from "../src/crm/services/slots.js";
+import { addDays, computeFreeSlots, zonedWallToUtc } from "../src/crm/core/services/slots.js";
 import type { DayRange } from "../src/crm/templates/index.js";
 
 const hours: DayRange[] = [{ start: "09:00", end: "18:00" }];

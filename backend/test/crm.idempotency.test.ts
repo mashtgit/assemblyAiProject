@@ -24,11 +24,11 @@ const { mockPrisma, mockContacts, mockAppointments } = vi.hoisted(() => ({
 }));
 
 vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
-vi.mock("../src/crm/services/contacts.js", () => mockContacts);
-vi.mock("../src/crm/services/appointments.js", () => mockAppointments);
+vi.mock("../src/crm/core/services/contacts.js", () => mockContacts);
+vi.mock("../src/crm/core/services/appointments.js", () => mockAppointments);
 
-import { executeCrmTool, type AgentRuntimeContext } from "../src/crm/agent/tools/executor.js";
-import { withIdempotency } from "../src/crm/services/idempotency.js";
+import { executeCrmTool, type AgentRuntimeContext } from "../src/crm/core/agent/tools/executor.js";
+import { withIdempotency } from "../src/crm/core/services/idempotency.js";
 
 const ctx: AgentRuntimeContext = {
   agentId: "a1",

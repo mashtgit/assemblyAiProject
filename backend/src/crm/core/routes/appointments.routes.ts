@@ -1,6 +1,6 @@
 import type { FastifyPluginAsync } from "fastify";
-import { authGuard } from "../../auth/middleware.js";
-import type { Config } from "../../config.js";
+import { authGuard } from "../../../auth/middleware.js";
+import type { Config } from "../../../config.js";
 import { requireMembership } from "../services/membership.js";
 import { moduleDenied } from "../services/policy.js";
 import { recordActivity } from "../services/activity.js";
@@ -11,7 +11,7 @@ import {
   updateAppointment,
 } from "../services/appointments.js";
 import { serviceErrorBody } from "../services/service-result.js";
-import { prisma } from "../../db/client.js";
+import { prisma } from "../../../db/client.js";
 
 function optionalId(raw: unknown): string | null | undefined {
   if (raw === undefined || raw === null) return null;

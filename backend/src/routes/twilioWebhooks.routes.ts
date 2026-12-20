@@ -26,7 +26,7 @@ import {
   resolveCredsForCall,
   resolveCredsForNumber,
 } from "../twilio/resolveCreds.js";
-import { recordActivity } from "../crm/services/activity.js";
+import { recordActivity } from "../crm/core/services/activity.js";
 import { createMediaStreamToken, verifyMediaStreamToken } from "../voice/mediaToken.js";
 
 // Module-global hit buffer (read by facade debug routes). Survives plugin reload.

@@ -1,6 +1,6 @@
 import type { Prisma } from "@prisma/client";
-import { DEFAULT_PLAN_KEY } from "../../crm/services/policy.js";
-import type { ConfigError } from "../../crm/settings/validators.js";
+import { DEFAULT_PLAN_KEY } from "../../crm/core/services/policy.js";
+import type { ConfigError } from "../../crm/core/settings/validators.js";
 
 export type TemplateModuleInput = { moduleKey: string; enabled: boolean };
 

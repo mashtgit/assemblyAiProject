@@ -1,4 +1,4 @@
-import type { DayRange } from "../templates/index.js";
+import type { DayRange } from "../../templates/index.js";
 
 export type Slot = { startsAt: string; endsAt: string };
 

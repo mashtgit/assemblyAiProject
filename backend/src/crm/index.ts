@@ -1,11 +1,11 @@
 import type { FastifyPluginAsync } from "fastify";
-import { appointmentsRoutes } from "./routes/appointments.routes.js";
+import { appointmentsRoutes } from "./core/routes/appointments.routes.js";
 import type { Config } from "../config.js";
-import { businessesRoutes } from "./routes/businesses.routes.js";
-import { contactsRoutes } from "./routes/contacts.routes.js";
-import { employeesRoutes } from "./routes/employees.routes.js";
-import { journalRoutes } from "./routes/journal.routes.js";
-import { servicesRoutes } from "./routes/services.routes.js";
+import { businessesRoutes } from "./core/routes/businesses.routes.js";
+import { contactsRoutes } from "./core/routes/contacts.routes.js";
+import { employeesRoutes } from "./core/routes/employees.routes.js";
+import { journalRoutes } from "./core/routes/journal.routes.js";
+import { servicesRoutes } from "./core/routes/services.routes.js";
 import { vehiclesRoutes } from "./modules/auto/vehicles.routes.js";
 import { repairOrdersRoutes } from "./modules/auto/repair-orders.routes.js";
 

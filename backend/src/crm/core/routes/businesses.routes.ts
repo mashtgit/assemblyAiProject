@@ -1,8 +1,8 @@
 import type { FastifyPluginAsync } from "fastify";
-import { authGuard } from "../../auth/middleware.js";
-import type { Config } from "../../config.js";
-import { prisma } from "../../db/client.js";
-import { INDUSTRIES } from "../settings/industry-templates.js";
+import { authGuard } from "../../../auth/middleware.js";
+import type { Config } from "../../../config.js";
+import { prisma } from "../../../db/client.js";
+import { INDUSTRIES } from "../../settings/industry-templates.js";
 import { type BusinessConfig, type IndustryKey } from "../settings/business-config.js";
 import { isValidTimezone, validateConfig } from "../settings/validators.js";
 import { parseName } from "../services/name.js";

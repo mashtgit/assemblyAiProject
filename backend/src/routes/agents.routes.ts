@@ -14,7 +14,7 @@ import { buildLlm, DEFAULT_GATEWAY_MODEL, providerFor } from "../voice/llm/resol
 import { verifyTtsAccess } from "../voice/tts/verify.js";
 import { getAdapter } from "../voice/tts/registry.js";
 import type { PipelineId } from "../voice/tts/shared/contract.js";
-import { isCrmTool } from "../crm/agent/tools/registry.js";
+import { isCrmTool } from "../crm/core/agent/tools/registry.js";
 
 // Per-pipeline voice map keyed by TtsConfig.id | "default".
 type TtsVoices = Record<PipelineId, string | null>;

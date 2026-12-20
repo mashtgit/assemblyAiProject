@@ -2,11 +2,11 @@ import type { FastifyPluginAsync } from "fastify";
 import { authGuard } from "../../../auth/middleware.js";
 import type { Config } from "../../../config.js";
 import { prisma } from "../../../db/client.js";
-import type { Actor } from "../../services/authorization.js";
-import { requireMembership, type Membership } from "../../services/membership.js";
-import { recordActivity } from "../../services/activity.js";
-import { ModuleAccessDenied, requireModuleAccess } from "../../services/policy.js";
-import { assertSameBusiness } from "../../services/tenant-scope.js";
+import type { Actor } from "../../core/services/authorization.js";
+import { requireMembership, type Membership } from "../../core/services/membership.js";
+import { recordActivity } from "../../core/services/activity.js";
+import { ModuleAccessDenied, requireModuleAccess } from "../../core/services/policy.js";
+import { assertSameBusiness } from "../../core/services/tenant-scope.js";
 
 // Any policy denial (incompatible / not entitled / disabled) is one 404 body;
 // non-policy failures still surface as 500.

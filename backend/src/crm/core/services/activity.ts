@@ -1,5 +1,5 @@
 import type { Prisma } from "@prisma/client";
-import { prisma } from "../../db/client.js";
+import { prisma } from "../../../db/client.js";
 
 export type ActivityActorType = "user" | "agent" | "system" | "customer" | "ambiguous";
 

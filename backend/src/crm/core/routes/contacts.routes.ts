@@ -1,7 +1,7 @@
 import type { FastifyPluginAsync } from "fastify";
-import { authGuard } from "../../auth/middleware.js";
-import type { Config } from "../../config.js";
-import { prisma } from "../../db/client.js";
+import { authGuard } from "../../../auth/middleware.js";
+import type { Config } from "../../../config.js";
+import { prisma } from "../../../db/client.js";
 import { createContact, updateContact } from "../services/contacts.js";
 import { serviceErrorBody } from "../services/service-result.js";
 import { requireMembership } from "../services/membership.js";

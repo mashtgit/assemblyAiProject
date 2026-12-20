@@ -3,9 +3,9 @@ import type { Prisma } from "@prisma/client";
 import type { Config } from "../../config.js";
 import { prisma } from "../../db/client.js";
 import { INDUSTRIES, INDUSTRY_TEMPLATES } from "../../crm/settings/industry-templates.js";
-import type { IndustryKey } from "../../crm/settings/business-config.js";
-import { validateTemplateConfig, type ConfigError } from "../../crm/settings/validators.js";
-import { normalizeConfig } from "../../crm/services/schedule.js";
+import type { IndustryKey } from "../../crm/core/settings/business-config.js";
+import { validateTemplateConfig, type ConfigError } from "../../crm/core/settings/validators.js";
+import { normalizeConfig } from "../../crm/core/services/schedule.js";
 import {
   deriveTemplateModules,
   validateTemplateModules,

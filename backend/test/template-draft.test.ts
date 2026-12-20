@@ -5,7 +5,7 @@ import {
   validateTemplateModules,
 } from "../src/admin/services/template-draft.js";
 import { INDUSTRY_TEMPLATES } from "../src/crm/settings/industry-templates.js";
-import { validateTemplateConfig } from "../src/crm/settings/validators.js";
+import { validateTemplateConfig } from "../src/crm/core/settings/validators.js";
 
 // Registry rows shared by derive and validate: sortOrder drives output order.
 const CRM_MODULES = [

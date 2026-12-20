@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
-import type { IndustryKey } from "../src/crm/settings/business-config.js";
+import type { IndustryKey } from "../src/crm/core/settings/business-config.js";
 import { INDUSTRY_TEMPLATES, templateConfig } from "../src/crm/settings/industry-templates.js";
-import { ACTIVE_STATUS_KEYS, statusCatalogRows } from "../src/crm/settings/status-catalog.js";
+import { ACTIVE_STATUS_KEYS, statusCatalogRows } from "../src/crm/core/settings/status-catalog.js";
 
 describe("status catalog", () => {
   it("maps every template status to an AppointmentStatus row", () => {

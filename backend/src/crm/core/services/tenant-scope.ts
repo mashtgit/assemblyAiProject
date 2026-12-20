@@ -1,4 +1,4 @@
-import { prisma } from "../../db/client.js";
+import { prisma } from "../../../db/client.js";
 
 export type BusinessContext = { businessId: string; userId: string; role: string };
 export type ScopedEntity = "contact" | "employee" | "service" | "vehicle" | "appointment";

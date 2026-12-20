@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
-import type { BusinessConfig } from "../src/crm/settings/business-config.js";
+import type { BusinessConfig } from "../src/crm/core/settings/business-config.js";
 import { INDUSTRY_TEMPLATES, templateConfig } from "../src/crm/settings/industry-templates.js";
-import { ACTIVE_STATUS_KEYS } from "../src/crm/settings/status-catalog.js";
-import { validateConfig } from "../src/crm/settings/validators.js";
+import { ACTIVE_STATUS_KEYS } from "../src/crm/core/settings/status-catalog.js";
+import { validateConfig } from "../src/crm/core/settings/validators.js";
 
 function validConfig(): BusinessConfig {
   return templateConfig("beauty_salon", "Europe/Kyiv");

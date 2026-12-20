@@ -1,21 +1,13 @@
 import type { FastifyPluginAsync } from "fastify";
-import { appointmentsRoutes } from "./core/routes/appointments.routes.js";
 import type { Config } from "../config.js";
-import { businessesRoutes } from "./core/routes/businesses.routes.js";
-import { contactsRoutes } from "./core/routes/contacts.routes.js";
-import { employeesRoutes } from "./core/routes/employees.routes.js";
-import { journalRoutes } from "./core/routes/journal.routes.js";
-import { servicesRoutes } from "./core/routes/services.routes.js";
-import { vehiclesRoutes } from "./modules/auto/vehicles.routes.js";
-import { repairOrdersRoutes } from "./modules/auto/repair-orders.routes.js";
+import { registerCoreRoutes } from "./core/index.js";
+import { listTemplates } from "./templates/index.js";
 
 export const crmRoutes: FastifyPluginAsync<{ config: Config }> = async (app, { config }) => {
-  await app.register(businessesRoutes, { config });
-  await app.register(contactsRoutes, { config });
-  await app.register(employeesRoutes, { config });
-  await app.register(servicesRoutes, { config });
-  await app.register(vehiclesRoutes, { config });
-  await app.register(journalRoutes, { config });
-  await app.register(appointmentsRoutes, { config });
-  await app.register(repairOrdersRoutes, { config });
+  await registerCoreRoutes(app, config);
+  for (const template of listTemplates()) {
+    for (const routes of template.routes ?? []) {
+      await app.register(routes, { config });
+    }
+  }
 };

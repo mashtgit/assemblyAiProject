@@ -527,24 +527,49 @@ describe("DELETE /api/businesses/:businessId", () => {
     businessId: "b1", userId: "u1", role: "owner",
     business: { id: "b1", name: "My salon", industry: "beauty_salon", config: templateConfig("beauty_salon", "UTC") },
   });
+  const autoMembership = () => ({
+    businessId: "b1", userId: "u1", role: "owner",
+    business: { id: "b1", name: "Garage", industry: "auto_service", config: templateConfig("auto_service", "UTC") },
+  });
   const del = (app: FastifyInstance) =>
     app.inject({ method: "DELETE", url: "/api/businesses/b1", headers: { cookie: `session=${token}` } });
+  const callOrder = (fn: { mock: { invocationCallOrder: number[] } }) => fn.mock.invocationCallOrder[0];
 
-  it("owner deletes the business and its blocking tenant rows in one transaction", async () => {
+  it("owner deletes a beauty business with no template cleanup rows", async () => {
     mockPrisma.businessMember.findFirst.mockResolvedValue(membership());
     mockPrisma.business.delete.mockResolvedValue({ id: "b1" });
     const app = await buildApp();
     apps.push(app);
     const res = await del(app);
     expect(res.statusCode).toBe(200);
-    expect(mockPrisma.repairOrder.deleteMany).toHaveBeenCalledWith({ where: { businessId: "b1" } });
+    expect(mockPrisma.repairOrder.deleteMany).not.toHaveBeenCalled();
+    expect(mockPrisma.vehicle.deleteMany).not.toHaveBeenCalled();
     expect(mockPrisma.appointment.deleteMany).toHaveBeenCalledWith({ where: { businessId: "b1" } });
-    expect(mockPrisma.vehicle.deleteMany).toHaveBeenCalledWith({ where: { businessId: "b1" } });
     expect(mockPrisma.agent.updateMany).toHaveBeenCalledWith({
       where: { businessId: "b1" },
       data: { businessId: null },
     });
     expect(mockPrisma.business.delete).toHaveBeenCalledWith({ where: { id: "b1" } });
+  });
+
+  it("owner deletes an auto business in FK-safe order via template hooks", async () => {
+    mockPrisma.businessMember.findFirst.mockResolvedValue(autoMembership());
+    mockPrisma.business.delete.mockResolvedValue({ id: "b1" });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await del(app);
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.repairOrder.deleteMany).toHaveBeenCalledWith({ where: { businessId: "b1" } });
+    expect(mockPrisma.vehicle.deleteMany).toHaveBeenCalledWith({ where: { businessId: "b1" } });
+    const repairOrder = callOrder(mockPrisma.repairOrder.deleteMany);
+    const appointment = callOrder(mockPrisma.appointment.deleteMany);
+    const vehicle = callOrder(mockPrisma.vehicle.deleteMany);
+    const agent = callOrder(mockPrisma.agent.updateMany);
+    const business = callOrder(mockPrisma.business.delete);
+    expect(repairOrder).toBeLessThan(appointment);
+    expect(appointment).toBeLessThan(vehicle);
+    expect(vehicle).toBeLessThan(agent);
+    expect(agent).toBeLessThan(business);
   });
 
   it("404s for a non-owner member and never deletes", async () => {

@@ -204,13 +204,14 @@ export const businessesRoutes: FastifyPluginAsync<{ config: Config }> = async (a
       return reply.code(404).send({ error: "business not found" });
     }
 
-    // Delete restrict-blockers first (composite FKs), unbind agents (Restrict),
-    // then the business delete cascades the rest (members, contacts, staff,
-    // services, activities, module rows, tool executions); calls SetNull.
+    // FK-safe order: template pre-cleanup (auto: repair orders) -> core
+    // appointments -> template post-cleanup (auto: vehicles) -> agent unbind ->
+    // business delete (cascades the rest; agents use SetNull).
     await prisma.$transaction(async (tx) => {
-      await tx.repairOrder.deleteMany({ where: { businessId } });
+      const template = getTemplate(membership.business.industry);
+      await template?.cleanupBeforeAppointments?.(tx, businessId);
       await tx.appointment.deleteMany({ where: { businessId } });
-      await tx.vehicle.deleteMany({ where: { businessId } });
+      await template?.cleanupAfterAppointments?.(tx, businessId);
       await tx.agent.updateMany({ where: { businessId }, data: { businessId: null } });
       await tx.business.delete({ where: { id: businessId } });
     });

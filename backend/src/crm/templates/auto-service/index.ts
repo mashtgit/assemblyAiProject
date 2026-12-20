@@ -3,7 +3,10 @@ import { CORE_MODULE_KEYS } from "../../core/settings/business-config.js";
 import type { TemplateDefinition } from "../types.js";
 import { autoServiceAgentTools } from "./agent-tools.js";
 import { autoAppointmentHooks } from "./appointment-hooks.js";
+import { cleanupAfterAppointments, cleanupBeforeAppointments } from "./cleanup.js";
 import { AUTO_SERVICE_MAKES, readMakes, validateAutoServiceConfig } from "./config.js";
+import { repairOrdersRoutes } from "./routes/repair-orders.routes.js";
+import { vehiclesRoutes } from "./routes/vehicles.routes.js";
 import { AUTO_SERVICE_SERVICES } from "./services.js";
 
 function defaultStatuses(): BusinessStatus[] {
@@ -29,6 +32,9 @@ export const AUTO_SERVICE_TEMPLATE: TemplateDefinition = {
   }),
   services: AUTO_SERVICE_SERVICES,
   modules: [...CORE_MODULE_KEYS, "vehicles", "repair_orders"],
+  routes: [vehiclesRoutes, repairOrdersRoutes],
+  cleanupBeforeAppointments,
+  cleanupAfterAppointments,
   validateConfig: validateAutoServiceConfig,
   businessInfo: ({ config }) => ({ makes: readMakes(config) ?? [] }),
   agentTools: autoServiceAgentTools,

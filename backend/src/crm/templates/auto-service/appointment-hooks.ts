@@ -37,16 +37,14 @@ async function prepareWrite(
     if (vehicleId === undefined) {
       return { error: err(400, "invalid vehicleId", undefined, "vehicleId") };
     }
+    let vehicle: { contactId: string } | null = null;
     if (vehicleId) {
-      const vehicle = await prisma.vehicle.findFirst({
+      vehicle = await prisma.vehicle.findFirst({
         where: { id: vehicleId, businessId: ctx.businessId },
         select: { contactId: true },
       });
       if (!vehicle) {
         return { error: err(404, "vehicle not found", "vehicle_not_found", "vehicleId") };
-      }
-      if (vehicle.contactId !== fields.contactId) {
-        return { error: err(400, "vehicle does not belong to contact", "vehicle_contact_mismatch", "vehicleId") };
       }
     }
     if (!vehicleId) {
@@ -54,6 +52,9 @@ async function prepareWrite(
     }
     if (!fields.serviceId) {
       return { error: err(400, "serviceId is required for auto service", "service_required", "serviceId") };
+    }
+    if (vehicle && vehicle.contactId !== fields.contactId) {
+      return { error: err(400, "vehicle does not belong to contact", "vehicle_contact_mismatch", "vehicleId") };
     }
     extraData.vehicleId = vehicleId;
     return { extraData };
@@ -80,7 +81,7 @@ async function prepareWrite(
 
   const effectiveContactId = fields.contactId;
   const effectiveVehicleId =
-    "vehicleId" in raw ? (extraData.vehicleId as string | null) : (ctx.current?.vehicleId ?? null);
+    (extraData.vehicleId as string | null | undefined) ?? (ctx.current?.vehicleId ?? null);
 
   if (effectiveContactId && effectiveVehicleId) {
     const vehicle = await prisma.vehicle.findUnique({

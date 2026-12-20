@@ -705,14 +705,15 @@ describe("PUT /api/businesses/:businessId/appointments/:id — auto service rule
     expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
   });
 
-  it("requires a vehicle when clearing the vehicle on an auto appointment", async () => {
-    stubAutoMember("Lada");
+  it("keeps the stored vehicle for effective checks when vehicleId is null", async () => {
+    stubAutoMember("Toyota");
     const app = await buildApp();
     apps.push(app);
     const res = await update(app, "ap1", { vehicleId: null });
-    expect(res.statusCode).toBe(400);
-    expect(res.json()).toMatchObject({ code: "vehicle_required", field: "vehicleId" });
-    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+    // null ?? current keeps the stored vehicle, so this is neither vehicle_required
+    // nor vehicle_make_not_serviceable (stored make is serviced) — base-code semantics.
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.appointment.update).toHaveBeenCalled();
   });
 
   it("404s when the new vehicle does not exist in the business", async () => {

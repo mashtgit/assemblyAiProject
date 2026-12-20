@@ -603,6 +603,17 @@ describe("auto_service appointment rules", () => {
     expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
   });
 
+  it("prefers service_required over vehicle_contact_mismatch on create", async () => {
+    stubAutoMember();
+    mockPrisma.vehicle.findFirst.mockResolvedValue({ id: "v1", contactId: "c2" });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await post(app, body({ vehicleId: "v1" }));
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "service_required", field: "serviceId" });
+    expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
+  });
+
   it("requires a vehicle even when the vehicles module is disabled (unconditional rule)", async () => {
     stubAutoMember();
     mockPrisma.business.findUnique.mockResolvedValue({ ...policyFacts(["vehicles"]), industry: "auto_service" });

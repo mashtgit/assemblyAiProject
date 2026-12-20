@@ -5,13 +5,10 @@ import type {
   CrmAgent,
   Contact,
   Employee,
-  IndustryKey,
   JournalEvent,
   ModuleStatus,
-  RepairOrder,
   Service,
   Slot,
-  Vehicle,
 } from "./types";
 
 // Self-contained CRM client: same pattern as lib/api.ts, but no shared import.
@@ -45,21 +42,6 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export const INDUSTRY_KEYS = ["beauty_salon", "auto_service"] as const;
-
-export function isIndustryKey(value: unknown): value is IndustryKey {
-  return typeof value === "string" && (INDUSTRY_KEYS as readonly string[]).includes(value);
-}
-
-export const INDUSTRY_LABELS: Record<IndustryKey, string> = {
-  beauty_salon: "Beauty salon",
-  auto_service: "Auto service",
-};
-
-export function industryLabel(key: IndustryKey): string {
-  return INDUSTRY_LABELS[key];
-}
-
 export const enc = encodeURIComponent;
 
 export function businessPath(businessId: string): string {
@@ -87,21 +69,10 @@ export function send(method: "POST" | "PUT", data: unknown): RequestInit {
 type ContactData = { firstName: string; lastName?: string | null; phone: string; note?: string | null };
 type EmployeeData = { name: string; specialization?: string | null; serviceIds?: string[] };
 type ServiceData = { name: string; durationMinutes: number };
-type VehicleData = { contactId: string; make: string; model: string; plate?: string | null };
-type RepairOrderData = {
-  contactId: string;
-  vehicleId: string;
-  number: string;
-  status?: string;
-  appointmentId?: string | null;
-  complaint?: string | null;
-  workSummary?: string | null;
-};
 type AppointmentData = {
   contactId: string;
   employeeId?: string | null;
   serviceId?: string | null;
-  vehicleId?: string | null;
   status: string;
   startsAt: string;
   // Optional: the server derives it from the service duration when omitted.
@@ -113,7 +84,7 @@ export type PublishedTemplate = {
   id: string;
   key: string;
   name: string;
-  industryKey: IndustryKey;
+  industryKey: string;
   version: number | null;
   versionId: string | null;
 };
@@ -123,7 +94,7 @@ export const crmApi = {
   listTemplates: () => request<{ templates: PublishedTemplate[] }>("/api/templates"),
   createBusiness: (data: {
     name: string;
-    industry: IndustryKey;
+    industry: string;
     timezone?: string;
     templateVersionId?: string;
   }) => request<{ business: Business }>("/api/businesses", send("POST", data)),
@@ -169,24 +140,6 @@ export const crmApi = {
     request<{ service: Service }>(`${businessPath(businessId)}/services/${enc(id)}`, send("PUT", data)),
   deleteService: (businessId: string, id: string) =>
     request<{ ok: true }>(`${businessPath(businessId)}/services/${enc(id)}`, { method: "DELETE" }),
-
-  listVehicles: (businessId: string, contactId?: string) =>
-    request<{ vehicles: Vehicle[] }>(withQuery(`${businessPath(businessId)}/vehicles`, { contactId })),
-  createVehicle: (businessId: string, data: VehicleData) =>
-    request<{ vehicle: Vehicle }>(`${businessPath(businessId)}/vehicles`, send("POST", data)),
-  updateVehicle: (businessId: string, id: string, data: Partial<VehicleData>) =>
-    request<{ vehicle: Vehicle }>(`${businessPath(businessId)}/vehicles/${enc(id)}`, send("PUT", data)),
-  deleteVehicle: (businessId: string, id: string) =>
-    request<{ ok: true }>(`${businessPath(businessId)}/vehicles/${enc(id)}`, { method: "DELETE" }),
-
-  listRepairOrders: (businessId: string, contactId?: string) =>
-    request<{ repairOrders: RepairOrder[] }>(withQuery(`${businessPath(businessId)}/repair-orders`, { contactId })),
-  createRepairOrder: (businessId: string, data: RepairOrderData) =>
-    request<{ repairOrder: RepairOrder }>(`${businessPath(businessId)}/repair-orders`, send("POST", data)),
-  updateRepairOrder: (businessId: string, id: string, data: Partial<RepairOrderData>) =>
-    request<{ repairOrder: RepairOrder }>(`${businessPath(businessId)}/repair-orders/${enc(id)}`, send("PUT", data)),
-  deleteRepairOrder: (businessId: string, id: string) =>
-    request<{ ok: true }>(`${businessPath(businessId)}/repair-orders/${enc(id)}`, { method: "DELETE" }),
 
   listAppointments: (businessId: string, filters?: {
     from?: string; to?: string; employeeId?: string; contactId?: string; status?: string;

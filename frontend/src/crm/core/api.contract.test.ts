@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { crmApi } from "./api";
+import { autoServiceApi } from "../templates/auto-service/api";
 import type { BusinessConfig } from "./types";
 
 // Canonical CRM API contract (v1). The JSON block below is the committed
@@ -9,6 +10,9 @@ import type { BusinessConfig } from "./types";
 const snapshotPath = fileURLToPath(
   new URL("../../../docs/crm-api-contract-v1.md", import.meta.url),
 );
+
+// Core + auto-service methods together form the full CRM surface.
+const api = { ...crmApi, ...autoServiceApi };
 
 function loadSnapshot(): Record<string, string> {
   const doc = readFileSync(snapshotPath, "utf8");
@@ -32,8 +36,8 @@ vi.stubGlobal(
   }),
 );
 
-async function call<K extends keyof typeof crmApi>(
-  name: K,
+async function call(
+  name: string,
   fn: () => Promise<unknown>,
 ): Promise<void> {
   lastRequest = "";
@@ -63,18 +67,18 @@ async function invokeAll(): Promise<void> {
   await call("createService", () => crmApi.createService("b1", { name: "S", durationMinutes: 30 }));
   await call("updateService", () => crmApi.updateService("b1", "s1", { name: "S" }));
   await call("deleteService", () => crmApi.deleteService("b1", "s1"));
-  await call("listVehicles", () => crmApi.listVehicles("b1", "ct1"));
+  await call("listVehicles", () => autoServiceApi.listVehicles("b1", "ct1"));
   await call("createVehicle", () =>
-    crmApi.createVehicle("b1", { contactId: "ct1", make: "M", model: "X" }),
+    autoServiceApi.createVehicle("b1", { contactId: "ct1", make: "M", model: "X" }),
   );
-  await call("updateVehicle", () => crmApi.updateVehicle("b1", "v1", { make: "M" }));
-  await call("deleteVehicle", () => crmApi.deleteVehicle("b1", "v1"));
-  await call("listRepairOrders", () => crmApi.listRepairOrders("b1", "ct1"));
+  await call("updateVehicle", () => autoServiceApi.updateVehicle("b1", "v1", { make: "M" }));
+  await call("deleteVehicle", () => autoServiceApi.deleteVehicle("b1", "v1"));
+  await call("listRepairOrders", () => autoServiceApi.listRepairOrders("b1", "ct1"));
   await call("createRepairOrder", () =>
-    crmApi.createRepairOrder("b1", { contactId: "ct1", vehicleId: "v1", number: "N1" }),
+    autoServiceApi.createRepairOrder("b1", { contactId: "ct1", vehicleId: "v1", number: "N1" }),
   );
-  await call("updateRepairOrder", () => crmApi.updateRepairOrder("b1", "ro1", { status: "done" }));
-  await call("deleteRepairOrder", () => crmApi.deleteRepairOrder("b1", "ro1"));
+  await call("updateRepairOrder", () => autoServiceApi.updateRepairOrder("b1", "ro1", { status: "done" }));
+  await call("deleteRepairOrder", () => autoServiceApi.deleteRepairOrder("b1", "ro1"));
   await call("listAppointments", () => crmApi.listAppointments("b1", { status: "booked" }));
   await call("createAppointment", () =>
     crmApi.createAppointment("b1", {
@@ -95,7 +99,7 @@ describe("crmApi contract v1", () => {
     const snapshot = loadSnapshot();
     await invokeAll();
     expect(Object.keys(snapshot)).toHaveLength(35);
-    expect(Object.keys(crmApi).sort()).toEqual(Object.keys(snapshot).sort());
+    expect(Object.keys(api).sort()).toEqual(Object.keys(snapshot).sort());
   });
 
   it("calls exactly the committed path for every method", async () => {

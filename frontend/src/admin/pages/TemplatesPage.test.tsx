@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import TemplatesPage from "./TemplatesPage";
 
@@ -112,6 +112,42 @@ describe("TemplatesPage", () => {
     expect(screen.queryByRole("button", { name: /^publish$/i })).toBeNull();
     expect(screen.getAllByRole("button", { name: /^archive$/i })).toHaveLength(1);
     expect(screen.getByText(/modules: 1/)).toBeTruthy();
+  });
+
+  it("shows a friendly industry label and posts the raw key on create", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.endsWith("/api/admin/templates") && method === "GET") {
+        return json({ templates: [templateRow([publishedV1()])] });
+      }
+      if (url.endsWith("/api/admin/templates") && method === "POST") {
+        return json({ template: templateRow([publishedV1()]) });
+      }
+      return { ok: false, status: 404, json: async () => ({ error: "not found" }) };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(<TemplatesPage />);
+    expect(await screen.findByText(/Beauty Basic/)).toBeTruthy();
+    expect(screen.getAllByText("Beauty salon").length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText("beauty_salon")).toBeNull();
+
+    fireEvent.change(screen.getByLabelText(/^key$/i), { target: { value: "beauty-basic" } });
+    fireEvent.change(screen.getByLabelText(/^name$/i), { target: { value: "Beauty Basic" } });
+    fireEvent.click(screen.getByRole("button", { name: /^create$/i }));
+
+    await waitFor(() => {
+      const createCall = fetchMock.mock.calls.find(
+        ([u, i]) => String(u).endsWith("/api/admin/templates") && (i?.method ?? "GET") === "POST",
+      );
+      expect(createCall).toBeTruthy();
+      expect(JSON.parse((createCall?.[1] as RequestInit | undefined)?.body as string)).toEqual({
+        key: "beauty-basic",
+        name: "Beauty Basic",
+        industryKey: "beauty_salon",
+      });
+    });
   });
 
   it("shows the server error when the template key already exists", async () => {

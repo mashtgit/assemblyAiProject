@@ -7,17 +7,16 @@ import WorkspaceLayout from "../components/workspace/WorkspaceLayout";
 import AppointmentsTab from "../components/tabs/AppointmentsTab";
 import ContactsTab from "../components/tabs/ContactsTab";
 import JournalTab from "../components/tabs/JournalTab";
-import MakesTab from "../components/tabs/MakesTab";
 import ParamsTab from "../components/tabs/ParamsTab";
-import RepairOrdersTab from "../components/tabs/RepairOrdersTab";
-import VehiclesTab from "../components/tabs/VehiclesTab";
 import { EmployeesSection, ServicesSection } from "../components/tabs/StaffTab";
+import { getTemplateUi } from "../../templates";
 import type { Business } from "../types";
 
 /**
  * Business workspace: loads the accessible businesses (UX-only guard — the
  * backend stays authoritative), then routes the module pages. Tabs are keyed
  * by businessId so switching business remounts them with clean state.
+ * Template-specific pages come from the active template's route registry.
  */
 export default function Workspace() {
   const { businessId } = useParams();
@@ -45,20 +44,22 @@ export default function Workspace() {
     return <div className="rounded-lg bg-red-50 p-3 text-sm text-red-700">Business not found</div>;
   }
 
+  const templateRoutes = getTemplateUi(business.industry)?.routes ?? [];
+
   return (
     <WorkspaceLayout business={business} businesses={businesses}>
       <Routes>
         <Route index element={<OverviewPanel key={businessId} business={business} businessCount={businesses.length} />} />
-        <Route path="make" element={<MakesTab key={businessId} business={business} onUpdated={updateBusiness} />} />
         <Route path="contacts" element={<ContactsTab key={businessId} business={business} />} />
         <Route path="staff" element={<EmployeesSection key={businessId} businessId={businessId} />} />
         <Route path="services" element={<ServicesSection key={businessId} businessId={businessId} />} />
         <Route path="appointments" element={<AppointmentsTab key={businessId} business={business} />} />
-        <Route path="vehicles" element={<VehiclesTab key={businessId} business={business} />} />
-        <Route path="repair-orders" element={<RepairOrdersTab key={businessId} business={business} />} />
         <Route path="journal" element={<JournalTab key={businessId} business={business} />} />
         <Route path="settings" element={<ParamsTab key={businessId} business={business} onUpdated={updateBusiness} />} />
         <Route path="modules" element={<ModulesPanel key={businessId} businessId={businessId} />} />
+        {templateRoutes.map(({ path, component: Component }) => (
+          <Route key={path} path={path} element={<Component key={businessId} business={business} onUpdated={updateBusiness} />} />
+        ))}
         <Route path="*" element={<Navigate to="." replace />} />
       </Routes>
     </WorkspaceLayout>

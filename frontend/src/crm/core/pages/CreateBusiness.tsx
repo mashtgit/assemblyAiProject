@@ -2,8 +2,8 @@ import { useEffect, useState, type FormEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import { Button } from "../../../theme";
 import TimezonePicker from "../components/TimezonePicker";
-import { crmApi, INDUSTRY_KEYS, industryLabel, type PublishedTemplate } from "../api";
-import type { IndustryKey } from "../types";
+import { industryLabel, templateOptions } from "../../templates";
+import { crmApi, type PublishedTemplate } from "../api";
 
 type Step = "industry" | "template" | "details" | "review";
 
@@ -17,7 +17,7 @@ const STEPS: { id: Step; label: string }[] = [
 export default function CreateBusiness() {
   const navigate = useNavigate();
   const [step, setStep] = useState<Step>("industry");
-  const [industry, setIndustry] = useState<IndustryKey>("beauty_salon");
+  const [industry, setIndustry] = useState<string>(() => templateOptions()[0]?.key ?? "");
   const [templates, setTemplates] = useState<PublishedTemplate[]>([]);
   const [template, setTemplate] = useState<PublishedTemplate | null>(null);
   const [name, setName] = useState("");
@@ -89,16 +89,16 @@ export default function CreateBusiness() {
         <section className="rounded-xl border border-slate-200 bg-white p-5">
           <h2 className="font-semibold mb-4">Industry</h2>
           <div className="grid gap-2">
-            {INDUSTRY_KEYS.map((key) => (
-              <label key={key} className="flex items-center gap-3 rounded-lg border border-slate-200 p-3">
+            {templateOptions().map((option) => (
+              <label key={option.key} className="flex items-center gap-3 rounded-lg border border-slate-200 p-3">
                 <input
                   type="radio"
                   name="industry"
-                  value={key}
-                  checked={industry === key}
-                  onChange={() => setIndustry(key)}
+                  value={option.key}
+                  checked={industry === option.key}
+                  onChange={() => setIndustry(option.key)}
                 />
-                <span>{industryLabel(key)}</span>
+                <span>{industryLabel(option.key)}</span>
               </label>
             ))}
           </div>

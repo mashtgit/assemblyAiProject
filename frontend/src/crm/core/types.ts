@@ -1,4 +1,4 @@
-export type IndustryKey = "beauty_salon" | "auto_service";
+export type IndustryKey = string;
 
 // Config types live in ./settings/types; re-exported here so existing imports stay valid.
 import type { BusinessConfig } from "./settings/types";
@@ -15,7 +15,7 @@ export type {
 export interface Business {
   id: string;
   name: string;
-  industry: IndustryKey;
+  industry: string;
   config: BusinessConfig;
   createdAt: string;
   updatedAt: string;
@@ -52,38 +52,12 @@ export interface Service {
   updatedAt: string;
 }
 
-export interface Vehicle {
-  id: string;
-  businessId: string;
-  contactId: string;
-  make: string;
-  model: string;
-  plate: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
-export interface RepairOrder {
-  id: string;
-  businessId: string;
-  contactId: string;
-  vehicleId: string;
-  appointmentId: string | null;
-  number: string;
-  status: string;
-  complaint: string | null;
-  workSummary: string | null;
-  createdAt: string;
-  updatedAt: string;
-}
-
 export interface Appointment {
   id: string;
   businessId: string;
   contactId: string;
   employeeId: string | null;
   serviceId: string | null;
-  vehicleId: string | null;
   status: string;
   startsAt: string;
   endsAt: string;

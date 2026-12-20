@@ -155,7 +155,7 @@ describe("ParamsTab industry validation", () => {
     const autoBusiness: Business = {
       ...business,
       industry: "auto_service",
-      config: { ...config, makes: ["Toyota", "toyota"] },
+      config: { ...config, makes: ["Toyota", "toyota"] } as BusinessConfig & { makes?: string[] },
     };
     mocked.updateConfig.mockResolvedValue({ business: autoBusiness });
     render(<ParamsTab business={autoBusiness} onUpdated={vi.fn()} />);

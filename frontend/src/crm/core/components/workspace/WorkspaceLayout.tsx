@@ -1,16 +1,15 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { NavLink, useLocation, useNavigate } from "react-router-dom";
-import { crmApi, industryLabel } from "../../api";
+import { crmApi } from "../../api";
+import { getTemplateUi, industryLabel } from "../../../templates";
 import type { Business } from "../../types";
 
-// Module keys that have a workspace page (path segment after /crm/).
+// Module keys that have a core workspace page (path segment after /crm/).
 const MODULE_PATHS: Record<string, string> = {
   contacts: "contacts",
   staff: "staff",
   services: "services",
-  vehicles: "vehicles",
   appointments: "appointments",
-  repair_orders: "repair-orders",
   journal: "journal",
 };
 
@@ -21,7 +20,7 @@ function navClass({ isActive }: { isActive: boolean }) {
 }
 
 /** Module entries fetched from GET /api/businesses/:id/modules (allowed only). */
-function ModuleNav({ businessId }: { businessId: string }) {
+function ModuleNav({ businessId, modulePaths }: { businessId: string; modulePaths: Record<string, string> }) {
   const [modules, setModules] = useState<{ key: string; label: string }[]>([]);
 
   useEffect(() => {
@@ -29,16 +28,16 @@ function ModuleNav({ businessId }: { businessId: string }) {
     crmApi.listModules(businessId)
       .then((result) => {
         if (!active) return;
-        setModules(result.modules.filter((m) => m.allowed && MODULE_PATHS[m.key]));
+        setModules(result.modules.filter((m) => m.allowed && modulePaths[m.key]));
       })
       .catch(() => { if (active) setModules([]); });
     return () => { active = false; };
-  }, [businessId]);
+  }, [businessId, modulePaths]);
 
   return (
     <>
       {modules.map((m) => (
-        <NavLink key={m.key} to={`/businesses/${businessId}/crm/${MODULE_PATHS[m.key]}`} className={navClass}>
+        <NavLink key={m.key} to={`/businesses/${businessId}/crm/${modulePaths[m.key]}`} className={navClass}>
           {m.label}
         </NavLink>
       ))}
@@ -62,6 +61,8 @@ export default function WorkspaceLayout({
   const navigate = useNavigate();
   const location = useLocation();
   const base = `/businesses/${business.id}/crm`;
+  const template = getTemplateUi(business.industry);
+  const modulePaths = { ...MODULE_PATHS, ...(template?.modulePaths ?? {}) };
 
   function switchBusiness(nextId: string) {
     if (nextId === business.id) return;
@@ -99,10 +100,10 @@ export default function WorkspaceLayout({
 
       <nav aria-label="Workspace" className="flex gap-1 overflow-x-auto rounded-xl border border-slate-200 bg-white p-1">
         <NavLink end to={base} className={navClass}>Overview</NavLink>
-        {business.industry === "auto_service" && (
-          <NavLink to={`${base}/make`} className={navClass}>Make</NavLink>
-        )}
-        <ModuleNav businessId={business.id} />
+        {(template?.nav ?? []).map((entry) => (
+          <NavLink key={entry.path} to={`${base}/${entry.path}`} className={navClass}>{entry.label}</NavLink>
+        ))}
+        <ModuleNav businessId={business.id} modulePaths={modulePaths} />
         <NavLink to={`${base}/modules`} className={navClass}>Enabled modules</NavLink>
         <NavLink to={`${base}/settings`} className={navClass}>Settings</NavLink>
       </nav>

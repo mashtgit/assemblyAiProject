@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import { adminApi, type AdminTemplate } from "../api";
+import { industryLabel, templateOptions } from "../../crm/templates";
 
 export default function TemplatesPage() {
   const [templates, setTemplates] = useState<AdminTemplate[]>([]);
@@ -7,7 +8,7 @@ export default function TemplatesPage() {
   const [error, setError] = useState("");
   const [key, setKey] = useState("");
   const [name, setName] = useState("");
-  const [industryKey, setIndustryKey] = useState("beauty_salon");
+  const [industryKey, setIndustryKey] = useState(() => templateOptions()[0]?.key ?? "");
   const [busy, setBusy] = useState(false);
 
   const load = useCallback(() => {
@@ -77,8 +78,9 @@ export default function TemplatesPage() {
           <label className="text-sm">
             Industry
             <select value={industryKey} onChange={(e) => setIndustryKey(e.target.value)} className="mt-1 w-full rounded-lg border border-slate-200 px-3 py-2 text-sm">
-              <option value="beauty_salon">Beauty salon</option>
-              <option value="auto_service">Auto service</option>
+              {templateOptions().map((option) => (
+                <option key={option.key} value={option.key}>{option.label}</option>
+              ))}
             </select>
           </label>
         </div>
@@ -94,7 +96,7 @@ export default function TemplatesPage() {
             <div className="flex items-center justify-between">
               <div>
                 <p className="font-semibold">{t.name} <span className="text-sm font-normal text-slate-500">({t.key})</span></p>
-                <p className="text-xs text-slate-500">{t.industryKey}</p>
+                <p className="text-xs text-slate-500">{industryLabel(t.industryKey)}</p>
               </div>
               <button type="button" onClick={() => void newVersion(t.id)} className="rounded-lg bg-slate-100 px-3 py-1.5 text-sm font-medium hover:bg-slate-200">
                 New version

@@ -5,7 +5,8 @@ import { crmApi } from "../../api";
 import { autoService } from "../../../templates/auto-service";
 import { autoServiceApi } from "../../../templates/auto-service/api";
 import { formatSlotLabel } from "../../time";
-import type { Appointment, Business, BusinessConfig, Slot } from "../../types";
+import type { Business, BusinessConfig, Slot } from "../../types";
+import type { AutoServiceAppointment } from "../../../templates/auto-service/types";
 import AppointmentsTab from "./AppointmentsTab";
 
 vi.mock("../../api", () => ({
@@ -83,7 +84,7 @@ function renderTab(business = makeBusiness()) {
   return render(<AppointmentsTab business={business} />);
 }
 
-function appointmentFixture(overrides: Partial<Appointment> = {}): Appointment {
+function appointmentFixture(overrides: Partial<AutoServiceAppointment> = {}): AutoServiceAppointment {
   return {
     id: "ap1", businessId: "b1", contactId: "c1", employeeId: "e1", serviceId: "s1",
     vehicleId: null, status: "booked", startsAt: slot1.startsAt, endsAt: slot1.endsAt,

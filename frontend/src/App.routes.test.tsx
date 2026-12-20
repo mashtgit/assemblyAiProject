@@ -33,6 +33,8 @@ vi.mock("./crm/core/api", async (importOriginal) => {
   return { ...actual, crmApi: h.crmProxy as typeof actual.crmApi };
 });
 
+vi.mock("./crm/templates/auto-service/api", () => ({ autoServiceApi: h.crmProxy }));
+
 vi.mock("./lib/api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./lib/api")>();
   return { ...actual, api: h.apiProxy as typeof actual.api };
@@ -261,14 +263,14 @@ describe("industry module pages", () => {
     });
     crm.listVehicles.mockResolvedValue({
       vehicles: [{
-        id: "v1", businessId: "b1", contactId: "c1", make: "Kia", model: "Rio",
+        id: "v1", businessId: "b2", contactId: "c2", make: "Kia", model: "Rio",
         plate: "A123BC", createdAt: "2026-12-01T00:00:00.000Z", updatedAt: "2026-12-01T00:00:00.000Z",
       }],
     });
-    renderAt("/businesses/b1/crm/vehicles");
+    renderAt("/businesses/b2/crm/vehicles");
     expect(await screen.findByText(/Kia Rio/)).toBeTruthy();
     expect(screen.getByRole("link", { name: "Vehicles" }).getAttribute("href")).toBe(
-      "/businesses/b1/crm/vehicles",
+      "/businesses/b2/crm/vehicles",
     );
   });
 

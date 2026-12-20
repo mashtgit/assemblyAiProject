@@ -53,7 +53,10 @@ describe("template registry", () => {
   });
 
   it("merges base validation with the template-specific makes rules", () => {
-    expect(validateConfigForIndustry("auto_service", { ...validConfig(), makes: ["Toyota", "toyota"] }))
+    expect(validateConfigForIndustry("auto_service", {
+      ...validConfig(),
+      makes: ["Toyota", "toyota"],
+    } as BusinessConfig & { makes?: string[] }))
       .toContainEqual({ field: "makes", message: "Duplicate make: toyota" });
     expect(validateConfigForIndustry("beauty_salon", validConfig())).toEqual([]);
   });

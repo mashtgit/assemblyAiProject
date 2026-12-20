@@ -7,8 +7,6 @@ import CreateBusiness from "./CreateBusiness";
 
 vi.mock("../api", () => ({
   crmApi: { listTemplates: vi.fn(), createBusiness: vi.fn() },
-  INDUSTRY_KEYS: ["beauty_salon", "auto_service"],
-  industryLabel: (key: string) => key,
 }));
 
 const mocked = crmApi as unknown as {
@@ -17,12 +15,29 @@ const mocked = crmApi as unknown as {
 };
 
 const templates = [
-  { id: "t1", key: "base", name: "Base", industryKey: "beauty_salon" as const, version: 1, versionId: "v1" },
+  { id: "t1", key: "base", name: "Base", industryKey: "beauty_salon", version: 1, versionId: "v1" },
 ];
 
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+});
+
+describe("CreateBusiness industry choice", () => {
+  it("renders Beauty salon and Auto service labels with beauty first by default", () => {
+    render(<MemoryRouter><CreateBusiness /></MemoryRouter>);
+
+    const beauty = screen.getByLabelText("Beauty salon") as HTMLInputElement;
+    const auto = screen.getByLabelText("Auto service") as HTMLInputElement;
+    expect(beauty).toBeTruthy();
+    expect(auto).toBeTruthy();
+    expect(beauty.checked).toBe(true);
+    expect(auto.checked).toBe(false);
+
+    const radios = screen.getAllByRole("radio");
+    expect(radios[0]).toBe(beauty);
+    expect(radios[1]).toBe(auto);
+  });
 });
 
 describe("CreateBusiness timezone", () => {

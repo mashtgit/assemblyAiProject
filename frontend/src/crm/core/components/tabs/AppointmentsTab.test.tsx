@@ -104,7 +104,7 @@ afterEach(() => {
 function appointmentFixture(overrides: Partial<Appointment> = {}): Appointment {
   return {
     id: "ap1", businessId: "b1", contactId: "c1", employeeId: "e1", serviceId: "s1",
-    vehicleId: null, status: "booked", startsAt: slot1.startsAt, endsAt: slot1.endsAt,
+    status: "booked", startsAt: slot1.startsAt, endsAt: slot1.endsAt,
     source: "manual", note: null, createdAt: "", updatedAt: "",
     ...overrides,
   };

@@ -4,8 +4,8 @@ import { MemoryRouter } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
 import { ToastProvider } from "./components/ui";
-import type { BusinessConfig } from "./crm/settings/types";
-import type { Business } from "./crm/types";
+import type { BusinessConfig } from "./crm/core/settings/types";
+import type { Business } from "./crm/core/types";
 
 const h = vi.hoisted(() => {
   const makeStore = () => {
@@ -28,8 +28,8 @@ const h = vi.hoisted(() => {
   return { crm: crm.fns, api: api.fns, crmProxy: crm.proxy, apiProxy: api.proxy };
 });
 
-vi.mock("./crm/api", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("./crm/api")>();
+vi.mock("./crm/core/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./crm/core/api")>();
   return { ...actual, crmApi: h.crmProxy as typeof actual.crmApi };
 });
 

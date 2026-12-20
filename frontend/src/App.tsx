@@ -16,9 +16,9 @@ import Analytics from "./pages/dashboard/Analytics";
 import Settings from "./pages/dashboard/Settings";
 import RequirePlatformAdmin from "./admin/RequirePlatformAdmin";
 import AdminRoutes from "./admin/AdminRoutes";
-import MyBusinesses from "./crm/pages/MyBusinesses";
-import CreateBusiness from "./crm/pages/CreateBusiness";
-import Workspace from "./crm/pages/Workspace";
+import MyBusinesses from "./crm/core/pages/MyBusinesses";
+import CreateBusiness from "./crm/core/pages/CreateBusiness";
+import Workspace from "./crm/core/pages/Workspace";
 
 // Старый адрес /dashboard/crm/:businessId — параметр не интерполируется в
 // <Navigate to>, поэтому отдельный компонент.

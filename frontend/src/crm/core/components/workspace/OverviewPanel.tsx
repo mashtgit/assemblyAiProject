@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Bot } from "lucide-react";
-import { api, type Agent } from "../../../lib/api";
-import { Button } from "../../../theme";
+import { api, type Agent } from "../../../../lib/api";
+import { Button } from "../../../../theme";
 import { crmApi } from "../../api";
 import type { Business, CrmAgent } from "../../types";
 

@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { crmApi, industryLabel } from "../api";
-import { Button } from "../../theme";
+import { Button } from "../../../theme";
 import type { Business } from "../types";
 
 export default function MyBusinesses() {

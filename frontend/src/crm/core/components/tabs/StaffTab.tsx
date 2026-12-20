@@ -1,6 +1,6 @@
 import { useEffect, useState, type FormEvent } from "react";
 import { Pencil, Trash2 } from "lucide-react";
-import { Button } from "../../../theme";
+import { Button } from "../../../../theme";
 import { crmApi } from "../../api";
 import type { Employee, Service } from "../../types";
 

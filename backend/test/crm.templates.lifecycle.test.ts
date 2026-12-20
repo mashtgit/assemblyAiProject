@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { signSession } from "../src/auth/session.js";
 import type { Config } from "../src/config.js";
 import { adminRoutes } from "../src/admin/index.js";
-import { INDUSTRY_TEMPLATES } from "../src/crm/settings/industry-templates.js";
+import { defaultTemplateConfig } from "../src/crm/templates/index.js";
 
 const SECRET = "test-secret";
 const ADMIN_TOKEN = "admin-secret-token";
@@ -49,7 +49,7 @@ const CRM_MODULES = [
 
 const BEAUTY_MODULES = ["contacts", "staff", "services", "appointments", "journal"];
 
-const TEMPLATE_CONFIG = structuredClone(INDUSTRY_TEMPLATES.beauty_salon);
+const TEMPLATE_CONFIG = defaultTemplateConfig("beauty_salon");
 
 /** Registry facts behind deriveTemplateModules / validateTemplateModules. */
 function mockRegistry(
@@ -254,6 +254,22 @@ describe("POST /api/admin/templates", () => {
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({ code: "invalid_industry" });
   });
+
+  it("400s an auto template whose makes are duplicated", async () => {
+    mockPrisma.crmTemplate.findUnique.mockResolvedValue(null);
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/admin/templates", headers: adminHeaders,
+      payload: {
+        key: "garage", name: "Garage", industryKey: "auto_service",
+        config: { ...defaultTemplateConfig("auto_service"), makes: ["Toyota", " toyota "] },
+      },
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "duplicate_make", field: "makes" });
+    expect(mockPrisma.$transaction).not.toHaveBeenCalled();
+  });
 });
 
 describe("POST /api/admin/templates/:id/versions", () => {
@@ -356,6 +372,20 @@ describe("POST /api/admin/templates/:id/versions", () => {
     expect(res.statusCode).toBe(404);
     expect(mockPrisma.crmTemplateVersion.create).not.toHaveBeenCalled();
   });
+
+  it("400s a template whose industry is not registered", async () => {
+    mockPrisma.crmTemplate.findUnique.mockResolvedValue({
+      id: "t1", key: "spa", name: "Spa", industryKey: "nonsense",
+    });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "POST", url: "/api/admin/templates/t1/versions", headers: adminHeaders, payload: {},
+    });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "invalid_industry", field: "industryKey" });
+    expect(mockPrisma.crmTemplateVersion.create).not.toHaveBeenCalled();
+  });
 });
 
 describe("PATCH /api/admin/templates/:id/versions/:versionId/publish", () => {
@@ -452,6 +482,33 @@ describe("PATCH /api/admin/templates/:id/versions/:versionId/publish", () => {
       method: "PATCH", url: "/api/admin/templates/t1/versions/v2/publish", headers: adminHeaders,
     });
     expect(res.statusCode).toBe(404);
+    expect(mockPrisma.crmTemplateVersion.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses to publish a draft whose stored makes are invalid", async () => {
+    draftVersion({
+      template: { id: "t1", key: "garage", industryKey: "auto_service" },
+      config: { ...defaultTemplateConfig("auto_service"), makes: [""] },
+    });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PATCH", url: "/api/admin/templates/t1/versions/v2/publish", headers: adminHeaders,
+    });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ code: "template_validation_failed" });
+    expect(mockPrisma.crmTemplateVersion.update).not.toHaveBeenCalled();
+  });
+
+  it("refuses to publish a version whose industry is not registered", async () => {
+    draftVersion({ template: { id: "t1", key: "spa", industryKey: "nonsense" } });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PATCH", url: "/api/admin/templates/t1/versions/v2/publish", headers: adminHeaders,
+    });
+    expect(res.statusCode).toBe(409);
+    expect(res.json()).toMatchObject({ code: "template_validation_failed", field: "industryKey" });
     expect(mockPrisma.crmTemplateVersion.update).not.toHaveBeenCalled();
   });
 });

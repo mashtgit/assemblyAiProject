@@ -13,10 +13,9 @@ import {
 import {
   type Actor,
   type PermissionProvider,
-  MODULE_KEYS,
 } from "../src/crm/core/services/authorization.js";
 import type { BusinessContext } from "../src/crm/core/services/tenant-scope.js";
-import { templateConfig, type BusinessConfig } from "../src/crm/templates/index.js";
+import { allModuleKeys, templateConfig, type BusinessConfig } from "../src/crm/templates/index.js";
 
 const SECRET = "test-secret";
 const cfg = { sessionSecret: SECRET } as unknown as Config;
@@ -71,13 +70,13 @@ function facts(overrides: Record<string, unknown> = {}) {
   return {
     industry: "auto_service",
     planId: DEFAULT_PLAN_KEY,
-    businessModules: MODULE_KEYS.map((moduleKey) => ({ moduleKey, enabled: true })),
-    plan: { modules: MODULE_KEYS.map((moduleKey) => ({ moduleKey })) },
+    businessModules: allModuleKeys().map((moduleKey) => ({ moduleKey, enabled: true })),
+    plan: { modules: allModuleKeys().map((moduleKey) => ({ moduleKey })) },
     ...overrides,
   };
 }
 
-const compatible = MODULE_KEYS.map((moduleKey) => ({ moduleKey }));
+const compatible = allModuleKeys().map((moduleKey) => ({ moduleKey }));
 const allow: PermissionProvider = vi.fn(async () => true);
 const deny: PermissionProvider = vi.fn(async () => false);
 
@@ -98,13 +97,13 @@ afterEach(async () => {
 
 describe("evaluateModules — the four-check matrix", () => {
   it("allows when compatible + entitled + activated + permitted", async () => {
-    const result = await evaluateModules(ctx, userActor, MODULE_KEYS, "read", allow);
-    for (const key of MODULE_KEYS) {
+    const result = await evaluateModules(ctx, userActor, allModuleKeys(), "read", allow);
+    for (const key of allModuleKeys()) {
       expect(result[key]).toEqual({ allowed: true, reason: "ok" });
     }
     expect(mockPrisma.business.findUnique).toHaveBeenCalledOnce();
     expect(mockPrisma.industryModule.findMany).toHaveBeenCalledOnce();
-    expect(allow).toHaveBeenCalledWith(userActor, ctx, MODULE_KEYS[0], "read");
+    expect(allow).toHaveBeenCalledWith(userActor, ctx, allModuleKeys()[0], "read");
   });
 
   it("denies incompatible when the industry has no IndustryModule row", async () => {
@@ -141,7 +140,7 @@ describe("evaluateModules — the four-check matrix", () => {
   it("denies disabled when the BusinessModule row is turned off", async () => {
     mockPrisma.business.findUnique.mockResolvedValue(
       facts({
-        businessModules: MODULE_KEYS.map((moduleKey) => ({
+        businessModules: allModuleKeys().map((moduleKey) => ({
           moduleKey, enabled: moduleKey !== "vehicles",
         })),
       }),
@@ -180,7 +179,7 @@ describe("requireModuleAccess", () => {
   it("throws ModuleAccessDenied carrying the reason", async () => {
     mockPrisma.business.findUnique.mockResolvedValue(
       facts({
-        businessModules: MODULE_KEYS.map((moduleKey) => ({
+        businessModules: allModuleKeys().map((moduleKey) => ({
           moduleKey, enabled: moduleKey !== "vehicles",
         })),
       }),
@@ -243,7 +242,7 @@ describe("GET /api/businesses/:businessId/modules", () => {
     mockPrisma.crmModule.findMany.mockResolvedValue(registry);
     mockPrisma.business.findUnique.mockResolvedValue(
       facts({
-        businessModules: MODULE_KEYS.map((moduleKey) => ({
+        businessModules: allModuleKeys().map((moduleKey) => ({
           moduleKey, enabled: moduleKey !== "vehicles",
         })),
       }),
@@ -269,7 +268,7 @@ describe("vehicles routes read the registry, not the config mirror", () => {
     mockPrisma.businessMember.findFirst.mockResolvedValue(membership(config({ vehicles: true })));
     mockPrisma.business.findUnique.mockResolvedValue(
       facts({
-        businessModules: MODULE_KEYS.map((moduleKey) => ({
+        businessModules: allModuleKeys().map((moduleKey) => ({
           moduleKey, enabled: moduleKey !== "vehicles",
         })),
       }),
@@ -337,7 +336,7 @@ describe("POST /api/businesses seeds the entitlement", () => {
     // working module come from the template defaults now, not an inline list
     mockPrisma.business.findUnique.mockResolvedValue({
       industry: "beauty_salon", planId: DEFAULT_PLAN_KEY,
-      plan: { modules: MODULE_KEYS.map((moduleKey) => ({ moduleKey })) },
+      plan: { modules: allModuleKeys().map((moduleKey) => ({ moduleKey })) },
     });
     const version = {
       id: "v1", version: 1, templateId: "t1", lifecycle: "published",

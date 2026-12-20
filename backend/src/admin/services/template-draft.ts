@@ -1,6 +1,7 @@
 import type { Prisma } from "@prisma/client";
 import { DEFAULT_PLAN_KEY } from "../../crm/core/services/policy.js";
 import type { ConfigError } from "../../crm/core/settings/validators.js";
+import { getTemplate } from "../../crm/templates/index.js";
 
 export type TemplateModuleInput = { moduleKey: string; enabled: boolean };
 
@@ -27,16 +28,9 @@ async function loadFacts(
   };
 }
 
-/** Default module set for a new template version: industry x default plan, in registry order. */
-export async function deriveTemplateModules(
-  tx: Prisma.TransactionClient,
-  industryKey: string,
-): Promise<TemplateModuleInput[]> {
-  const facts = await loadFacts(tx, industryKey);
-  return [...facts.known.entries()]
-    .filter(([key]) => facts.compatible.has(key) && facts.entitled.has(key))
-    .sort((a, b) => a[1] - b[1] || a[0].localeCompare(b[0]))
-    .map(([moduleKey]) => ({ moduleKey, enabled: true }));
+/** Default module set for a new template version: the registered template's modules. */
+export function deriveTemplateModules(industryKey: string): TemplateModuleInput[] {
+  return getTemplate(industryKey)?.modules.map((moduleKey) => ({ moduleKey, enabled: true })) ?? [];
 }
 
 /**

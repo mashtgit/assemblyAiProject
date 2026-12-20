@@ -4,8 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { signSession } from "../src/auth/session.js";
 import type { Config } from "../src/config.js";
 import { crmRoutes } from "../src/crm/index.js";
-import { MODULE_KEYS } from "../src/crm/core/services/authorization.js";
-import { templateConfig, type BusinessConfig } from "../src/crm/templates/index.js";
+import { allModuleKeys, templateConfig, type BusinessConfig } from "../src/crm/templates/index.js";
 
 const SECRET = "test-secret";
 const cfg = { sessionSecret: SECRET } as unknown as Config;
@@ -122,7 +121,7 @@ describe("POST /api/businesses", () => {
     mockPrisma.crmTemplateVersion.findUnique.mockResolvedValue(version);
     mockPrisma.business.findUnique.mockResolvedValue({
       industry: "beauty_salon", planId: "default",
-      plan: { modules: MODULE_KEYS.map((moduleKey) => ({ moduleKey })) },
+      plan: { modules: allModuleKeys().map((moduleKey) => ({ moduleKey })) },
     });
     mockPrisma.crmTemplateModule.findMany.mockResolvedValue(
       BEAUTY_MODULES.map((moduleKey) => ({ moduleKey, enabled: true })),
@@ -376,6 +375,25 @@ describe("PUT /api/businesses/:businessId/config", () => {
     expect(res.statusCode).toBe(400);
     expect(res.json().code).toBe("invalid_working_hours");
     expect(mockPrisma.business.update).not.toHaveBeenCalled();
+  });
+
+  it("keeps makes and unknown keys for an auto_service business", async () => {
+    const config = {
+      ...templateConfig("auto_service", "Europe/Kyiv"),
+      customKey: "kept",
+    } as BusinessConfig & Record<string, unknown>;
+    mockPrisma.businessMember.findFirst.mockResolvedValue({
+      businessId: "b1", userId: "u1", role: "owner",
+      business: { id: "b1", name: "Garage", industry: "auto_service", config },
+    });
+    mockPrisma.business.update.mockResolvedValue({ id: "b1", config });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await put(app, config);
+    expect(res.statusCode).toBe(200);
+    const stored = mockPrisma.business.update.mock.calls[0][0].data.config as Record<string, unknown>;
+    expect(stored.makes).toEqual((templateConfig("auto_service", "Europe/Kyiv") as { makes?: string[] }).makes);
+    expect(stored.customKey).toBe("kept");
   });
 });
 

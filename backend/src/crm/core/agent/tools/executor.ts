@@ -9,7 +9,7 @@ import {
   updateAppointment,
 } from "../../services/appointments.js";
 import { createContact, updateContact } from "../../services/contacts.js";
-import { isMakeServiceable } from "../../services/make-policy.js";
+import { isMakeServiceable } from "../../../templates/auto-service/config.js";
 import { IdempotencyConflictError, withIdempotency } from "../../services/idempotency.js";
 import { getWorkingIntervals, normalizeConfig, weekdayOf } from "../../services/schedule.js";
 import { isLocalDate } from "../../settings/validators.js";

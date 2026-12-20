@@ -4,7 +4,7 @@ import {
   deriveTemplateModules,
   validateTemplateModules,
 } from "../src/admin/services/template-draft.js";
-import { INDUSTRY_TEMPLATES } from "../src/crm/settings/industry-templates.js";
+import { defaultTemplateConfig } from "../src/crm/templates/index.js";
 import { validateTemplateConfig } from "../src/crm/core/settings/validators.js";
 
 // Registry rows shared by derive and validate: sortOrder drives output order.
@@ -52,38 +52,37 @@ beforeEach(() => {
 
 describe("validateTemplateConfig", () => {
   it("accepts a timezone-less industry template config", () => {
-    expect(validateTemplateConfig(INDUSTRY_TEMPLATES.beauty_salon)).toBeNull();
+    expect(validateTemplateConfig(defaultTemplateConfig("beauty_salon"))).toBeNull();
   });
 
   it("rejects the legacy modules key", () => {
     expect(
-      validateTemplateConfig({ ...INDUSTRY_TEMPLATES.beauty_salon, modules: {} }),
+      validateTemplateConfig({ ...defaultTemplateConfig("beauty_salon"), modules: {} }),
     ).toMatchObject({ code: "legacy_modules", field: "modules" });
   });
 
   it("still rejects an empty status list", () => {
     expect(
-      validateTemplateConfig({ ...INDUSTRY_TEMPLATES.beauty_salon, statuses: [] }),
+      validateTemplateConfig({ ...defaultTemplateConfig("beauty_salon"), statuses: [] }),
     ).toMatchObject({ code: "empty_statuses" });
   });
 });
 
 describe("deriveTemplateModules", () => {
-  it("returns the industry x default-plan intersection in sort order", async () => {
-    mockFacts(BEAUTY_MODULES, [...BEAUTY_MODULES, "vehicles"]);
-
-    await expect(deriveTemplateModules(client, "beauty_salon")).resolves.toEqual(
+  it("returns the registered template's modules synchronously", () => {
+    expect(deriveTemplateModules("beauty_salon")).toEqual(
       BEAUTY_MODULES.map((moduleKey) => ({ moduleKey, enabled: true })),
     );
   });
 
-  it("excludes modules the default plan does not entitle", async () => {
-    mockFacts(BEAUTY_MODULES, ["contacts", "staff"]);
-
-    await expect(deriveTemplateModules(client, "beauty_salon")).resolves.toEqual([
-      { moduleKey: "contacts", enabled: true },
-      { moduleKey: "staff", enabled: true },
+  it("returns the auto_service modules including vehicles and repair orders", () => {
+    expect(deriveTemplateModules("auto_service").map((m) => m.moduleKey)).toEqual([
+      "contacts", "staff", "services", "appointments", "journal", "vehicles", "repair_orders",
     ]);
+  });
+
+  it("returns an empty set for an unregistered industry", () => {
+    expect(deriveTemplateModules("nonsense")).toEqual([]);
   });
 });
 

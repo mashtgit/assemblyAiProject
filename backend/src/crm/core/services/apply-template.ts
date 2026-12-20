@@ -1,6 +1,5 @@
 import type { Prisma } from "@prisma/client";
-import { INDUSTRY_SERVICES } from "../../settings/industry-templates.js";
-import type { IndustryKey } from "../settings/business-config.js";
+import { getTemplate } from "../../templates/index.js";
 
 /**
  * Applies a published template version to a freshly created business, all
@@ -35,6 +34,9 @@ export async function applyTemplate(
     throw new Error("template industry mismatch");
   }
 
+  const template = getTemplate(business.industry);
+  if (!template) throw new Error(`unknown template: ${business.industry}`);
+
   const defaults = await tx.crmTemplateModule.findMany({
     where: { versionId: templateVersionId },
   });
@@ -67,7 +69,7 @@ export async function applyTemplate(
       sortOrder: i,
     })),
   });
-  const seedServices = INDUSTRY_SERVICES[business.industry as IndustryKey] ?? [];
+  const seedServices = template.services ?? [];
   if (seedServices.length > 0) {
     await tx.service.createMany({
       data: seedServices.map((s) => ({ businessId, name: s.name, durationMinutes: s.durationMinutes })),

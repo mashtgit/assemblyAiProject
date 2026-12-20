@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BusinessConfig } from "../src/crm/core/settings/business-config.js";
-import { INDUSTRY_TEMPLATES, templateConfig } from "../src/crm/settings/industry-templates.js";
+import { defaultTemplateConfig, templateConfig } from "../src/crm/templates/index.js";
 import { ACTIVE_STATUS_KEYS } from "../src/crm/core/settings/status-catalog.js";
 import { validateConfig } from "../src/crm/core/settings/validators.js";
 
@@ -10,7 +10,7 @@ function validConfig(): BusinessConfig {
 
 describe("industry templates", () => {
   it("keeps the default status keys and kinds", () => {
-    expect(INDUSTRY_TEMPLATES.beauty_salon.statuses.map((s) => [s.key, s.kind])).toEqual([
+    expect(defaultTemplateConfig("beauty_salon").statuses.map((s) => [s.key, s.kind])).toEqual([
       ["booked", "active"],
       ["done", "completed"],
       ["cancelled", "cancelled"],

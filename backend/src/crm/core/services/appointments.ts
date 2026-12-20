@@ -2,7 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { prisma } from "../../../db/client.js";
 import { addDays, computeFreeSlots, zonedWallToUtc } from "./slots.js";
 import { getWorkingIntervals, normalizeConfig, weekdayOf } from "./schedule.js";
-import { isMakeServiceable } from "./make-policy.js";
+import { isMakeServiceable } from "../../templates/auto-service/config.js";
 import { findConflict } from "./conflict.js";
 import { activeStatusKeys, type BusinessConfig } from "../../templates/index.js";
 import { recordActivity } from "./activity.js";

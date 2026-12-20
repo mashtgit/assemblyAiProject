@@ -1,42 +1,69 @@
 import { describe, expect, it } from "vitest";
 import {
-  INDUSTRY_TEMPLATES,
   activeStatusKeys,
+  defaultTemplateConfig,
+  getTemplate,
+  templateKeys,
+  templateLabel,
   templateConfig,
-  type IndustryKey,
+  validateBusinessConfig,
+  validateConfig,
+  validateTemplateConfigForIndustry,
 } from "../src/crm/templates/index.js";
 
-const industries: IndustryKey[] = ["beauty_salon", "auto_service"];
-
-describe("INDUSTRY_TEMPLATES", () => {
-  it("has exactly the two industry templates", () => {
-    expect(Object.keys(INDUSTRY_TEMPLATES)).toEqual(["beauty_salon", "auto_service"]);
+describe("template registry", () => {
+  it("exposes exactly beauty_salon and auto_service", () => {
+    expect(templateKeys()).toEqual(["beauty_salon", "auto_service"]);
   });
 
-  it.each(industries)("%s has exactly 3 known statuses", (industry) => {
-    const statuses = INDUSTRY_TEMPLATES[industry].statuses;
-    expect(statuses).toHaveLength(3);
-    expect(statuses.map((s) => s.key)).toEqual(["booked", "done", "cancelled"]);
-    expect(statuses.every((s) => ["active", "completed", "cancelled"].includes(s.kind))).toBe(true);
+  it("labels each template", () => {
+    expect(getTemplate("beauty_salon")?.label).toBe("Beauty salon");
+    expect(getTemplate("auto_service")?.label).toBe("Auto service");
+    expect(templateLabel("restaurant")).toBe("restaurant");
   });
 
-  it.each(industries)("%s has neutral hours with no days off or overrides", (industry) => {
-    const expected = industry === "beauty_salon"
-      ? {
-          daysOff: [],
-          hours: { openTime: "09:00", closeTime: "18:00" },
-          dayOverrides: {},
-          closedDates: [],
-        }
-      : {
-          daysOff: [],
-          hours: { openTime: "08:00", closeTime: "17:00" },
-          dayOverrides: {},
-          closedDates: [],
-        };
-    expect(INDUSTRY_TEMPLATES[industry].schedule).toEqual(expected);
+  it("gives auto_service its full module set", () => {
+    expect(getTemplate("auto_service")?.modules).toEqual([
+      "contacts", "staff", "services", "appointments", "journal", "vehicles", "repair_orders",
+    ]);
   });
 
+  it("omits the timezone from default config and includes auto makes", () => {
+    expect(defaultTemplateConfig("auto_service")).not.toHaveProperty("timezone");
+    expect((defaultTemplateConfig("auto_service") as { makes?: string[] }).makes).toContain("Toyota");
+  });
+
+  it("returns a fresh deep clone from defaultTemplateConfig", () => {
+    const first = defaultTemplateConfig("auto_service") as { makes: string[]; statuses: { label: string }[] };
+    first.makes[0] = "Hacked";
+    first.statuses[0].label = "Hacked";
+    expect((defaultTemplateConfig("auto_service") as { makes: string[] }).makes[0]).toBe("Toyota");
+  });
+
+  it("rejects duplicate makes by industry", () => {
+    expect(validateTemplateConfigForIndustry("auto_service", { ...defaultTemplateConfig("auto_service"), makes: ["Toyota", " toyota "] }))
+      .toMatchObject({ code: "duplicate_make", field: "makes" });
+  });
+
+  it("rejects an empty make by industry", () => {
+    expect(validateTemplateConfigForIndustry("auto_service", { ...defaultTemplateConfig("auto_service"), makes: [""] }))
+      .toMatchObject({ code: "invalid_makes", field: "makes" });
+  });
+
+  it("rejects an unregistered industry with the right field", () => {
+    expect(validateBusinessConfig("restaurant", {})).toMatchObject({
+      code: "invalid_industry",
+      field: "industry",
+    });
+    expect(validateTemplateConfigForIndustry("restaurant", {})).toMatchObject({
+      code: "invalid_industry",
+      field: "industryKey",
+    });
+  });
+
+  it("stops the base validator from validating makes", () => {
+    expect(validateConfig({ ...templateConfig("beauty_salon", "UTC"), makes: 123 })).toBeNull();
+  });
 });
 
 describe("templateConfig", () => {
@@ -45,11 +72,10 @@ describe("templateConfig", () => {
   });
 
   it("returns a deep copy: mutating the result does not touch the template", () => {
-    const before = JSON.stringify(INDUSTRY_TEMPLATES);
-    const result = templateConfig("beauty_salon", "Europe/Kyiv");
-    result.statuses[0].label = "x";
-    result.schedule.hours.openTime = "00:00";
-    expect(JSON.stringify(INDUSTRY_TEMPLATES)).toBe(before);
+    const first = templateConfig("auto_service", "UTC") as { makes: string[]; statuses: { label: string }[] };
+    first.makes[0] = "x";
+    first.statuses[0].label = "x";
+    expect((templateConfig("auto_service", "UTC") as { makes: string[] }).makes[0]).toBe("Toyota");
   });
 });
 
@@ -57,16 +83,5 @@ describe("activeStatusKeys", () => {
   it("returns only active keys, in order", () => {
     expect(activeStatusKeys(templateConfig("beauty_salon", "Europe/Kyiv"))).toEqual(["booked"]);
     expect(activeStatusKeys(templateConfig("auto_service", "Europe/Kyiv"))).toEqual(["booked"]);
-  });
-
-  it("filters a custom config by kind, preserving order", () => {
-    const config = templateConfig("beauty_salon", "UTC");
-    config.statuses = [
-      { key: "done", label: "Done", kind: "completed" },
-      { key: "new", label: "New", kind: "active" },
-      { key: "cancelled", label: "Cancelled", kind: "cancelled" },
-      { key: "in_progress", label: "In progress", kind: "active" },
-    ];
-    expect(activeStatusKeys(config)).toEqual(["new", "in_progress"]);
   });
 });

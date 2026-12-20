@@ -16,9 +16,10 @@ export type BusinessConfig = {
   timezone: string; // IANA
   statuses: BusinessStatus[];
   schedule: Schedule;
-  /** auto_service only: car makes the business can service (absent = unrestricted). */
-  makes?: string[];
 };
-export type IndustryKey = "beauty_salon" | "auto_service";
+export type IndustryKey = string;
+export type ModuleKey = string;
+/** Core modules every template shares; auto_service adds vehicles/repair_orders. */
+export const CORE_MODULE_KEYS = ["contacts", "staff", "services", "appointments", "journal"] as const;
 
 export const WEEKDAYS: Weekday[] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];

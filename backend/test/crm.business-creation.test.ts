@@ -6,14 +6,13 @@ import type { Config } from "../src/config.js";
 import { crmRoutes } from "../src/crm/index.js";
 import { applyTemplate } from "../src/crm/core/services/apply-template.js";
 import { cancelAppointment, type Actor } from "../src/crm/core/services/appointments.js";
-import { MODULE_KEYS } from "../src/crm/core/services/authorization.js";
-import { INDUSTRY_TEMPLATES, INDUSTRY_SERVICES } from "../src/crm/settings/industry-templates.js";
+import { allModuleKeys, defaultTemplateConfig, getTemplate } from "../src/crm/templates/index.js";
 
 const SECRET = "test-secret";
 const cfg = { sessionSecret: SECRET } as unknown as Config;
 
 // Full 7-day industry config: validateConfig rejects partial workingHours.
-const TEMPLATE_CONFIG = structuredClone(INDUSTRY_TEMPLATES.beauty_salon);
+const TEMPLATE_CONFIG = defaultTemplateConfig("beauty_salon");
 
 // Real post-cleanup template defaults: beauty has no vehicles row at all.
 const BEAUTY_MODULES = ["contacts", "staff", "services", "appointments", "journal"];
@@ -66,7 +65,7 @@ function entitledFacts() {
   return {
     industry: "beauty_salon",
     planId: "default",
-    plan: { modules: MODULE_KEYS.map((moduleKey) => ({ moduleKey })) },
+    plan: { modules: allModuleKeys().map((moduleKey) => ({ moduleKey })) },
   };
 }
 
@@ -438,7 +437,7 @@ describe("applyTemplate", () => {
     mockPrisma.crmTemplateVersion.findUnique.mockResolvedValue(publishedVersion());
     await applyTemplate(mockPrisma as never, "b1", "v1");
     expect(mockPrisma.service.createMany).toHaveBeenCalledWith({
-      data: INDUSTRY_SERVICES.beauty_salon.map((s) => ({ businessId: "b1", ...s })),
+      data: getTemplate("beauty_salon")!.services.map((s) => ({ businessId: "b1", ...s })),
     });
   });
 
@@ -449,13 +448,42 @@ describe("applyTemplate", () => {
     });
     mockPrisma.business.findUnique.mockResolvedValue({ ...entitledFacts(), industry: "auto_service" });
     await applyTemplate(mockPrisma as never, "b1", "v1");
-    expect(INDUSTRY_SERVICES.auto_service).toHaveLength(34);
-    expect(new Set(INDUSTRY_SERVICES.auto_service.map((s) => s.name)).size).toBe(34);
-    expect(INDUSTRY_SERVICES.auto_service[0]).toEqual({ name: "Computer diagnostics", durationMinutes: 60 });
-    expect(INDUSTRY_SERVICES.auto_service).toContainEqual({ name: "Engine repair", durationMinutes: 240 });
-    expect(INDUSTRY_SERVICES.auto_service.at(-1)).toEqual({ name: "Bodywork repair", durationMinutes: 480 });
+    expect(getTemplate("auto_service")!.services).toHaveLength(34);
+    expect(new Set(getTemplate("auto_service")!.services.map((s) => s.name)).size).toBe(34);
+    expect(getTemplate("auto_service")!.services[0]).toEqual({ name: "Computer diagnostics", durationMinutes: 60 });
+    expect(getTemplate("auto_service")!.services).toContainEqual({ name: "Engine repair", durationMinutes: 240 });
+    expect(getTemplate("auto_service")!.services.at(-1)).toEqual({ name: "Bodywork repair", durationMinutes: 480 });
     expect(mockPrisma.service.createMany).toHaveBeenCalledWith({
-      data: INDUSTRY_SERVICES.auto_service.map((s) => ({ businessId: "b1", ...s })),
+      data: getTemplate("auto_service")!.services.map((s) => ({ businessId: "b1", ...s })),
     });
+  });
+
+  it("copies the version's stored module rows, not the template defaults", async () => {
+    mockPrisma.crmTemplateVersion.findUnique.mockResolvedValue(publishedVersion());
+    mockPrisma.crmTemplateModule.findMany.mockResolvedValue([
+      { moduleKey: "contacts", enabled: true },
+      { moduleKey: "journal", enabled: true },
+    ]);
+    await applyTemplate(mockPrisma as never, "b1", "v1");
+    expect(mockPrisma.businessModule.createMany).toHaveBeenCalledWith({
+      data: [
+        { businessId: "b1", moduleKey: "contacts", enabled: true },
+        { businessId: "b1", moduleKey: "journal", enabled: true },
+      ],
+    });
+    expect(mockPrisma.service.createMany).toHaveBeenCalledWith({
+      data: getTemplate("beauty_salon")!.services.map((s) => ({ businessId: "b1", ...s })),
+    });
+  });
+
+  it("rejects a business whose industry has no registered template", async () => {
+    mockPrisma.crmTemplateVersion.findUnique.mockResolvedValue({
+      ...publishedVersion(),
+      template: { ...publishedVersion().template, industryKey: "spa" },
+    });
+    mockPrisma.business.findUnique.mockResolvedValue({ ...entitledFacts(), industry: "spa" });
+    await expect(applyTemplate(mockPrisma as never, "b1", "v1")).rejects.toThrow(/unknown template/);
+    expect(mockPrisma.businessModule.createMany).not.toHaveBeenCalled();
+    expect(mockPrisma.businessTemplate.create).not.toHaveBeenCalled();
   });
 });

@@ -1,14 +1,9 @@
 import type { BusinessContext } from "./tenant-scope.js";
+import type { ModuleKey } from "../settings/business-config.js";
+
+export type { ModuleKey };
 
 export type Actor = { kind: "user" | "agent"; id: string };
-export type ModuleKey =
-  | "contacts"
-  | "staff"
-  | "services"
-  | "appointments"
-  | "journal"
-  | "vehicles"
-  | "repair_orders";
 export type ModuleAction = "read" | "write";
 
 export type PermissionProvider = (
@@ -17,17 +12,6 @@ export type PermissionProvider = (
   moduleKey: ModuleKey,
   action: ModuleAction,
 ) => Promise<boolean>;
-
-/** Every module with endpoints today; all are seeded into the registry. */
-export const MODULE_KEYS = [
-  "contacts",
-  "staff",
-  "services",
-  "appointments",
-  "journal",
-  "vehicles",
-  "repair_orders",
-] as const satisfies readonly ModuleKey[];
 
 /**
  * User actors were already verified as members upstream. Agent actors are

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { signSession } from "../src/auth/session.js";
 import type { Config } from "../src/config.js";
 import { crmRoutes } from "../src/crm/index.js";
-import { MODULE_KEYS } from "../src/crm/core/services/authorization.js";
+import { allModuleKeys } from "../src/crm/templates/index.js";
 import { templateConfig } from "../src/crm/templates/index.js";
 
 const SECRET = "test-secret";
@@ -37,7 +37,7 @@ function setPolicy(industry: string, disabled: string[] = []) {
     industry,
     planId: "default",
     businessModules: compatible.map((moduleKey) => ({ moduleKey, enabled: !disabled.includes(moduleKey) })),
-    plan: { modules: MODULE_KEYS.map((moduleKey) => ({ moduleKey })) },
+    plan: { modules: allModuleKeys().map((moduleKey) => ({ moduleKey })) },
   });
   mockPrisma.industryModule.findMany.mockResolvedValue(compatible.map((moduleKey) => ({ moduleKey })));
 }

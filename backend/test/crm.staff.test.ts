@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { signSession } from "../src/auth/session.js";
 import type { Config } from "../src/config.js";
 import { crmRoutes } from "../src/crm/index.js";
-import { MODULE_KEYS } from "../src/crm/core/services/authorization.js";
+import { allModuleKeys } from "../src/crm/templates/index.js";
 
 const SECRET = "test-secret";
 const cfg = { sessionSecret: SECRET } as unknown as Config;
@@ -24,7 +24,7 @@ vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
 Object.assign(mockPrisma, { $transaction: vi.fn(async (fn: (tx: typeof mockPrisma) => Promise<unknown>) => fn(mockPrisma)) });
 
 // Module policy: compatible + entitled + activated, so gated routes stay reachable.
-const MODULES = MODULE_KEYS.map((key) => key);
+const MODULES = allModuleKeys();
 function policyFacts(disabled: string[] = []) {
   return {
     industry: "beauty_salon",

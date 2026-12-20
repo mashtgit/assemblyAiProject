@@ -2,9 +2,9 @@ import type { FastifyPluginAsync } from "fastify";
 import { authGuard } from "../../../auth/middleware.js";
 import type { Config } from "../../../config.js";
 import { prisma } from "../../../db/client.js";
-import { INDUSTRIES } from "../../settings/industry-templates.js";
-import { type BusinessConfig, type IndustryKey } from "../settings/business-config.js";
-import { isValidTimezone, validateConfig } from "../settings/validators.js";
+import { getTemplate, validateBusinessConfig } from "../../templates/index.js";
+import { type BusinessConfig } from "../settings/business-config.js";
+import { isValidTimezone } from "../settings/validators.js";
 import { parseName } from "../services/name.js";
 import { type Actor, type ModuleKey } from "../services/authorization.js";
 import { applyTemplate } from "../services/apply-template.js";
@@ -63,10 +63,10 @@ export const businessesRoutes: FastifyPluginAsync<{ config: Config }> = async (a
     if (name === null) {
       return reply.code(400).send({ error: "name must be 1-100 characters", field: "name" });
     }
-    if (!INDUSTRIES.includes(body.industry as IndustryKey)) {
+    if (!getTemplate(typeof body.industry === "string" ? body.industry.trim() : "")) {
       return reply.code(400).send({ error: "invalid industry", code: "invalid_industry", field: "industry" });
     }
-    const industry = body.industry as IndustryKey;
+    const industry = (body.industry as string).trim();
     const timezone = body.timezone === undefined || body.timezone === null || body.timezone === ""
       ? Intl.DateTimeFormat().resolvedOptions().timeZone
       : String(body.timezone).trim();
@@ -95,7 +95,7 @@ export const businessesRoutes: FastifyPluginAsync<{ config: Config }> = async (a
     const stored = version.config as BusinessConfig & { modules?: unknown };
     delete stored.modules;
     const config: BusinessConfig = { ...normalizeConfig(stored as unknown as Record<string, unknown>), timezone };
-    const invalidConfig = validateConfig(config);
+    const invalidConfig = validateBusinessConfig(industry, config);
     if (invalidConfig) {
       return reply.code(400).send(invalidConfig);
     }
@@ -152,7 +152,7 @@ export const businessesRoutes: FastifyPluginAsync<{ config: Config }> = async (a
     }
 
     const raw = (req.body ?? {}) as Record<string, unknown>;
-    const invalid = validateConfig(raw.config);
+    const invalid = validateBusinessConfig(membership.business.industry, raw.config);
     if (invalid) {
       return reply.code(400).send(invalid);
     }

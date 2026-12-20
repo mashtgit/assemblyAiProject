@@ -126,4 +126,12 @@ describe("normalizeConfig", () => {
     );
     expect(getWorkingIntervals(normalized, "2026-12-18")).toEqual([]);
   });
+
+  it("preserves makes and future keys", () => {
+    const normalized = normalizeConfig({
+      ...config(), makes: ["Toyota"], customKey: "x",
+    } as unknown as Record<string, unknown>);
+    expect((normalized as Record<string, unknown>).makes).toEqual(["Toyota"]);
+    expect((normalized as Record<string, unknown>).customKey).toBe("x");
+  });
 });

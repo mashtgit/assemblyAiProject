@@ -2,9 +2,8 @@ import type { FastifyPluginAsync } from "fastify";
 import type { Prisma } from "@prisma/client";
 import type { Config } from "../../config.js";
 import { prisma } from "../../db/client.js";
-import { INDUSTRIES, INDUSTRY_TEMPLATES } from "../../crm/settings/industry-templates.js";
-import type { IndustryKey } from "../../crm/core/settings/business-config.js";
-import { validateTemplateConfig, type ConfigError } from "../../crm/core/settings/validators.js";
+import { defaultTemplateConfig, getTemplate, validateTemplateConfigForIndustry } from "../../crm/templates/index.js";
+import type { ConfigError } from "../../crm/core/settings/validators.js";
 import { normalizeConfig } from "../../crm/core/services/schedule.js";
 import {
   deriveTemplateModules,
@@ -69,10 +68,10 @@ export const templatesRoutes: FastifyPluginAsync<{ config: Config }> = async (ap
     if (!key || !name) {
       return reply.code(400).send({ error: "key and name are required", field: "key" });
     }
-    if (!INDUSTRIES.includes(body.industryKey as IndustryKey)) {
+    if (!getTemplate(typeof body.industryKey === "string" ? body.industryKey.trim() : "")) {
       return reply.code(400).send({ error: "invalid industry", code: "invalid_industry", field: "industryKey" });
     }
-    const industryKey = body.industryKey as IndustryKey;
+    const industryKey = (body.industryKey as string).trim();
 
     const existing = await prisma.crmTemplate.findUnique({ where: { key } });
     if (existing) {
@@ -80,14 +79,14 @@ export const templatesRoutes: FastifyPluginAsync<{ config: Config }> = async (ap
     }
 
     const config = body.config === undefined
-      ? structuredClone(INDUSTRY_TEMPLATES[industryKey])
+      ? structuredClone(getTemplate(industryKey)!.defaultConfig())
       : body.config;
-    const configError = validateTemplateConfig(config);
+    const configError = validateTemplateConfigForIndustry(industryKey, config);
     if (configError) return reply.code(400).send(configErrorBody(configError));
 
     let modules: TemplateModuleInput[];
     if (body.modules === undefined) {
-      modules = await deriveTemplateModules(prisma, industryKey);
+      modules = deriveTemplateModules(industryKey);
     } else {
       // Validate the raw payload first: toModuleInputs coerces values.
       const rawError = await validateTemplateModules(prisma, industryKey, body.modules);
@@ -137,6 +136,9 @@ export const templatesRoutes: FastifyPluginAsync<{ config: Config }> = async (ap
 
     const template = await prisma.crmTemplate.findUnique({ where: { id } });
     if (!template) return reply.code(404).send({ error: "template not found" });
+    if (!getTemplate(template.industryKey)) {
+      return reply.code(400).send({ error: "invalid industry", code: "invalid_industry", field: "industryKey" });
+    }
 
     const latest = await prisma.crmTemplateVersion.findFirst({
       where: { templateId: id },
@@ -148,7 +150,7 @@ export const templatesRoutes: FastifyPluginAsync<{ config: Config }> = async (ap
     const config = body.config === undefined
       ? normalizeConfig(latest.config as Record<string, unknown>)
       : body.config;
-    const configError = validateTemplateConfig(config);
+    const configError = validateTemplateConfigForIndustry(template.industryKey, config);
     if (configError) return reply.code(400).send(configErrorBody(configError));
 
     let modules: TemplateModuleInput[];
@@ -211,7 +213,7 @@ export const templatesRoutes: FastifyPluginAsync<{ config: Config }> = async (ap
       return reply.code(409).send({ error: "only draft versions can be published", code: "invalid_transition" });
     }
 
-    const configError = validateTemplateConfig(version.config);
+    const configError = validateTemplateConfigForIndustry(version.template.industryKey, version.config);
     if (configError) return reply.code(409).send(publishErrorBody(configError));
     const moduleError = await validateTemplateModules(
       prisma,

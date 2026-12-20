@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { signSession } from "../src/auth/session.js";
 import type { Config } from "../src/config.js";
 import { crmRoutes } from "../src/crm/index.js";
-import { MODULE_KEYS } from "../src/crm/core/services/authorization.js";
+import { allModuleKeys } from "../src/crm/templates/index.js";
 import { cancelAppointment, type Actor, updateAppointment } from "../src/crm/core/services/appointments.js";
 import { templateConfig, type BusinessConfig } from "../src/crm/templates/index.js";
 
@@ -37,7 +37,7 @@ Object.assign(mockPrisma, {
 });
 
 // Module policy: compatible + entitled + activated, so gated routes stay reachable.
-const MODULES = MODULE_KEYS.map((key) => key);
+const MODULES = allModuleKeys();
 function stubPolicy() {
   mockPrisma.business.findUnique.mockResolvedValue({
     industry: "beauty_salon",

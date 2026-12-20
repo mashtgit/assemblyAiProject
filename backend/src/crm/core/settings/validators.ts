@@ -64,19 +64,6 @@ function validateConfigShape(raw: unknown, requireTimezone: boolean): ConfigErro
       return { error: "invalid closed dates", code: "invalid_closed_dates", field: "closedDates" };
     }
   }
-  const makes = (config as { makes?: unknown }).makes;
-  if (makes !== undefined) {
-    if (!Array.isArray(makes) || makes.some((make) =>
-      typeof make !== "string" || make.trim().length < 1 || make.trim().length > 100)) {
-      return { error: "invalid makes", code: "invalid_makes", field: "makes" };
-    }
-    const seen = new Set<string>();
-    for (const make of makes) {
-      const key = make.trim().toLowerCase();
-      if (seen.has(key)) return { error: "duplicate make", code: "duplicate_make", field: "makes" };
-      seen.add(key);
-    }
-  }
   return null;
 }
 

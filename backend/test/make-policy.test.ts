@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isMakeServiceable } from "../src/crm/core/services/make-policy.js";
+import { isMakeServiceable } from "../src/crm/templates/auto-service/config.js";
 
 describe("isMakeServiceable", () => {
   it("allows any make when the business has no makes list", () => {

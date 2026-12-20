@@ -7,6 +7,7 @@ import type {
   Employee,
   IndustryKey,
   JournalEvent,
+  ModuleStatus,
   RepairOrder,
   Service,
   Slot,
@@ -16,7 +17,7 @@ import type {
 // Self-contained CRM client: same pattern as lib/api.ts, but no shared import.
 const API_BASE = import.meta.env.VITE_API_URL ?? "";
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API_BASE}${path}`, {
     credentials: "include",
     ...init,
@@ -59,7 +60,7 @@ export function industryLabel(key: IndustryKey): string {
   return INDUSTRY_LABELS[key];
 }
 
-const enc = encodeURIComponent;
+export const enc = encodeURIComponent;
 
 export function businessPath(businessId: string): string {
   return `/api/businesses/${enc(businessId)}`;
@@ -70,7 +71,7 @@ export function contactsPath(businessId: string, q?: string): string {
   return `${businessPath(businessId)}/contacts${search ? `?q=${enc(search)}` : ""}`;
 }
 
-function withQuery(path: string, params: Record<string, string | number | undefined | null>): string {
+export function withQuery(path: string, params: Record<string, string | number | undefined | null>): string {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (value !== undefined && value !== null && value !== "") query.set(key, String(value));
@@ -79,7 +80,7 @@ function withQuery(path: string, params: Record<string, string | number | undefi
   return qs ? `${path}?${qs}` : path;
 }
 
-function send(method: "POST" | "PUT", data: unknown): RequestInit {
+export function send(method: "POST" | "PUT", data: unknown): RequestInit {
   return { method, headers: { "content-type": "application/json" }, body: JSON.stringify(data) };
 }
 
@@ -128,12 +129,12 @@ export const crmApi = {
   }) => request<{ business: Business }>("/api/businesses", send("POST", data)),
   updateBusiness: (businessId: string, data: { name?: string; timezone?: string }) =>
     request<{ business: Business }>(businessPath(businessId), send("PUT", data)),
-  updateConfig: (businessId: string, config: BusinessConfig) =>
+  updateConfig: (businessId: string, config: BusinessConfig & Record<string, unknown>) =>
     request<{ business: Business }>(`${businessPath(businessId)}/config`, send("PUT", { config })),
   deleteBusiness: (businessId: string) =>
     request<{ ok: true }>(businessPath(businessId), { method: "DELETE" }),
   listModules: (businessId: string) =>
-    request<{ modules: { key: string; label: string; allowed: boolean; reason: string }[] }>(
+    request<{ modules: ModuleStatus[] }>(
       `${businessPath(businessId)}/modules`,
     ),
 

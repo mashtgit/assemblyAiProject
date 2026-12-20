@@ -117,3 +117,5 @@ export type CrmAgent = {
   direction?: string;
   status?: string;
 };
+
+export type ModuleStatus = { key: string; label: string; allowed: boolean; reason: string };

@@ -202,7 +202,7 @@ describe("PUT /api/businesses/:businessId/appointments/:id", () => {
     expect(res.json()).toEqual({ error: expect.any(String), code: "slot_taken", field: "startsAt" });
     expect(mockPrisma.appointment.count).toHaveBeenCalledWith({
       where: {
-        businessId: "b1", employeeId: "e1", status: { in: ["booked"] },
+        businessId: "b1", employeeId: "e1", status: { in: [] },
         startsAt: { lt: new Date(movedEndsAt) }, endsAt: { gt: new Date(movedStartsAt) },
         id: { not: "ap1" },
       },

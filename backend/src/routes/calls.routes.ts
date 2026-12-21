@@ -93,13 +93,18 @@ export const callsRoutes: FastifyPluginAsync<{ config: Config }> = async (
     const calls = await prisma.call.findMany({ where: { id: { in: uniqueIds }, userId: req.userId! } });
     const foundIds = new Set(calls.map((c) => c.id));
     const skipped = uniqueIds.filter((id) => !foundIds.has(id));
+    // In-progress calls must not be deleted (a live call may be mid-recording);
+    // report them separately so the client can retry later.
+    const skippedInProgress = calls.filter((c) => c.status === "in-progress").map((c) => c.id);
+    const deletable = calls.filter((c) => c.status !== "in-progress");
+    const deletedIds = new Set(deletable.map((c) => c.id));
     const warnings: Array<{ id: string; step: string; message: string }> = [];
     // ponytail: DB delete is unconditional (user decision) — Twilio errors become warnings, never 502.
     // Transcripts are Voice v3 (no DELETE endpoint — verified in Twilio spec), so local
     // transcriptText/timelineJson die with the row; only the Recording is removed remotely.
     // ponytail: chunked-parallel deletes (5 at a time) — sequential await was 10-40s for 50 rows.
     // ponytail: creds resolved per-call (numbers may live on different subaccounts).
-    const withRecording = calls.filter((c) => c.twilioRecordingSid);
+    const withRecording = deletable.filter((c) => c.twilioRecordingSid);
     for (let i = 0; i < withRecording.length; i += 5) {
       const chunk = withRecording.slice(i, i + 5);
       const settled = await Promise.allSettled(
@@ -115,7 +120,7 @@ export const callsRoutes: FastifyPluginAsync<{ config: Config }> = async (
         }
       });
     }
-    const del = await prisma.call.deleteMany({ where: { id: { in: [...foundIds] }, userId: req.userId! } });
-    return { deleted: del.count, ids: [...foundIds], warnings, skipped };
+    const del = await prisma.call.deleteMany({ where: { id: { in: [...deletedIds] }, userId: req.userId! } });
+    return { deleted: del.count, ids: [...deletedIds], warnings, skipped, skippedInProgress };
   });
 };

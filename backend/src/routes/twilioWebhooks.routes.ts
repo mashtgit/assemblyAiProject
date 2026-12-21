@@ -32,6 +32,16 @@ import { createMediaStreamToken, verifyMediaStreamToken } from "../voice/mediaTo
 // Module-global hit buffer (read by facade debug routes). Survives plugin reload.
 export const twilioHits: Array<{ ts: string; body: unknown; to: string; from: string; callSid: string }> = [];
 
+// PII-safe logging helper: extracts last 4 digits, masks full phone numbers
+export function webhookLogFields(callSid: string, from: string, to: string): {
+  callSid: string;
+  fromLast4: string;
+  toLast4: string;
+} {
+  const last4 = (num: string) => (num.replace(/[^\d]/g, "").slice(-4) || "");
+  return { callSid, fromLast4: last4(from), toLast4: last4(to) };
+}
+
 // Per-agent serialization for the voice busy-check + create, mirroring
 // lockEmployeeSlot in crm/core/services/appointments. Taken inside a transaction
 // before the count reads committed state so concurrent calls for the same agent
@@ -67,7 +77,6 @@ export const twilioWebhooksRoutes: FastifyPluginAsync<{ config: Config }> = asyn
     req: import("fastify").FastifyRequest,
     reply: import("fastify").FastifyReply,
     body: Record<string, unknown>,
-    opts?: { allowMissingAccount?: boolean },
   ): Promise<boolean> {
     if (process.env.TWILIO_SKIP_SIGNATURE === "1" && config.nodeEnv !== "production") {
       req.log.warn("twilio signature check skipped via TWILIO_SKIP_SIGNATURE=1");
@@ -75,10 +84,6 @@ export const twilioWebhooksRoutes: FastifyPluginAsync<{ config: Config }> = asyn
     }
     const accountSid = String((body as Record<string, unknown>)?.AccountSid ?? "");
     if (!accountSid) {
-      if (opts?.allowMissingAccount) {
-        req.log.warn("twilio webhook without AccountSid — signature check skipped");
-        return false;
-      }
       await reply.code(403).send({ error: "missing AccountSid", code: "invalid_twilio_signature" });
       return true;
     }
@@ -122,8 +127,8 @@ export const twilioWebhooksRoutes: FastifyPluginAsync<{ config: Config }> = asyn
     const toLookup = toNorm;
     const fromCountry = normalizeOptParam(body?.FromCountry ?? query?.FromCountry);
     const callerName = normalizeOptParam(body?.CallerName ?? query?.CallerName);
-    app.log.info({ body, query, callSid, from: fromLookup, to: toLookup, headers: req.headers }, "twilio voice incoming");
-    const hit: Record<string, unknown> = { ts: new Date().toISOString(), body, query, to: toLookup, from: fromLookup, callSid, toRaw, fromRaw };
+    app.log.info({ ...webhookLogFields(callSid, fromLookup, toLookup) }, "twilio voice incoming");
+    const hit: Record<string, unknown> = { ts: new Date().toISOString(), ...webhookLogFields(callSid, fromLookup, toLookup) };
     twilioHits.push(hit as never);
     if (twilioHits.length > 50) twilioHits.shift();
 

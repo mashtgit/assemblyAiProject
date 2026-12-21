@@ -100,6 +100,45 @@ afterEach(async () => {
   while (apps.length) await apps.pop()?.close();
 });
 
+describe("webhookLogFields", () => {
+  it("returns last-4 versions of from/to and never full numbers", async () => {
+    const { webhookLogFields } = await import("../src/routes/twilioWebhooks.routes.js");
+    const result = webhookLogFields("CA1", "+15551234567", "+15557654321");
+    expect(result.callSid).toBe("CA1");
+    expect(result.fromLast4).toBe("4567");
+    expect(result.toLast4).toBe("4321");
+    expect(JSON.stringify(result)).not.toContain("+15551234567");
+    expect(JSON.stringify(result)).not.toContain("+15557654321");
+  });
+});
+
+describe("signature validation rejects missing AccountSid", () => {
+  let savedSkip: string | undefined;
+  beforeEach(() => {
+    // Save whatever the global beforeEach set
+    savedSkip = process.env.TWILIO_SKIP_SIGNATURE;
+    // Need to delete this so rejectIfForgedTwilioForm actually checks signatures
+    delete process.env.TWILIO_SKIP_SIGNATURE;
+  });
+  afterEach(() => {
+    // Restore what was there (the global beforeEach will then restore originalSkip)
+    if (savedSkip === undefined) delete process.env.TWILIO_SKIP_SIGNATURE;
+    else process.env.TWILIO_SKIP_SIGNATURE = savedSkip;
+  });
+  it("POST without AccountSid → 403 invalid_twilio_signature", async () => {
+    const app = await buildApp();
+    const res = await app.inject({
+      method: "POST",
+      url: "/twilio/voice",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      payload: "CallSid=CA1&From=%2B15557654321&To=%2B15551234567", // no AccountSid
+      // valid signature for the params with a fake token - but accountSid is empty so we reject
+    });
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toMatchObject({ code: "invalid_twilio_signature" });
+  });
+});
+
 describe("twilio webhook routes are POST-only", () => {
   const getPaths = [
     "/twilio/voice",

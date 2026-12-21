@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { buildMessages } from "../src/voice/llm/messages.js";
+import { buildMessages, trimHistory } from "../src/voice/llm/messages.js";
 
 const instruction = (target: string) =>
   [
@@ -177,5 +177,23 @@ describe("buildMessages", () => {
       supportedCodes: [],
     })[0].content;
     expect(content).toBe(`prompt\n\nCurrent UTC date/time: 2026-12-02T11:08:00.000Z.\n\n${instruction("Russian")}`);
+  });
+});
+
+describe("trimHistory", () => {
+  const msg = (content: string) => ({ role: "user" as const, content });
+
+  it("leaves a short history untouched", () => {
+    const history = [msg("greeting"), msg("a"), msg("b")];
+    expect(trimHistory(history)).toEqual(history);
+  });
+
+  it("keeps the greeting plus the newest 30 messages when over the cap", () => {
+    const history = [msg("greeting"), ...Array.from({ length: 40 }, (_, i) => msg(`m${i}`))];
+    const trimmed = trimHistory(history);
+    expect(trimmed).toHaveLength(31);
+    expect(trimmed[0]).toEqual(msg("greeting"));
+    expect(trimmed[1]).toEqual(msg("m10"));
+    expect(trimmed[30]).toEqual(msg("m39"));
   });
 });

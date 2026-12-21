@@ -4,8 +4,14 @@ import { geminiPipeline } from "../pipelines/custom/gemini/index.js";
 import { sharedInstructions, stripLanguageDirectives, type SharedInstructionOpts } from "../shared/instructions/index.js";
 import type { ChatMessage } from "./chat.js";
 
-const MAX_HISTORY_MESSAGES = 30;
+export const MAX_HISTORY_MESSAGES = 30;
 const MAX_HISTORY_CHARS = 8000;
+
+/** Cap in-memory history: greeting (index 0) + newest MAX_HISTORY_MESSAGES. */
+export function trimHistory(history: ChatMessage[]): ChatMessage[] {
+  if (history.length <= MAX_HISTORY_MESSAGES + 1) return history;
+  return [history[0], ...history.slice(-MAX_HISTORY_MESSAGES)];
+}
 
 function localClock(now: Date, timeZone: string): string | null {
   try {

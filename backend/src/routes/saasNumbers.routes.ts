@@ -69,6 +69,13 @@ export const saasNumbersRoutes: FastifyPluginAsync<{ config: Config }> = async (
       return { phoneNumberId: created.id, reused: false };
     } catch (e) {
       if ((e as { code?: string }).code === "P2002") {
+        // A concurrent assign by the same tenant may have won the create race.
+        // Re-read our own row before giving up — the pool number is live and
+        // must not be released back to the pool.
+        const own = await prisma.phoneNumber.findFirst({
+          where: { userId: req.userId!, phoneNumber: sn.phoneNumber },
+        });
+        if (own) return { phoneNumberId: own.id, reused: true };
         await release();
         return reply.code(409).send({ code: "duplicate", error: "Number already in your list" });
       }

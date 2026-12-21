@@ -38,6 +38,8 @@ const { mockPrisma } = vi.hoisted(() => ({
     call: { findFirst: vi.fn(), findUnique: vi.fn(), create: vi.fn(), update: vi.fn(), count: vi.fn() },
     gatewayLlmModel: { findUnique: vi.fn() },
     externalLlmModel: { findFirst: vi.fn() },
+    $transaction: vi.fn(),
+    $executeRaw: vi.fn(),
   },
 }));
 vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
@@ -68,6 +70,10 @@ const subAcc = {
 
 beforeEach(() => {
   vi.resetAllMocks();
+  // The voice handler now serializes busy-check+create in a transaction; the
+  // fake harness must run the callback (and the advisory lock is a no-op).
+  mockPrisma.$transaction = vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(mockPrisma));
+  mockPrisma.$executeRaw = vi.fn(async () => 1);
   process.env.TWILIO_SKIP_SIGNATURE = "1";
   mockPrisma.phoneNumber.findFirst.mockResolvedValue(subPn);
   mockPrisma.phoneNumber.findUnique.mockResolvedValue(subPn);

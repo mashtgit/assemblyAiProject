@@ -14,6 +14,8 @@ const { mockPrisma } = vi.hoisted(() => ({
       create: vi.fn(), update: vi.fn(), updateMany: vi.fn(), deleteMany: vi.fn(),
     },
     twilioAccount: { findFirst: vi.fn(), findUnique: vi.fn() },
+    $transaction: vi.fn(async (fn: (tx: unknown) => Promise<unknown>) => fn(mockPrisma)),
+    $executeRaw: vi.fn(async () => 1),
   },
 }));
 
@@ -40,6 +42,7 @@ async function buildApp(config: Config = baseConfig): Promise<FastifyInstance> {
 beforeEach(() => {
   process.env.TWILIO_SKIP_SIGNATURE = "1";
   for (const model of Object.values(mockPrisma)) {
+    if (typeof model !== "object") continue; // $transaction/$executeRaw are fns on the root mock
     for (const fn of Object.values(model)) fn.mockReset();
   }
   mockPrisma.phoneNumber.findFirst.mockResolvedValue({

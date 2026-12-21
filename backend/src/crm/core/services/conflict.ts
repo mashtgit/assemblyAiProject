@@ -2,7 +2,7 @@ import type { PrismaClient } from "@prisma/client";
 import { activeStatusKeys, type BusinessConfig } from "../../templates/index.js";
 import { prisma } from "../../../db/client.js";
 
-type ConflictClient = Pick<PrismaClient, "businessMember" | "appointment">;
+type ConflictClient = Pick<PrismaClient, "business" | "appointment">;
 
 export type ConflictCheck = {
   businessId: string;
@@ -19,11 +19,11 @@ export async function findConflict(
   const { businessId, employeeId, startsAt, endsAt, excludeId } = input;
   if (employeeId === null) return false;
 
-  const membership = await client.businessMember.findFirst({
-    where: { businessId },
-    include: { business: true },
+  const business = await client.business.findUnique({
+    where: { id: businessId },
+    select: { config: true },
   });
-  const raw = membership?.business.config;
+  const raw = business?.config;
   const config = raw && typeof raw === "object" && Array.isArray((raw as BusinessConfig).statuses)
     ? (raw as BusinessConfig)
     : null;

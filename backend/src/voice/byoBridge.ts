@@ -11,7 +11,7 @@ import { getAdapter } from "./tts/registry.js";
 import type { PipelineId, TtsProviderParams, TtsVoiceMap } from "./tts/shared/contract.js";
 import { CRM_TOOL_SCHEMAS, END_CALL_TOOL } from "./shared/tools/index.js";
 import { streamChat, type ChatMessage } from "./llm/chat.js";
-import { buildMessages } from "./llm/messages.js";
+import { buildMessages, trimHistory } from "./llm/messages.js";
 import { isAaiGateway } from "./llm/verify.js";
 import type { ResolvedLlm } from "./llm/resolve.js";
 import type { TtsProvider } from "./catalog.js";
@@ -167,7 +167,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
   const { agent, log, sender, config } = deps;
   const chunker = new MulawChunker();
   const systemPrompt = agent.systemPrompt;
-  const history: ChatMessage[] = [{ role: "assistant", content: agent.greeting }];
+  let history: ChatMessage[] = [{ role: "assistant", content: agent.greeting }];
   const correlationId = randomUUID(); // one per call; shared by every CRM tool audit row
   const ttsSessions = new Map<string, TtsLike>();
   const markWaiters = new Map<string, (received: boolean) => void>();
@@ -663,7 +663,7 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
             log.info({ callId: deps.callId, turnOrder, reason: "interrupted" }, "byo reply skipped");
             return;
           }
-          history.push({ role: "assistant", content: spokenAnswer });
+          history = trimHistory([...history, { role: "assistant", content: spokenAnswer }]);
           // Give the model the agent half of the dialog so short answers ("yes",
           // "7pm") transcribe correctly on the next turn.
           stt?.update({ agentContext: spokenAnswer });
@@ -757,9 +757,9 @@ export function createByoBridge(deps: BridgeDeps): ByoBridge {
     // An interrupted reply leaves a user turn unanswered; mark it so the LLM
     // never sees two consecutive user messages (the marker is never spoken).
     if (history[history.length - 1]?.role === "user") {
-      history.push({ role: "assistant", content: "(answer interrupted)" });
+      history = trimHistory([...history, { role: "assistant", content: "(answer interrupted)" }]);
     }
-    history.push({ role: "user", content: text });
+    history = trimHistory([...history, { role: "user", content: text }]);
     void reply(currentLanguage, turn.turnOrder, (deps.now ?? Date.now)());
   }
 

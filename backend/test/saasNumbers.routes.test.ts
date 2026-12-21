@@ -169,6 +169,29 @@ describe("POST /api/saas-numbers/:id/assign", () => {
     expect(mockPrisma.phoneNumber.create).not.toHaveBeenCalled();
   });
 
+  it("concurrent same-user assign: create P2002 re-reads own row → reused:true, no release", async () => {
+    let findFirstCalls = 0;
+    mockPrisma.saasNumber.findUnique.mockResolvedValue({ id: "sn1", phoneNumber: E164, status: "free" });
+    mockPrisma.saasNumber.updateMany.mockResolvedValue({ count: 1 });
+    mockPrisma.phoneNumber.findFirst.mockImplementation(async () => {
+      findFirstCalls += 1;
+      return findFirstCalls === 1 ? null : { id: "pn-existing", phoneNumber: E164 };
+    });
+    findMock.mockResolvedValue({ sid: POOL_SID, phoneNumber: E164, friendlyName: "Pool #", voiceUrl: "https://old.example.com" });
+    updateMock.mockResolvedValue(undefined);
+    mockPrisma.phoneNumber.create.mockRejectedValue({ code: "P2002" });
+    const app = await buildApp();
+    const res = await app.inject({ method: "POST", url: "/api/saas-numbers/sn1/assign", headers: auth });
+    expect(res.statusCode).toBe(200);
+    expect(res.json()).toEqual({ phoneNumberId: "pn-existing", reused: true });
+    expect(findFirstCalls).toBe(2);
+    expect(findMock).toHaveBeenCalled();
+    expect(updateMock).toHaveBeenCalled();
+    expect(mockPrisma.phoneNumber.create).toHaveBeenCalled();
+    // must NOT release the pool number — the number is live (owned by this tenant)
+    expect(mockPrisma.saasNumber.update).not.toHaveBeenCalled();
+  });
+
   it("CALLMAX_TWILIO_* missing → 400 pool_not_configured, no reservation churn", async () => {
     mockPrisma.saasNumber.findUnique.mockResolvedValue({ id: "sn1", phoneNumber: E164, status: "free" });
     const app = await buildApp(cfgNoPool);

@@ -32,6 +32,24 @@ import { createMediaStreamToken, verifyMediaStreamToken } from "../voice/mediaTo
 // Module-global hit buffer (read by facade debug routes). Survives plugin reload.
 export const twilioHits: Array<{ ts: string; body: unknown; to: string; from: string; callSid: string }> = [];
 
+// PII-safe logging helper: extracts last 4 digits, masks full phone numbers
+export function webhookLogFields(callSid: string, from: string, to: string): {
+  callSid: string;
+  fromLast4: string;
+  toLast4: string;
+} {
+  const last4 = (num: string) => (num.replace(/[^\d]/g, "").slice(-4) || "");
+  return { callSid, fromLast4: last4(from), toLast4: last4(to) };
+}
+
+// Per-agent serialization for the voice busy-check + create, mirroring
+// lockEmployeeSlot in crm/core/services/appointments. Taken inside a transaction
+// before the count reads committed state so concurrent calls for the same agent
+// cannot both pass the maxConcurrentCalls gate.
+function lockAgentCallSlot(tx: Prisma.TransactionClient, agentId: string): Promise<unknown> {
+  return tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${agentId}, 0))`;
+}
+
 // Twilio webhooks — POST-only (GET skipped signature validation, so no GET route).
 export const twilioWebhooksRoutes: FastifyPluginAsync<{ config: Config }> = async (
   app,
@@ -59,7 +77,6 @@ export const twilioWebhooksRoutes: FastifyPluginAsync<{ config: Config }> = asyn
     req: import("fastify").FastifyRequest,
     reply: import("fastify").FastifyReply,
     body: Record<string, unknown>,
-    opts?: { allowMissingAccount?: boolean },
   ): Promise<boolean> {
     if (process.env.TWILIO_SKIP_SIGNATURE === "1" && config.nodeEnv !== "production") {
       req.log.warn("twilio signature check skipped via TWILIO_SKIP_SIGNATURE=1");
@@ -67,10 +84,6 @@ export const twilioWebhooksRoutes: FastifyPluginAsync<{ config: Config }> = asyn
     }
     const accountSid = String((body as Record<string, unknown>)?.AccountSid ?? "");
     if (!accountSid) {
-      if (opts?.allowMissingAccount) {
-        req.log.warn("twilio webhook without AccountSid — signature check skipped");
-        return false;
-      }
       await reply.code(403).send({ error: "missing AccountSid", code: "invalid_twilio_signature" });
       return true;
     }
@@ -114,8 +127,8 @@ export const twilioWebhooksRoutes: FastifyPluginAsync<{ config: Config }> = asyn
     const toLookup = toNorm;
     const fromCountry = normalizeOptParam(body?.FromCountry ?? query?.FromCountry);
     const callerName = normalizeOptParam(body?.CallerName ?? query?.CallerName);
-    app.log.info({ body, query, callSid, from: fromLookup, to: toLookup, headers: req.headers }, "twilio voice incoming");
-    const hit: Record<string, unknown> = { ts: new Date().toISOString(), body, query, to: toLookup, from: fromLookup, callSid, toRaw, fromRaw };
+    app.log.info({ ...webhookLogFields(callSid, fromLookup, toLookup) }, "twilio voice incoming");
+    const hit: Record<string, unknown> = { ts: new Date().toISOString(), ...webhookLogFields(callSid, fromLookup, toLookup) };
     twilioHits.push(hit as never);
     if (twilioHits.length > 50) twilioHits.shift();
 
@@ -170,82 +183,105 @@ export const twilioWebhooksRoutes: FastifyPluginAsync<{ config: Config }> = asyn
       return twimlResponse(`<Say>Agent not configured. Please contact support.</Say><Hangup/>`);
     }
 
-    // Busy check: activeCalls >= maxConcurrentCalls
-    const activeCalls = await prisma.call.count({ where: { agentId: agent.id, status: "in-progress" } });
-    if (activeCalls >= agent.maxConcurrentCalls) {
-      if (agent.fallbackStrategy === "forward" && agent.reserveNumberId) {
-        const reserve = await prisma.phoneNumber.findUnique({ where: { id: agent.reserveNumberId } });
-        if (reserve) {
-          await prisma.call.create({
+    // Busy check + create, serialized per agent so concurrent calls for the same
+    // agent cannot both pass the maxConcurrentCalls gate. The advisory lock is
+    // taken inside a transaction before the count reads committed state, and the
+    // TwiML reply is sent only after the transaction commits.
+    type CallDecision =
+      | { kind: "busy" }
+      | { kind: "forwarded"; reserveNumber: string }
+      | { kind: "created"; call: Awaited<ReturnType<typeof prisma.call.create>> };
+
+    const decision = await prisma.$transaction<CallDecision>(
+      async (tx) => {
+        await lockAgentCallSlot(tx, agent.id);
+
+        const activeCalls = await tx.call.count({ where: { agentId: agent.id, status: "in-progress" } });
+        if (activeCalls >= agent.maxConcurrentCalls) {
+          if (agent.fallbackStrategy === "forward" && agent.reserveNumberId) {
+            const reserve = await tx.phoneNumber.findUnique({ where: { id: agent.reserveNumberId } });
+            if (reserve) {
+              await tx.call.create({
+                data: {
+                  userId: agent.userId,
+                  agentId: agent.id,
+                  phoneNumberId: pn?.id ?? null,
+                  twilioCallSid: callSid || null,
+                  direction: "inbound",
+                  status: "busy-forwarded",
+                  from: from || "unknown",
+                  to: to || pn?.phoneNumber || "",
+                  fromCountry,
+                  callerName,
+                },
+              });
+              return { kind: "forwarded", reserveNumber: reserve.phoneNumber };
+            }
+          }
+          return { kind: "busy" };
+        }
+
+        // Not busy — idempotent create (Twilio retries same CallSid on timeout/500;
+        // unique twilioCallSid would P2002 -> 500 -> Twilio plays application-error robot)
+        let call = callSid ? await tx.call.findFirst({ where: { twilioCallSid: callSid } }) : null;
+        if (!call) {
+          call = await tx.call.create({
             data: {
               userId: agent.userId,
               agentId: agent.id,
+              businessId: agent.businessId ?? null,
               phoneNumberId: pn?.id ?? null,
               twilioCallSid: callSid || null,
               direction: "inbound",
-              status: "busy-forwarded",
+              status: "in-progress",
               from: from || "unknown",
               to: to || pn?.phoneNumber || "",
               fromCountry,
               callerName,
             },
           });
-          reply.type("text/xml");
-          return twimlResponse(`<Dial>${reserve.phoneNumber}</Dial>`);
+          // ponytail: start Twilio recording ONLY on the create path — retries hit the
+          // findFirst branch above and must not start a second recording. Fire-and-forget:
+          // the TwiML response below must go out even if the Recording API is down.
+          if (agent.callRecord && callSid) {
+            void (async () => {
+              try {
+                const creds = pn ? await resolveCredsForNumber(pn.id, config) : null;
+                if (!creds) return;
+                const pnAcc = pn?.twilioAccountId ? await prisma.twilioAccount.findUnique({ where: { id: pn.twilioAccountId } }) : null;
+                const recordingConfigId = pnAcc?.recordingConfigId ?? agent.recordingConfigId;
+                if (!recordingConfigId) {
+                  app.log.warn({ callSid }, "call recording skipped — no recording config on number account");
+                  return;
+                }
+                const started = await startCallRecordingResilient(() => startCallRecording(
+                  config, creds.accountSid, creds.authToken,
+                  callSid, recordingConfigId, `${config.publicBaseUrl}/twilio/recording-callback`,
+                ));
+                if (!started) {
+                  app.log.warn({ callSid }, "call recording never became eligible — no recording/transcript for this call");
+                }
+              } catch (e) {
+                const t = e as { status?: number; code?: number | null };
+                app.log.warn({ callSid, twilioStatus: t?.status, twilioCode: t?.code, err: String(e) }, "call recording start failed");
+              }
+            })();
+          }
         }
-      }
-      reply.type("text/xml");
+        return { kind: "created", call };
+      },
+      { timeout: 30_000, maxWait: 30_000 },
+    );
+
+    reply.type("text/xml");
+    if (decision.kind === "busy") {
       return twimlResponse(`<Say>All agents are busy, please try again later.</Say><Hangup/>`);
     }
-
-    // Not busy — idempotent create (Twilio retries same CallSid on timeout/500;
-    // unique twilioCallSid would P2002 -> 500 -> Twilio plays application-error robot)
-    let call = callSid ? await prisma.call.findFirst({ where: { twilioCallSid: callSid } }) : null;
-    if (!call) {
-      call = await prisma.call.create({
-        data: {
-          userId: agent.userId,
-          agentId: agent.id,
-          businessId: agent.businessId ?? null,
-          phoneNumberId: pn?.id ?? null,
-          twilioCallSid: callSid || null,
-          direction: "inbound",
-          status: "in-progress",
-          from: from || "unknown",
-          to: to || pn?.phoneNumber || "",
-          fromCountry,
-          callerName,
-        },
-      });
-      // ponytail: start Twilio recording ONLY on the create path — retries hit the
-      // findFirst branch above and must not start a second recording. Fire-and-forget:
-      // the TwiML response below must go out even if the Recording API is down.
-      if (agent.callRecord && callSid) {
-        void (async () => {
-          try {
-            const creds = pn ? await resolveCredsForNumber(pn.id, config) : null;
-            if (!creds) return;
-            const pnAcc = pn?.twilioAccountId ? await prisma.twilioAccount.findUnique({ where: { id: pn.twilioAccountId } }) : null;
-            const recordingConfigId = pnAcc?.recordingConfigId ?? agent.recordingConfigId;
-            if (!recordingConfigId) {
-              app.log.warn({ callSid }, "call recording skipped — no recording config on number account");
-              return;
-            }
-            const started = await startCallRecordingResilient(() => startCallRecording(
-              config, creds.accountSid, creds.authToken,
-              callSid, recordingConfigId, `${config.publicBaseUrl}/twilio/recording-callback`,
-            ));
-            if (!started) {
-              app.log.warn({ callSid }, "call recording never became eligible — no recording/transcript for this call");
-            }
-          } catch (e) {
-            const t = e as { status?: number; code?: number | null };
-            app.log.warn({ callSid, twilioStatus: t?.status, twilioCode: t?.code, err: String(e) }, "call recording start failed");
-          }
-        })();
-      }
+    if (decision.kind === "forwarded") {
+      return twimlResponse(`<Dial>${decision.reserveNumber}</Dial>`);
     }
 
+    const call = decision.call;
     // ponytail: CNAM dip result usually arrives as CallerName in the webhook;
     // Lookup v2 is only the fallback when the flag is on but the name came back empty (US/NANP only).
     if (shouldLookupCallerName(callerName, pn?.callerNameLookup ?? false, fromNorm)) {
@@ -265,7 +301,6 @@ export const twilioWebhooksRoutes: FastifyPluginAsync<{ config: Config }> = asyn
 
     const streamUrl = `${config.publicBaseUrl.replace(/^https:/, "wss:")}/media-stream`;
     app.log.info({ callSid, agentId: agent.id, streamUrl }, "TwiML Stream");
-    reply.type("text/xml");
     const mediaToken = createMediaStreamToken(call.id, agent.id, config.sessionSecret);
     return buildMediaStreamTwiml(streamUrl, call.id, agent.id, mediaToken);
   }

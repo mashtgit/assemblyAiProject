@@ -1,5 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi, afterEach, beforeEach } from "vitest";
 import { shouldBackfillCost } from "../src/routes/twilioMedia.routes.js";
+
+const { mockPrisma } = vi.hoisted(() => ({
+  mockPrisma: {
+    call: { findUnique: vi.fn(), update: vi.fn() },
+    twilioAccount: { findFirst: vi.fn() },
+  },
+}));
+vi.mock("../src/db/client.js", () => ({ prisma: mockPrisma }));
+// resolveCredsForCall must return creds so run() reaches fetchCallPrice;
+// without it, creds is null and fetch is never invoked (wrong failure mode).
+vi.mock("../src/twilio/resolveCreds.js", () => ({
+  resolveCredsForCall: vi.fn().mockResolvedValue({ accountSid: "AC123", authToken: "token" }),
+}));
 
 describe("shouldBackfillCost", () => {
   const NOW = Date.now();
@@ -50,5 +63,35 @@ describe("shouldBackfillCost", () => {
         NOW,
       ),
     ).toBe(false);
+  });
+});
+
+describe("backfillCallCost in-flight dedupe", () => {
+  let fetchMock: ReturnType<typeof vi.fn>;
+  const originalFetch = globalThis.fetch;
+
+  beforeEach(() => {
+    fetchMock = vi.fn().mockImplementation(() => new Promise(() => { /* never resolves */ }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    mockPrisma.call.findUnique.mockResolvedValue({ id: "call1", phoneNumberId: null, userId: "u1" });
+    vi.resetModules();
+  });
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    vi.useRealTimers();
+  });
+
+  it("dedupes concurrent attempt-0 backfills of the same call — fetchCallPrice exactly once", async () => {
+    const { backfillCallCost } = await import("../src/twilio/callBackfill.ts");
+    const config = {} as Parameters<typeof backfillCallCost>[3];
+    const log = { warn: vi.fn() };
+
+    backfillCallCost("call1", "CA1", 0, config, log);
+    backfillCallCost("call1", "CA1", 0, config, log);
+
+    await new Promise((resolve) => setTimeout(resolve, 50));
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 });

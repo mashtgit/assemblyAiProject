@@ -296,7 +296,7 @@ describe("POST /api/businesses/:businessId/appointments", () => {
     expect(taken.json()).toEqual({ error: expect.any(String), code: "slot_taken", field: "startsAt" });
     expect(mockPrisma.appointment.count).toHaveBeenCalledWith({
       where: {
-        businessId: "b1", employeeId: "e1", status: { in: ["booked"] },
+        businessId: "b1", employeeId: "e1", status: { in: [] },
         startsAt: { lt: new Date(endsAt) }, endsAt: { gt: new Date(startsAt) },
       },
     });

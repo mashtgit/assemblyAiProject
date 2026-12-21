@@ -180,4 +180,49 @@ describe("POST /api/calls/bulk-delete validation", () => {
       (globalThis as { fetch?: unknown }).fetch = undefined;
     }
   });
+
+  it("skips in-progress calls: not deleted, listed in skippedInProgress, deleteMany excludes them", async () => {
+    const { encrypt } = await import("../src/utils/crypto.js");
+    mockLegacyCallRows([
+      { id: "c1", userId: "u1", twilioRecordingSid: null, status: "in-progress" },
+      { id: "c2", userId: "u1", twilioRecordingSid: "RE222", status: "completed" },
+    ]);
+    mockPrisma.twilioAccount.findFirst.mockResolvedValue({
+      userId: "u1", accountSid: "ACxxx", authTokenEnc: encrypt("0".repeat(32), SECRET),
+    });
+    mockPrisma.call.deleteMany.mockResolvedValue({ count: 1 });
+    const fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 204 }));
+    globalThis.fetch = fetchMock as unknown as typeof fetch;
+    try {
+      const app = Fastify();
+      apps.push(app);
+      await app.register(cookie);
+      await app.register(twilioMediaRoutes, { config: cfg });
+      const res = await app.inject({
+        method: "POST", url: "/api/calls/bulk-delete",
+        headers: { cookie: `session=${token}`, "content-type": "application/json" },
+        payload: { ids: ["c1", "c2"] },
+      });
+      expect(res.statusCode).toBe(200);
+      const body = res.json() as {
+        deleted: number; ids: string[]; skipped: string[]; skippedInProgress: string[]; warnings: unknown[];
+      };
+      expect(body.deleted).toBe(1);
+      expect(body.skippedInProgress).toEqual(["c1"]);
+      expect(body.ids).toEqual(["c2"]);
+      expect(body.skipped).toEqual([]);
+      // only the deletable call's recording is removed remotely
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(fetchMock.mock.calls[0][0]).toContain("/Recordings/RE222.json");
+      // deleteMany must not include the in-progress call
+      expect(mockPrisma.call.deleteMany).toHaveBeenCalledTimes(1);
+      expect(mockPrisma.call.deleteMany).toHaveBeenCalledWith(
+        expect.objectContaining({
+          where: expect.objectContaining({ id: expect.objectContaining({ in: ["c2"] }) }),
+        }),
+      );
+    } finally {
+      (globalThis as { fetch?: unknown }).fetch = undefined;
+    }
+  });
 });

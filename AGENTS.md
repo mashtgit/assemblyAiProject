@@ -21,6 +21,7 @@ This project is indexed by GitNexus as **assemblyAiProject** (4773 symbols, 9090
 - NEVER ignore HIGH or CRITICAL risk warnings from impact analysis.
 - NEVER rename symbols with find-and-replace — use `gitnexus_rename` which understands the call graph.
 - NEVER commit changes without running `gitnexus_detect_changes()` to check affected scope.
+- NEVER create feature branches (`fix/...`, `feature/...` etc.). All commits go directly to `main`.
 
 ## Resources
 

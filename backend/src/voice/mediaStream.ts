@@ -7,7 +7,7 @@ import { buildLlm, providerFor } from "./llm/resolve.js";
 import { executeCrmTool } from "../crm/core/agent/tools/executor.js";
 import type { CrmToolName } from "../crm/core/agent/tools/registry.js";
 import { recordActivity } from "../crm/core/services/activity.js";
-import { resolveCredsForCall } from "../twilio/resolveCreds.js";
+import { resolveCredsForCall, type TwilioCreds } from "../twilio/resolveCreds.js";
 import { hangupTwilioCall } from "../twilio/client.js";
 import { readTtsVoices as ttsVoiceMap } from "./catalog.js";
 import { loadBridgeAgent } from "./agentRuntime.js";
@@ -37,6 +37,7 @@ export const mediaStreamRoutes: FastifyPluginAsync<{ config: Config }> = async (
     startAuthTimer.unref?.();
     let pendingStartInfo: { streamSid: string; callSid: string | null } | null = null;
     let pendingStop = false;
+    let callCreds: TwilioCreds | null = null;
     const earlyMedia: string[] = [];
     let hookApi: {
       onStart: () => void;
@@ -76,6 +77,7 @@ export const mediaStreamRoutes: FastifyPluginAsync<{ config: Config }> = async (
           }
           authenticatedStart = true;
           clearTimeout(startAuthTimer);
+          callCreds = await resolveCredsForCall(callId, config);
           pendingStartInfo = { streamSid: String(start?.streamSid ?? ""), callSid: startCallSid || null };
           if (hookApi) hookApi.onStart();
           else void ensureSetup();
@@ -242,9 +244,11 @@ export const mediaStreamRoutes: FastifyPluginAsync<{ config: Config }> = async (
           void (async () => {
             try {
               const row = await prisma.call.findUnique({ where: { id: callId } });
-              const creds = await resolveCredsForCall(callId, config);
+              const creds = callCreds ?? await resolveCredsForCall(callId, config);
               if (row?.twilioCallSid && creds) {
                 await hangupTwilioCall(config, creds.accountSid, creds.authToken, row.twilioCallSid);
+              } else if (row?.twilioCallSid) {
+                app.log.warn({ callId, reason }, "twilio creds missing at hangup; PSTN leg may stay up");
               }
             } catch (e) {
               app.log.warn({ callId, reason, err: String(e) }, "byo PSTN hangup failed");

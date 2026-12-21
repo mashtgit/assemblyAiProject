@@ -225,4 +225,20 @@ describe("streamChat", () => {
     expect(body?.fallbacks).toBeUndefined();
     expect(body?.fallback_config).toBeUndefined();
   });
+
+  it("flushes a trailing SSE event without a blank-line terminator", async () => {
+    const sse = 'data: {"choices":[{"delta":{"content":"hi","tool_calls":[{"index":0,"id":"c1","function":{"name":"t","arguments":"{}"}}]}}]}\n';
+    globalThis.fetch = vi.fn(async () => new Response(streamBody([sse]))) as unknown as typeof fetch;
+    const events = await collect(streamChat({
+      llm: gateway,
+      messages: [{ role: "user", content: "hi" }],
+      tools: [{ type: "function" }],
+      signal: new AbortController().signal,
+    }));
+    expect(events).toEqual([
+      { type: "text", text: "hi" },
+      { type: "tool_call", id: "c1", name: "t", args: "{}" },
+      { type: "done" },
+    ]);
+  });
 });

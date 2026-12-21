@@ -78,41 +78,56 @@ export async function* streamChat(opts: StreamOpts): AsyncGenerator<LlmEvent> {
   let buf = "";
   let done = false;
 
+  // Process a single SSE block (terminated by a blank line) into events.
+  // Returns the text/tool events to yield; tool calls are accumulated in
+  // `calls` and yielded after the stream ends.
+  const processBlock = (block: string): LlmEvent[] => {
+    const events: LlmEvent[] = [];
+    for (const line of block.split(/\r?\n/)) {
+      if (!line.startsWith("data:")) continue;
+      const data = line.slice(5).trim();
+      if (!data) continue;
+      if (data === "[DONE]") {
+        done = true;
+        break;
+      }
+      let parsed: { choices?: { delta?: { content?: string | null; tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[] } }[] };
+      try {
+        parsed = JSON.parse(data);
+      } catch {
+        continue;
+      }
+      const delta = parsed.choices?.[0]?.delta;
+      if (delta?.content) events.push({ type: "text", text: delta.content });
+      for (const tc of delta?.tool_calls ?? []) {
+        const index = tc.index ?? 0;
+        const acc = calls.get(index) ?? { id: "", name: "", args: "" };
+        if (tc.id) acc.id = tc.id;
+        if (tc.function?.name) acc.name += tc.function.name;
+        if (tc.function?.arguments) acc.args += tc.function.arguments;
+        calls.set(index, acc);
+      }
+    }
+    return events;
+  };
+
   for await (const chunk of res.body as unknown as AsyncIterable<Uint8Array>) {
     buf += decoder.decode(chunk, { stream: true });
     let separator = /\r?\n\r?\n/.exec(buf);
     while (separator?.index !== undefined) {
       const block = buf.slice(0, separator.index);
       buf = buf.slice(separator.index + separator[0].length);
-      for (const line of block.split(/\r?\n/)) {
-        if (!line.startsWith("data:")) continue;
-        const data = line.slice(5).trim();
-        if (!data) continue;
-        if (data === "[DONE]") {
-          done = true;
-          break;
-        }
-        let parsed: { choices?: { delta?: { content?: string | null; tool_calls?: { index?: number; id?: string; function?: { name?: string; arguments?: string } }[] } }[] };
-        try {
-          parsed = JSON.parse(data);
-        } catch {
-          continue;
-        }
-        const delta = parsed.choices?.[0]?.delta;
-        if (delta?.content) yield { type: "text", text: delta.content };
-        for (const tc of delta?.tool_calls ?? []) {
-          const index = tc.index ?? 0;
-          const acc = calls.get(index) ?? { id: "", name: "", args: "" };
-          if (tc.id) acc.id = tc.id;
-          if (tc.function?.name) acc.name += tc.function.name;
-          if (tc.function?.arguments) acc.args += tc.function.arguments;
-          calls.set(index, acc);
-        }
-      }
+      for (const event of processBlock(block)) yield event;
       if (done) break;
       separator = /\r?\n\r?\n/.exec(buf);
     }
     if (done) break;
+  }
+
+  // Flush any trailing event that was not terminated by a blank line.
+  if (buf.trim() && !done) {
+    for (const event of processBlock(buf)) yield event;
+    buf = "";
   }
 
   for (const call of calls.values()) {

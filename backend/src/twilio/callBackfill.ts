@@ -25,6 +25,10 @@ export function shouldBackfillCost(
 // priced (e.g. restart ate the in-memory retries) — refetch on next dashboard
 // read, fire-and-forget.
 // ponytail: delays [0, 30s, 5min]; 4xx/no-retry except 429; unref() timers.
+// Module-level guard: dedupes concurrent backfill attempts for the same call so
+// fetchCallPrice runs at most once per call while one is in-flight.
+const inFlight = new Set<string>();
+
 export function backfillCallCost(
   callId: string,
   callSid: string,
@@ -32,6 +36,11 @@ export function backfillCallCost(
   config: Config,
   log: Log,
 ): void {
+  // Guard only at attempt 0 entry; internal retries (attempt+1) pass through.
+  if (attempt === 0) {
+    if (inFlight.has(callId)) return;
+    inFlight.add(callId);
+  }
   const delays = [0, 30_000, 300_000];
   const run = async () => {
     try {
@@ -55,6 +64,10 @@ export function backfillCallCost(
       }
       if (attempt + 1 < delays.length) scheduleNext();
       else log.warn({ callId, callSid, err: String(e) }, "call price fetch failed after retries");
+    } finally {
+      // Delete on ALL terminal outcomes (success, 4xx refusal, retries exhausted);
+      // scheduleNext does not touch the set — internal retries bypass the guard.
+      inFlight.delete(callId);
     }
   };
   const scheduleNext = () => {

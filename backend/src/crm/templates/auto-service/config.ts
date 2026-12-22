@@ -1,42 +1,6 @@
 import type { BusinessConfig } from "../../core/settings/business-config.js";
 import type { ConfigError } from "../../core/settings/validators.js";
 
-/** Default car makes an auto_service business can service; owner edits them per business. */
-export const AUTO_SERVICE_MAKES: readonly string[] = [
-  "Toyota",
-  "Volkswagen",
-  "Ford",
-  "Nissan",
-  "BMW",
-  "Mercedes-Benz",
-  "Audi",
-  "Chevrolet",
-  "Mazda",
-  "Subaru",
-  "Suzuki",
-  "Mitsubishi",
-  "Jeep",
-  "Chinese Brands",
-  "Lexus",
-  "Honda",
-  "Tesla",
-  "Alfa Romeo",
-  "Hyundai",
-  "Kia",
-  "Infiniti",
-  "Acura",
-  "Land Rover",
-  "Porsche",
-  "Opel",
-  "Peugeot",
-  "Renault",
-  "Fiat",
-  "Volvo",
-  "Skoda",
-  "Citroen",
-  "MINI",
-];
-
 export type AutoServiceConfig = BusinessConfig & { makes: string[] };
 
 /** `makes` present as a string array; any other shape reads as absent. */

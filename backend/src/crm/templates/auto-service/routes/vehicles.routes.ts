@@ -81,6 +81,10 @@ export const vehiclesRoutes: FastifyPluginAsync<{ config: Config }> = async (app
     if (model === null) {
       return reply.code(400).send({ error: "model must be 1-100 characters", field: "model" });
     }
+    const fuel = parseText(body.fuel, 100);
+    if (fuel === null) {
+      return reply.code(400).send({ error: "fuel must be 1-100 characters", field: "fuel" });
+    }
     let plate: string | null = null;
     if (body.plate !== undefined && body.plate !== null) {
       plate = parseText(body.plate, 20);
@@ -92,10 +96,10 @@ export const vehiclesRoutes: FastifyPluginAsync<{ config: Config }> = async (app
     if (!await assertSameBusiness(membership, "contact", contactId)) {
       return reply.code(404).send({ error: "contact not found", code: "contact_not_found", field: "contactId" });
     }
-    const vehicle = await prisma.vehicle.create({ data: { businessId, contactId, make, model, plate } });
+    const vehicle = await prisma.vehicle.create({ data: { businessId, contactId, make, model, fuel, plate } });
     await recordActivity({
       businessId, eventType: "vehicle.created", actorType: "user", actorId: req.userId!,
-      entityType: "vehicle", entityId: vehicle.id, metadata: { make: vehicle.make, model: vehicle.model },
+      entityType: "vehicle", entityId: vehicle.id, metadata: { make: vehicle.make, model: vehicle.model, fuel: vehicle.fuel },
     });
     return { vehicle };
   });
@@ -112,7 +116,7 @@ export const vehiclesRoutes: FastifyPluginAsync<{ config: Config }> = async (app
     }
 
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const data: { contactId?: string; make?: string; model?: string; plate?: string | null } = {};
+    const data: { contactId?: string; make?: string; model?: string; fuel?: string | null; plate?: string | null } = {};
     if (body.contactId !== undefined) {
       const contactId = parseContactId(body.contactId);
       if (contactId === null) {
@@ -134,6 +138,13 @@ export const vehiclesRoutes: FastifyPluginAsync<{ config: Config }> = async (app
       }
       data.model = model;
     }
+    if (body.fuel !== undefined) {
+      const fuel = body.fuel === null ? null : parseText(body.fuel, 100);
+      if (body.fuel !== null && fuel === null) {
+        return reply.code(400).send({ error: "fuel must be 1-100 characters", field: "fuel" });
+      }
+      data.fuel = fuel;
+    }
     if (body.plate !== undefined) {
       const plate = body.plate === null ? null : parseText(body.plate, 20);
       if (body.plate !== null && plate === null) {
@@ -154,7 +165,7 @@ export const vehiclesRoutes: FastifyPluginAsync<{ config: Config }> = async (app
       const vehicle = await prisma.vehicle.update({ where: { id, businessId }, data });
       await recordActivity({
         businessId, eventType: "vehicle.updated", actorType: "user", actorId: req.userId!,
-        entityType: "vehicle", entityId: vehicle.id, metadata: { make: vehicle.make, model: vehicle.model },
+        entityType: "vehicle", entityId: vehicle.id, metadata: { make: vehicle.make, model: vehicle.model, fuel: vehicle.fuel },
       });
       return { vehicle };
     } catch (e) {

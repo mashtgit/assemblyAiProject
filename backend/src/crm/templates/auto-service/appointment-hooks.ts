@@ -5,7 +5,7 @@ import type {
   AppointmentValidateContext,
   TemplateAppointmentHooks,
 } from "../types.js";
-import { isMakeServiceable } from "./config.js";
+import { isFuelServiceable, isMakeServiceable } from "./config.js";
 
 function err(status: number, error: string, code?: string, field?: string): ServiceError {
   const serviceError: ServiceError = { status, error };
@@ -109,9 +109,12 @@ async function validateWrite(ctx: AppointmentValidateContext): Promise<ServiceEr
   if (ctx.mode === "create") {
     const vehicleId = ctx.values.vehicleId as string | null | undefined;
     if (vehicleId) {
-      const vehicle = await prisma.vehicle.findUnique({ where: { id: vehicleId }, select: { make: true } });
+      const vehicle = await prisma.vehicle.findUnique({ where: { id: vehicleId }, select: { make: true, fuel: true } });
       if (vehicle && !isMakeServiceable(ctx.config, vehicle.make)) {
         return err(400, "vehicle make is not serviced", "vehicle_make_not_serviceable", "vehicleId");
+      }
+      if (vehicle && !isFuelServiceable(ctx.config, vehicle.fuel)) {
+        return err(400, "vehicle fuel type is not serviced", "vehicle_fuel_not_serviceable", "vehicleId");
       }
     }
     return null;
@@ -125,9 +128,12 @@ async function validateWrite(ctx: AppointmentValidateContext): Promise<ServiceEr
     (ctx.values.vehicleId as string | null | undefined) ?? (ctx.current?.vehicleId ?? null);
 
   if (effectiveVehicleId) {
-    const vehicle = await prisma.vehicle.findUnique({ where: { id: effectiveVehicleId }, select: { make: true } });
+    const vehicle = await prisma.vehicle.findUnique({ where: { id: effectiveVehicleId }, select: { make: true, fuel: true } });
     if (vehicle && !isMakeServiceable(ctx.config, vehicle.make)) {
       return err(400, "vehicle make is not serviced", "vehicle_make_not_serviceable", "vehicleId");
+    }
+    if (vehicle && !isFuelServiceable(ctx.config, vehicle.fuel)) {
+      return err(400, "vehicle fuel type is not serviced", "vehicle_fuel_not_serviceable", "vehicleId");
     }
   }
   return null;

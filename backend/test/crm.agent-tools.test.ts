@@ -359,22 +359,24 @@ describe("executeCrmTool - get_business", () => {
   it("returns the auto business makes from the template businessInfo", async () => {
     const config = templateConfig("auto_service", "UTC");
     (config as { makes?: unknown }).makes = ["Toyota"];
+    (config as { fuelTypes?: unknown }).fuelTypes = ["Gasoline"];
     mockPrisma.business.findUnique.mockResolvedValue({ ...businessRow, industry: "auto_service", config });
     const result = await executeCrmTool(ctx, { tool: "get_business", input: {} });
     expect(result).toEqual({
       ok: true,
-      data: { business: { id: "b1", name: "My salon", industry: "auto_service", makes: ["Toyota"] } },
+      data: { business: { id: "b1", name: "My salon", industry: "auto_service", makes: ["Toyota"], fuelTypes: ["Gasoline"] } },
     });
   });
 
   it("returns an empty makes array when the auto config has none", async () => {
     const config = templateConfig("auto_service", "UTC");
     delete (config as { makes?: unknown }).makes;
+    delete (config as { fuelTypes?: unknown }).fuelTypes;
     mockPrisma.business.findUnique.mockResolvedValue({ ...businessRow, industry: "auto_service", config });
     const result = await executeCrmTool(ctx, { tool: "get_business", input: {} });
     expect(result).toEqual({
       ok: true,
-      data: { business: { id: "b1", name: "My salon", industry: "auto_service", makes: [] } },
+      data: { business: { id: "b1", name: "My salon", industry: "auto_service", makes: [], fuelTypes: [] } },
     });
   });
 });
@@ -388,10 +390,36 @@ describe("executeCrmTool - vehicles", () => {
     mockPrisma.business.findUnique.mockResolvedValue({ ...businessRow, industry: "auto_service", config });
     const result = await executeCrmTool(ctx, {
       tool: "create_vehicle",
-      input: { contactId: "c1", make: "Ford", model: "F-150" },
+      input: { contactId: "c1", make: "Ford", model: "F-150", fuel: "Gasoline" },
     });
     expect(result).toEqual({ ok: false, error: "vehicle_make_not_serviceable" });
     expect(mockPrisma.vehicle.create).not.toHaveBeenCalled();
+  });
+
+  it("create_vehicle rejects an unserviced fuel type", async () => {
+    mockPrisma.agentPermission.findUnique.mockResolvedValue({ agentId: "a1", action: "create_vehicle" });
+    mockPrisma.agentPermission.findMany.mockResolvedValue([{ agentId: "a1", action: "create_vehicle" }]);
+    const config = templateConfig("auto_service", "UTC");
+    (config as { fuelTypes?: unknown }).fuelTypes = ["Gasoline"];
+    mockPrisma.business.findUnique.mockResolvedValue({ ...businessRow, industry: "auto_service", config });
+    const result = await executeCrmTool(ctx, {
+      tool: "create_vehicle",
+      input: { contactId: "c1", make: "Toyota", model: "Corolla", fuel: "Diesel" },
+    });
+    expect(result).toEqual({ ok: false, error: "vehicle_fuel_not_serviceable" });
+    expect(mockPrisma.vehicle.create).not.toHaveBeenCalled();
+  });
+
+  it("update_vehicle rejects an unserviced fuel type", async () => {
+    mockPrisma.agentPermission.findUnique.mockResolvedValue({ agentId: "a1", action: "update_vehicle" });
+    mockPrisma.agentPermission.findMany.mockResolvedValue([{ agentId: "a1", action: "update_vehicle" }]);
+    const config = templateConfig("auto_service", "UTC");
+    (config as { fuelTypes?: unknown }).fuelTypes = ["Gasoline"];
+    mockPrisma.business.findUnique.mockResolvedValue({ ...businessRow, industry: "auto_service", config });
+    mockPrisma.vehicle.findFirst.mockResolvedValue({ id: "v1", make: "Toyota", model: "Corolla", fuel: "Gasoline", plate: null });
+    const result = await executeCrmTool(ctx, { tool: "update_vehicle", input: { vehicleId: "v1", fuel: "Diesel" } });
+    expect(result).toEqual({ ok: false, error: "vehicle_fuel_not_serviceable" });
+    expect(mockPrisma.vehicle.update).not.toHaveBeenCalled();
   });
 
   it("update_vehicle records a vehicle.updated activity", async () => {

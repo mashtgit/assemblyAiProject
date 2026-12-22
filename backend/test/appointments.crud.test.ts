@@ -626,14 +626,14 @@ describe("PUT /api/businesses/:businessId/appointments/:id — auto service rule
   function autoExisting() {
     return existing({ serviceId: "s1", vehicleId: "v1" });
   }
-  function stubAutoMember(make = "Lada") {
+  function stubAutoMember(make = "Lada", fuel = "Gasoline") {
     mockPrisma.businessMember.findFirst.mockResolvedValue(autoMembership());
     mockPrisma.appointment.findUnique.mockResolvedValue(autoExisting());
     mockPrisma.appointment.count.mockResolvedValue(0);
     mockPrisma.employeeService.findUnique.mockResolvedValue({ id: "es1" });
     mockPrisma.appointment.update.mockImplementation(async ({ data }: { data: unknown }) => ({ id: "ap1", ...(data as object) }));
     mockPrisma.vehicle.findFirst.mockResolvedValue({ id: "v1", contactId: "c1" });
-    mockPrisma.vehicle.findUnique.mockResolvedValue({ id: "v1", contactId: "c1", make });
+    mockPrisma.vehicle.findUnique.mockResolvedValue({ id: "v1", contactId: "c1", make, fuel });
   }
 
   it("still allows a status-only update when the stored make is not serviced", async () => {
@@ -692,6 +692,16 @@ describe("PUT /api/businesses/:businessId/appointments/:id — auto service rule
     const res = await update(app, "ap1", { contactId: "c1" });
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({ code: "vehicle_make_not_serviceable", field: "vehicleId" });
+    expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
+  });
+
+  it("rejects a vehicle-touching update when the stored fuel is not serviced", async () => {
+    stubAutoMember("Toyota", "LPG");
+    const app = await buildApp();
+    apps.push(app);
+    const res = await update(app, "ap1", { vehicleId: "v1" });
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "vehicle_fuel_not_serviceable", field: "vehicleId" });
     expect(mockPrisma.appointment.update).not.toHaveBeenCalled();
   });
 

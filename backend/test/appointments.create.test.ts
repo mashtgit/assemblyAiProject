@@ -528,15 +528,15 @@ describe("auto_service appointment rules", () => {
       business: { id: "b1", name: "Garage", industry: "auto_service", config: templateConfig("auto_service", "Europe/Kyiv") },
     };
   }
-  function stubAutoMember(make = "Toyota") {
+  function stubAutoMember(make = "Toyota", fuel = "Gasoline") {
     mockPrisma.businessMember.findFirst.mockResolvedValue(autoMembership());
     mockPrisma.business.findUnique.mockResolvedValue({ ...policyFacts(), industry: "auto_service" });
     mockPrisma.industryModule.findMany.mockResolvedValue(MODULES.map((moduleKey) => ({ moduleKey })));
     mockPrisma.contact.findFirst.mockResolvedValue({ id: "c1" });
     mockPrisma.employee.findFirst.mockResolvedValue({ id: "e1" });
     mockPrisma.service.findFirst.mockResolvedValue({ id: "s1", durationMinutes: 60 });
-    mockPrisma.vehicle.findFirst.mockResolvedValue({ id: "v1", contactId: "c1", make });
-    mockPrisma.vehicle.findUnique.mockResolvedValue({ id: "v1", contactId: "c1", make });
+    mockPrisma.vehicle.findFirst.mockResolvedValue({ id: "v1", contactId: "c1", make, fuel });
+    mockPrisma.vehicle.findUnique.mockResolvedValue({ id: "v1", contactId: "c1", make, fuel });
     mockPrisma.appointmentStatus.findMany.mockResolvedValue([
       { key: "booked", kind: "active", isFinal: false },
       { key: "done", kind: "completed", isFinal: true },
@@ -574,6 +574,16 @@ describe("auto_service appointment rules", () => {
     const res = await post(app, body({ vehicleId: "v1", serviceId: "s1" }));
     expect(res.statusCode).toBe(400);
     expect(res.json()).toMatchObject({ code: "vehicle_make_not_serviceable", field: "vehicleId" });
+    expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
+  });
+
+  it("rejects a vehicle fuel type the business does not service", async () => {
+    stubAutoMember("Toyota", "LPG");
+    const app = await buildApp();
+    apps.push(app);
+    const res = await post(app, body({ vehicleId: "v1", serviceId: "s1" }));
+    expect(res.statusCode).toBe(400);
+    expect(res.json()).toMatchObject({ code: "vehicle_fuel_not_serviceable", field: "vehicleId" });
     expect(mockPrisma.appointment.create).not.toHaveBeenCalled();
   });
 

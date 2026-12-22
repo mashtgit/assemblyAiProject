@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Button } from "../../../theme";
 import { autoServiceApi } from "./api";
-import { isMakeServiceable } from "./config";
+import { isFuelServiceable, isMakeServiceable, readFuelTypes } from "./config";
 import type { Vehicle } from "./types";
 import type { AppointmentFormFieldsProps } from "../types";
 
@@ -22,6 +22,7 @@ export default function AppointmentsFields({
   const [creating, setCreating] = useState(false);
   const [make, setMake] = useState("");
   const [model, setModel] = useState("");
+  const [fuel, setFuel] = useState("");
   const [plate, setPlate] = useState("");
   const [creatingBusy, setCreatingBusy] = useState(false);
 
@@ -41,13 +42,15 @@ export default function AppointmentsFields({
 
   const vehicleId = (values.vehicleId as string | undefined) ?? "";
   const contactVehicles = vehicles.filter(
-    (vehicle) => vehicle.contactId === contactId && isMakeServiceable(business.config, vehicle.make),
+    (vehicle) => vehicle.contactId === contactId && isMakeServiceable(business.config, vehicle.make) && isFuelServiceable(business.config, vehicle.fuel),
   );
+  const fuelTypes = readFuelTypes(business.config) ?? [];
 
   function cancel() {
     setCreating(false);
     setMake("");
     setModel("");
+    setFuel("");
     setPlate("");
   }
 
@@ -60,6 +63,7 @@ export default function AppointmentsFields({
         contactId,
         make: make.trim(),
         model: model.trim(),
+        fuel,
         plate: plate.trim() || null,
       });
       const vehicle = result.vehicle;
@@ -106,13 +110,20 @@ export default function AppointmentsFields({
             <label className="text-sm font-medium">Model
               <input required value={model} onChange={(e) => setModel(e.target.value)} className={inputClass} placeholder="Model" />
             </label>
+            <label className="text-sm font-medium">Fuel type
+              <select aria-label="Vehicle fuel type" required value={fuel} onChange={(e) => setFuel(e.target.value)} className={inputClass}>
+                <option value="" disabled>Select fuel type</option>
+                {fuelTypes.map((fuelType) => <option key={fuelType} value={fuelType}>{fuelType}</option>)}
+              </select>
+              {fuelTypes.length === 0 && <span className="mt-1 block text-sm font-normal text-slate-400">No fuel types configured - add them in the Fuel types section</span>}
+            </label>
             <label className="text-sm font-medium">Plate
               <input value={plate} onChange={(e) => setPlate(e.target.value)} className={inputClass} placeholder="Plate (optional)" />
             </label>
           </div>
           <div className="mt-2 flex gap-2">
             <Button type="button" size="sm" variant="secondary" onClick={cancel} disabled={creatingBusy}>Cancel</Button>
-            <Button type="button" size="sm" onClick={() => void createVehicle()} disabled={disabled || creatingBusy || !make || !model}>Create</Button>
+            <Button type="button" size="sm" onClick={() => void createVehicle()} disabled={disabled || creatingBusy || !make || !model || !fuel}>Create</Button>
           </div>
         </div>
       )}

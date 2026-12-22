@@ -2,7 +2,8 @@ import type { ModuleStatus } from "../../core/types";
 import type { TemplateUiDefinition } from "../types";
 import AppointmentsFields from "./AppointmentsFields";
 import { autoServiceApi } from "./api";
-import { validateMakes } from "./config";
+import { validateFuelTypes, validateMakes } from "./config";
+import FuelTypesTab from "./FuelTypesTab";
 import MakesTab from "./MakesTab";
 import RepairOrdersTab from "./RepairOrdersTab";
 import VehiclesSection from "./VehiclesSection";
@@ -16,10 +17,11 @@ function vehiclesAllowed(modules: ModuleStatus[]): boolean {
 export const autoService: TemplateUiDefinition = {
   key: "auto_service",
   label: "Auto service",
-  validateConfig: validateMakes,
-  nav: [{ path: "make", label: "Make" }],
+  validateConfig: (config) => [...validateMakes(config), ...validateFuelTypes(config)],
+  nav: [{ path: "fuel-types", label: "Fuel types" }, { path: "make", label: "Make" }],
   modulePaths: { vehicles: "vehicles", repair_orders: "repair-orders" },
   routes: [
+    { path: "fuel-types", component: FuelTypesTab },
     { path: "make", component: MakesTab },
     { path: "vehicles", component: VehiclesTab },
     { path: "repair-orders", component: RepairOrdersTab },
@@ -41,6 +43,7 @@ export const autoService: TemplateUiDefinition = {
       service_required: "Select a service",
       vehicle_contact_mismatch: "This vehicle does not belong to the selected contact.",
       vehicle_make_not_serviceable: "This vehicle's make is not serviced by the business.",
+      vehicle_fuel_not_serviceable: "This vehicle's fuel type is not serviced by the business.",
       vehicle_not_found: "The selected vehicle was not found.",
     },
     list: {

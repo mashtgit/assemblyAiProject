@@ -196,7 +196,7 @@ describe("cross-business references are denied by the shared scope", () => {
     apps.push(app);
     const res = await app.inject({
       method: "POST", url: "/api/businesses/b1/vehicles", headers,
-      payload: { contactId: "foreign-c", make: "Toyota", model: "Corolla" },
+      payload: { contactId: "foreign-c", make: "Toyota", model: "Corolla", fuel: "Gasoline" },
     });
     expect(res.statusCode).toBe(404);
     expect(res.json()).toMatchObject({ code: "contact_not_found", field: "contactId" });

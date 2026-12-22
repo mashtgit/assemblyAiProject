@@ -69,7 +69,7 @@ async function invokeAll(): Promise<void> {
   await call("deleteService", () => crmApi.deleteService("b1", "s1"));
   await call("listVehicles", () => autoServiceApi.listVehicles("b1", "ct1"));
   await call("createVehicle", () =>
-    autoServiceApi.createVehicle("b1", { contactId: "ct1", make: "M", model: "X" }),
+    autoServiceApi.createVehicle("b1", { contactId: "ct1", make: "M", model: "X", fuel: "Gasoline" }),
   );
   await call("updateVehicle", () => autoServiceApi.updateVehicle("b1", "v1", { make: "M" }));
   await call("deleteVehicle", () => autoServiceApi.deleteVehicle("b1", "v1"));

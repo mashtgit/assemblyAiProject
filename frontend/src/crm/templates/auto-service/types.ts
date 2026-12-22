@@ -6,6 +6,7 @@ export interface Vehicle {
   contactId: string;
   make: string;
   model: string;
+  fuel: string | null;
   plate: string | null;
   createdAt: string;
   updatedAt: string;
@@ -27,4 +28,4 @@ export interface RepairOrder {
 
 export type AutoServiceAppointment = Appointment & { vehicleId: string | null };
 
-export type AutoServiceConfig = BusinessConfig & { makes?: string[] };
+export type AutoServiceConfig = BusinessConfig & { makes?: string[]; fuelTypes?: string[] };

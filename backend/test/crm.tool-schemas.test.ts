@@ -24,7 +24,7 @@ const NAMES = [
 const EXPECTED: Record<string, { description: string; properties: Record<string, unknown>; required?: string[] }> = {
   get_business: {
     description:
-      "Get basic information about the business the caller is speaking with, including the car makes it services (auto service).",
+      "Get basic information about the business the caller is speaking with, including the car makes and fuel types it services (auto service).",
     properties: {},
   },
   get_business_hours: {
@@ -83,7 +83,7 @@ const EXPECTED: Record<string, { description: string; properties: Record<string,
   },
   create_appointment: {
     description:
-      "Book an appointment for a contact at the given start time. For auto service, vehicleId and serviceId (from list_services) are required and the vehicle make must be serviced by the business.",
+      "Book an appointment for a contact at the given start time. For auto service, vehicleId and serviceId (from list_services) are required and the vehicle make and fuel type must be serviced by the business.",
     properties: {
       contactId: { type: "string", description: "Contact id from list_contacts" },
       startsAt: { type: "string", description: "Appointment start as ISO 8601 date-time" },
@@ -127,14 +127,15 @@ const EXPECTED: Record<string, { description: string; properties: Record<string,
     },
   },
   create_vehicle: {
-    description: "Save a vehicle for a contact (auto service). The make must be one the business services.",
+    description: "Save a vehicle for a contact (auto service). The make and fuel type must be ones the business services.",
     properties: {
       contactId: { type: "string", description: "Owner contact id" },
       make: { type: "string", description: "Car make, e.g. Toyota" },
       model: { type: "string", description: "Car model" },
+      fuel: { type: "string", description: "Fuel type, e.g. Gasoline" },
       plate: { type: "string", description: "Optional license plate" },
     },
-    required: ["contactId", "make", "model"],
+    required: ["contactId", "make", "model", "fuel"],
   },
   update_vehicle: {
     description: "Update an existing vehicle (auto service).",
@@ -143,6 +144,7 @@ const EXPECTED: Record<string, { description: string; properties: Record<string,
       contactId: { type: "string", description: "New owner contact id" },
       make: { type: "string", description: "New car make (must be serviced by the business)" },
       model: { type: "string", description: "New car model" },
+      fuel: { type: "string", description: "New fuel type (must be serviced by the business)" },
       plate: { type: "string", description: "New license plate" },
     },
     required: ["vehicleId"],
@@ -168,7 +170,7 @@ describe("CRM tool schemas (composed from core + templates)", () => {
 
   it("mentions the car makes in the get_business description", () => {
     const schema = CRM_TOOL_SCHEMAS.find((s) => s.function.name === "get_business")!;
-    expect(schema.function.description).toContain("car makes it services");
+    expect(schema.function.description).toContain("car makes and fuel types it services");
   });
 
   it("matches the existing parameter sets for every tool", () => {

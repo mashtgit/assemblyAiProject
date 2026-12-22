@@ -3,11 +3,12 @@ import { Pencil, Plus, Trash2 } from "lucide-react";
 import { Button } from "../../../theme";
 import { crmApi } from "../../core/api";
 import { autoServiceApi } from "./api";
+import { readFuelTypes } from "./config";
 import type { Business, Contact } from "../../core/types";
 import type { Vehicle } from "./types";
 
 const inputClass = "w-full rounded-lg border border-slate-200 bg-white px-3 py-2 text-sm";
-const emptyVehicle = { make: "", model: "", plate: "" };
+const emptyVehicle = { make: "", model: "", fuel: "", plate: "" };
 
 export default function VehiclesSection({ business, contact }: { business: Business; contact: Contact }) {
   const [allowed, setAllowed] = useState(false);
@@ -44,9 +45,11 @@ export default function VehiclesSection({ business, contact }: { business: Busin
     return () => { active = false; };
   }, [business.id, contact.id, allowed]);
 
+  const fuelTypes = readFuelTypes(business.config) ?? [];
+
   function edit(vehicle: Vehicle) {
     setEditing(vehicle);
-    setDraft({ make: vehicle.make, model: vehicle.model, plate: vehicle.plate ?? "" });
+    setDraft({ make: vehicle.make, model: vehicle.model, fuel: vehicle.fuel ?? "", plate: vehicle.plate ?? "" });
     setError("");
   }
 
@@ -58,6 +61,7 @@ export default function VehiclesSection({ business, contact }: { business: Busin
       contactId: contact.id,
       make: draft.make.trim(),
       model: draft.model.trim(),
+      fuel: draft.fuel,
       plate: draft.plate.trim() || null,
     };
     try {
@@ -105,7 +109,7 @@ export default function VehiclesSection({ business, contact }: { business: Busin
             <li key={vehicle.id} className="flex items-center gap-3 p-3 text-sm">
               <div className="min-w-0 flex-1">
                 <p className="font-medium">{vehicle.make} {vehicle.model}</p>
-                <p className="text-slate-500">{vehicle.plate || "No plate"}</p>
+                <p className="text-slate-500">{vehicle.fuel ? `${vehicle.fuel} · ` : ""}{vehicle.plate || "No plate"}</p>
               </div>
               <Button type="button" size="sm" variant="ghost" onClick={() => edit(vehicle)}>
                 <Pencil className="h-4 w-4" aria-hidden="true" /> Edit
@@ -120,6 +124,14 @@ export default function VehiclesSection({ business, contact }: { business: Busin
       <form onSubmit={save} className="grid gap-3 md:grid-cols-3">
         <input aria-label="Vehicle make" required maxLength={100} value={draft.make} onChange={(e) => setDraft({ ...draft, make: e.target.value })} className={inputClass} placeholder="Make" />
         <input aria-label="Vehicle model" required maxLength={100} value={draft.model} onChange={(e) => setDraft({ ...draft, model: e.target.value })} className={inputClass} placeholder="Model" />
+        <div>
+          <select aria-label="Vehicle fuel type" required value={draft.fuel} onChange={(e) => setDraft({ ...draft, fuel: e.target.value })} className={inputClass}>
+            <option value="" disabled>Select fuel type</option>
+            {draft.fuel && !fuelTypes.includes(draft.fuel) && <option value={draft.fuel}>{draft.fuel}</option>}
+            {fuelTypes.map((fuel) => <option key={fuel} value={fuel}>{fuel}</option>)}
+          </select>
+          {fuelTypes.length === 0 && <p className="mt-1 text-sm text-slate-400">No fuel types configured - add them in the Fuel types section</p>}
+        </div>
         <input aria-label="Vehicle plate" maxLength={20} value={draft.plate} onChange={(e) => setDraft({ ...draft, plate: e.target.value })} className={inputClass} placeholder="Plate (optional)" />
         <div className="flex gap-2 md:col-span-3">
           <Button type="submit" size="sm" loading={saving}><Plus className="h-4 w-4" aria-hidden="true" /> {editing ? "Save vehicle" : "Add vehicle"}</Button>

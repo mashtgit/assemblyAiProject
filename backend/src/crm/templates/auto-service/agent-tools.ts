@@ -2,7 +2,7 @@ import { prisma } from "../../../db/client.js";
 import { recordActivity } from "../../core/services/activity.js";
 import { normalizeConfig } from "../../core/services/schedule.js";
 import { deny, parseText, strOrNull, type CrmToolDefinition } from "../../core/agent/tools/contract.js";
-import { isMakeServiceable } from "./config.js";
+import { isFuelServiceable, isMakeServiceable } from "./config.js";
 
 /** The three vehicle tools auto_service adds beyond the core 11. */
 export const autoServiceAgentTools: readonly CrmToolDefinition[] = [
@@ -41,14 +41,15 @@ export const autoServiceAgentTools: readonly CrmToolDefinition[] = [
   },
   {
     name: "create_vehicle",
-    description: "Save a vehicle for a contact (auto service). The make must be one the business services.",
+    description: "Save a vehicle for a contact (auto service). The make and fuel type must be ones the business services.",
     parameters: {
       contactId: { type: "string", description: "Owner contact id" },
       make: { type: "string", description: "Car make, e.g. Toyota" },
       model: { type: "string", description: "Car model" },
+      fuel: { type: "string", description: "Fuel type, e.g. Gasoline" },
       plate: { type: "string", description: "Optional license plate" },
     },
-    required: ["contactId", "make", "model"],
+    required: ["contactId", "make", "model", "fuel"],
     moduleKey: "vehicles",
     action: "write",
     handler: async (ctx, input, helpers) => {
@@ -56,7 +57,8 @@ export const autoServiceAgentTools: readonly CrmToolDefinition[] = [
       if (!contactId) return deny("invalid_input");
       const make = parseText(input.make, 100);
       const model = parseText(input.model, 100);
-      if (!make || !model) return deny("invalid_input");
+      const fuel = parseText(input.fuel, 100);
+      if (!make || !model || !fuel) return deny("invalid_input");
       let plate: string | null = null;
       if (input.plate !== undefined && input.plate !== null) {
         plate = parseText(input.plate, 20);
@@ -66,12 +68,13 @@ export const autoServiceAgentTools: readonly CrmToolDefinition[] = [
       if (!business) return deny("not_found");
       const config = normalizeConfig(business.config as Record<string, unknown>);
       if (!isMakeServiceable(config, make)) return deny("vehicle_make_not_serviceable");
+      if (!isFuelServiceable(config, fuel)) return deny("vehicle_fuel_not_serviceable");
       const contact = await prisma.contact.findFirst({ where: { id: contactId, businessId: ctx.businessId } });
       if (!contact) return deny("not_found");
       return helpers.withKey(async (tx) => {
         const db = tx ?? prisma;
         const vehicle = await db.vehicle.create({
-          data: { businessId: ctx.businessId, contactId, make, model, plate },
+          data: { businessId: ctx.businessId, contactId, make, model, fuel, plate },
         });
         await recordActivity(
           {
@@ -81,7 +84,7 @@ export const autoServiceAgentTools: readonly CrmToolDefinition[] = [
             actorId: ctx.principal.id,
             entityType: "vehicle",
             entityId: vehicle.id,
-            metadata: { make: vehicle.make, model: vehicle.model },
+            metadata: { make: vehicle.make, model: vehicle.model, fuel: vehicle.fuel },
           },
           tx,
         );
@@ -97,6 +100,7 @@ export const autoServiceAgentTools: readonly CrmToolDefinition[] = [
       contactId: { type: "string", description: "New owner contact id" },
       make: { type: "string", description: "New car make (must be serviced by the business)" },
       model: { type: "string", description: "New car model" },
+      fuel: { type: "string", description: "New fuel type (must be serviced by the business)" },
       plate: { type: "string", description: "New license plate" },
     },
     required: ["vehicleId"],
@@ -107,7 +111,7 @@ export const autoServiceAgentTools: readonly CrmToolDefinition[] = [
       if (!vehicleId) return deny("not_found");
       const existing = await prisma.vehicle.findFirst({ where: { id: vehicleId, businessId: ctx.businessId } });
       if (!existing) return deny("not_found");
-      const data: { contactId?: string; make?: string; model?: string; plate?: string | null } = {};
+      const data: { contactId?: string; make?: string; model?: string; fuel?: string; plate?: string | null } = {};
       if (input.contactId !== undefined) {
         const contactId = strOrNull(input.contactId);
         if (!contactId) return deny("invalid_input");
@@ -123,6 +127,11 @@ export const autoServiceAgentTools: readonly CrmToolDefinition[] = [
         if (!model) return deny("invalid_input");
         data.model = model;
       }
+      if (input.fuel !== undefined) {
+        const fuel = parseText(input.fuel, 100);
+        if (!fuel) return deny("invalid_input");
+        data.fuel = fuel;
+      }
       if (input.plate !== undefined) {
         if (input.plate === null || input.plate === "") {
           data.plate = null;
@@ -137,11 +146,12 @@ export const autoServiceAgentTools: readonly CrmToolDefinition[] = [
         const contact = await prisma.contact.findFirst({ where: { id: data.contactId, businessId: ctx.businessId } });
         if (!contact) return deny("not_found");
       }
-      if (data.make !== undefined) {
+      if (data.make !== undefined || data.fuel !== undefined) {
         const business = await prisma.business.findUnique({ where: { id: ctx.businessId } });
         if (!business) return deny("not_found");
         const config = normalizeConfig(business.config as Record<string, unknown>);
-        if (!isMakeServiceable(config, data.make)) return deny("vehicle_make_not_serviceable");
+        if (data.make !== undefined && !isMakeServiceable(config, data.make)) return deny("vehicle_make_not_serviceable");
+        if (data.fuel !== undefined && !isFuelServiceable(config, data.fuel)) return deny("vehicle_fuel_not_serviceable");
       }
       return helpers.withKey(async (tx) => {
         const db = tx ?? prisma;
@@ -154,7 +164,7 @@ export const autoServiceAgentTools: readonly CrmToolDefinition[] = [
             actorId: ctx.principal.id,
             entityType: "vehicle",
             entityId: vehicle.id,
-            metadata: { make: vehicle.make, model: vehicle.model },
+            metadata: { make: vehicle.make, model: vehicle.model, fuel: vehicle.fuel },
           },
           tx,
         );

@@ -1,7 +1,7 @@
 import { businessPath, enc, request, send, withQuery } from "../../core/api";
 import type { RepairOrder, Vehicle } from "./types";
 
-type VehicleData = { contactId: string; make: string; model: string; plate?: string | null };
+type VehicleData = { contactId: string; make: string; model: string; fuel: string | null; plate?: string | null };
 type RepairOrderData = {
   contactId: string;
   vehicleId: string;

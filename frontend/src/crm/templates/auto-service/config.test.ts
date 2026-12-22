@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isMakeServiceable, readMakes, validateMakes } from "./config";
+import { isFuelServiceable, isMakeServiceable, readFuelTypes, readMakes, validateFuelTypes, validateMakes } from "./config";
 
 describe("readMakes", () => {
   it("reads absent makes as undefined", () => {
@@ -70,6 +70,38 @@ describe("validateMakes", () => {
   it("rejects a case-insensitive duplicate", () => {
     expect(validateMakes({ makes: ["Toyota", "toyota"] })).toEqual([
       { field: "makes", message: "Duplicate make: toyota" },
+    ]);
+  });
+});
+
+describe("readFuelTypes", () => {
+  it("reads absent/non-array as undefined and keeps only strings", () => {
+    expect(readFuelTypes(null)).toBeUndefined();
+    expect(readFuelTypes({})).toBeUndefined();
+    expect(readFuelTypes({ fuelTypes: "Gasoline" })).toBeUndefined();
+    expect(readFuelTypes({ fuelTypes: ["Gasoline", 42, "Diesel"] })).toEqual(["Gasoline", "Diesel"]);
+  });
+});
+
+describe("isFuelServiceable", () => {
+  it("returns true when fuelTypes is absent and matches case-insensitively otherwise", () => {
+    expect(isFuelServiceable({}, "Gasoline")).toBe(true);
+    const config = { fuelTypes: ["Gasoline", "Diesel"] };
+    expect(isFuelServiceable(config, " diesel ")).toBe(true);
+    expect(isFuelServiceable(config, "LPG")).toBe(false);
+    expect(isFuelServiceable(config, null)).toBe(false);
+  });
+});
+
+describe("validateFuelTypes", () => {
+  it("accepts absent/valid and rejects invalid or duplicate fuel types", () => {
+    expect(validateFuelTypes({})).toEqual([]);
+    expect(validateFuelTypes({ fuelTypes: ["Gasoline"] })).toEqual([]);
+    expect(validateFuelTypes({ fuelTypes: [""] })).toEqual([
+      { field: "fuelTypes", message: "Fuel types must be 1-100 characters" },
+    ]);
+    expect(validateFuelTypes({ fuelTypes: ["Gasoline", "gasoline"] })).toEqual([
+      { field: "fuelTypes", message: "Duplicate fuel type: gasoline" },
     ]);
   });
 });

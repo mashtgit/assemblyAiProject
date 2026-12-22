@@ -52,10 +52,10 @@ const slot2: Slot = {
 const slotLabel = (slot: Slot) =>
   `${formatSlotLabel(slot.startsAt, TZ)}–${formatSlotLabel(slot.endsAt, TZ)}`;
 
-const toyota = { id: "v1", businessId: "b1", contactId: "c1", make: "Toyota", model: "Corolla", plate: null, createdAt: "", updatedAt: "" };
-const lada = { id: "v2", businessId: "b1", contactId: "c1", make: "Lada", model: "Granta", plate: null, createdAt: "", updatedAt: "" };
+const toyota = { id: "v1", businessId: "b1", contactId: "c1", make: "Toyota", model: "Corolla", fuel: "Gasoline", plate: null, createdAt: "", updatedAt: "" };
+const lada = { id: "v2", businessId: "b1", contactId: "c1", make: "Lada", model: "Granta", fuel: "Gasoline", plate: null, createdAt: "", updatedAt: "" };
 
-function makeConfig(makes?: string[]): BusinessConfig {
+function makeConfig(makes?: string[], fuelTypes?: string[]): BusinessConfig {
   return {
     timezone: TZ,
     statuses: [
@@ -65,6 +65,7 @@ function makeConfig(makes?: string[]): BusinessConfig {
     ],
     schedule: { daysOff: [], hours: { openTime: "09:00", closeTime: "18:00" }, dayOverrides: {}, closedDates: [] },
     ...(makes ? { makes } : {}),
+    ...(fuelTypes ? { fuelTypes } : {}),
   };
 }
 
@@ -73,7 +74,7 @@ function makeBusiness(overrides: Partial<Business> = {}): Business {
     id: "b1",
     name: "Alpha Auto",
     industry: "auto_service",
-    config: makeConfig(["Toyota"]),
+    config: makeConfig(["Toyota"], ["Gasoline"]),
     createdAt: "2026-01-01T00:00:00.000Z",
     updatedAt: "2026-01-01T00:00:00.000Z",
     ...overrides,
@@ -121,7 +122,7 @@ beforeEach(() => {
   mocked.deleteAppointment.mockResolvedValue({ ok: true });
   mockedAuto.listVehicles.mockResolvedValue({ vehicles: [toyota, lada] });
   mockedAuto.createVehicle.mockResolvedValue({
-    vehicle: { id: "v3", businessId: "b1", contactId: "c1", make: "Toyota", model: "Corolla", plate: null, createdAt: "", updatedAt: "" },
+    vehicle: { id: "v3", businessId: "b1", contactId: "c1", make: "Toyota", model: "Corolla", fuel: "Gasoline", plate: null, createdAt: "", updatedAt: "" },
   });
 });
 
@@ -145,10 +146,11 @@ describe("AppointmentsTab auto-service extension", () => {
     fireEvent.click(screen.getByRole("button", { name: "Add vehicle" }));
     fireEvent.change(screen.getByLabelText("Make"), { target: { value: "Toyota" } });
     fireEvent.change(screen.getByLabelText("Model"), { target: { value: "Corolla" } });
+    fireEvent.change(screen.getByLabelText("Vehicle fuel type"), { target: { value: "Gasoline" } });
     fireEvent.click(screen.getByRole("button", { name: "Create" }));
 
     await waitFor(() => expect(mockedAuto.createVehicle).toHaveBeenCalledWith("b1", {
-      contactId: "c1", make: "Toyota", model: "Corolla", plate: null,
+      contactId: "c1", make: "Toyota", model: "Corolla", fuel: "Gasoline", plate: null,
     }));
     await waitFor(() => expect((screen.getByLabelText("Vehicle") as HTMLSelectElement).value).toBe("v3"));
 

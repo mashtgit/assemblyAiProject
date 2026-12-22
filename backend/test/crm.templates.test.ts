@@ -50,6 +50,23 @@ describe("template registry", () => {
       .toMatchObject({ code: "invalid_makes", field: "makes" });
   });
 
+  it("includes default fuel types and clones them", () => {
+    expect((defaultTemplateConfig("auto_service") as { fuelTypes?: string[] }).fuelTypes).toContain("Gasoline");
+    const first = defaultTemplateConfig("auto_service") as { fuelTypes: string[] };
+    first.fuelTypes[0] = "Hacked";
+    expect((defaultTemplateConfig("auto_service") as { fuelTypes?: string[] }).fuelTypes?.[0]).toBe("Gasoline");
+  });
+
+  it("rejects duplicate fuel types by industry", () => {
+    expect(validateTemplateConfigForIndustry("auto_service", { ...defaultTemplateConfig("auto_service"), fuelTypes: ["Gasoline", " gasoline "] }))
+      .toMatchObject({ code: "duplicate_fuel_type", field: "fuelTypes" });
+  });
+
+  it("rejects an empty fuel type by industry", () => {
+    expect(validateTemplateConfigForIndustry("auto_service", { ...defaultTemplateConfig("auto_service"), fuelTypes: [""] }))
+      .toMatchObject({ code: "invalid_fuel_types", field: "fuelTypes" });
+  });
+
   it("rejects an unregistered industry with the right field", () => {
     expect(validateBusinessConfig("restaurant", {})).toMatchObject({
       code: "invalid_industry",

@@ -50,7 +50,7 @@ const membership = {
     config: templateConfig("auto_service", "UTC"),
   },
 };
-const vehiclePayload = { contactId: "c1", make: "Toyota", model: "Corolla" };
+const vehiclePayload = { contactId: "c1", make: "Toyota", model: "Corolla", fuel: "Gasoline" };
 const accessCases = [
   { method: "GET", url: "/api/businesses/b1/vehicles" },
   { method: "POST", url: "/api/businesses/b1/vehicles", payload: vehiclePayload },
@@ -115,20 +115,20 @@ describe("vehicles access control", () => {
 
 describe("POST /api/businesses/:businessId/vehicles", () => {
   it("creates a trimmed vehicle scoped to the business and contact", async () => {
-    const created = { id: "v1", businessId: "b1", contactId: "c1", make: "Toyota", model: "Corolla", plate: null };
+    const created = { id: "v1", businessId: "b1", contactId: "c1", make: "Toyota", model: "Corolla", fuel: "Gasoline", plate: null };
     mockPrisma.contact.findFirst.mockResolvedValue({ id: "c1", businessId: "b1" });
     mockPrisma.vehicle.create.mockResolvedValue(created);
     const app = await buildApp();
     apps.push(app);
     const res = await app.inject({
       method: "POST", url: "/api/businesses/b1/vehicles", headers,
-      payload: { contactId: "c1", make: "  Toyota  ", model: "  Corolla  " },
+      payload: { contactId: "c1", make: "  Toyota  ", model: "  Corolla  ", fuel: "  Gasoline  " },
     });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ vehicle: created });
     expect(mockPrisma.contact.findFirst).toHaveBeenCalledWith({ where: { id: "c1", businessId: "b1" } });
     expect(mockPrisma.vehicle.create).toHaveBeenCalledWith({
-      data: { businessId: "b1", contactId: "c1", make: "Toyota", model: "Corolla", plate: null },
+      data: { businessId: "b1", contactId: "c1", make: "Toyota", model: "Corolla", fuel: "Gasoline", plate: null },
     });
   });
 
@@ -164,6 +164,9 @@ describe("POST /api/businesses/:businessId/vehicles", () => {
     { field: "model", payload: { contactId: "c1", make: "Toyota", model: "x".repeat(101) } },
     { field: "plate", payload: { ...vehiclePayload, plate: " " } },
     { field: "plate", payload: { ...vehiclePayload, plate: "x".repeat(21) } },
+    { field: "fuel", payload: { contactId: "c1", make: "Toyota", model: "Corolla" } },
+    { field: "fuel", payload: { ...vehiclePayload, fuel: " " } },
+    { field: "fuel", payload: { ...vehiclePayload, fuel: "x".repeat(101) } },
   ])("400s on invalid $field", async ({ field, payload }) => {
     const app = await buildApp();
     apps.push(app);
@@ -222,6 +225,24 @@ describe("PUT /api/businesses/:businessId/vehicles/:id", () => {
       where: { id: "v1", businessId: "b1" },
       data: { contactId: "c2", make: "Honda", model: "Civic", plate: "ABC-123" },
     });
+  });
+
+  it("updates fuel and clears it with null", async () => {
+    mockPrisma.vehicle.update.mockResolvedValue({ id: "v1", make: "Toyota", model: "Corolla", fuel: null, plate: null });
+    const app = await buildApp();
+    apps.push(app);
+    const res = await app.inject({
+      method: "PUT", url: "/api/businesses/b1/vehicles/v1", headers, payload: { fuel: null },
+    });
+    expect(res.statusCode).toBe(200);
+    expect(mockPrisma.vehicle.update).toHaveBeenCalledWith({
+      where: { id: "v1", businessId: "b1" }, data: { fuel: null },
+    });
+    const bad = await app.inject({
+      method: "PUT", url: "/api/businesses/b1/vehicles/v1", headers, payload: { fuel: " " },
+    });
+    expect(bad.statusCode).toBe(400);
+    expect(bad.json()).toMatchObject({ field: "fuel" });
   });
 
   it("404s with contact_not_found when changing to an unknown contact", async () => {

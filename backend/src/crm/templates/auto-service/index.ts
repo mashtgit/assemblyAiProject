@@ -4,7 +4,8 @@ import type { TemplateDefinition } from "../types.js";
 import { autoServiceAgentTools } from "./agent-tools.js";
 import { autoAppointmentHooks } from "./appointment-hooks.js";
 import { cleanupAfterAppointments, cleanupBeforeAppointments } from "./cleanup.js";
-import { readMakes, validateAutoServiceConfig } from "./config.js";
+import { readFuelTypes, readMakes, validateAutoServiceConfig } from "./config.js";
+import { AUTO_SERVICE_FUEL_TYPES } from "./fuel.js";
 import { AUTO_SERVICE_MAKES } from "./make.js";
 import { repairOrdersRoutes } from "./routes/repair-orders.routes.js";
 import { vehiclesRoutes } from "./routes/vehicles.routes.js";
@@ -30,6 +31,7 @@ export const AUTO_SERVICE_TEMPLATE: TemplateDefinition = {
       closedDates: [],
     },
     makes: [...AUTO_SERVICE_MAKES],
+    fuelTypes: [...AUTO_SERVICE_FUEL_TYPES],
   }),
   services: AUTO_SERVICE_SERVICES,
   modules: [...CORE_MODULE_KEYS, "vehicles", "repair_orders"],
@@ -37,15 +39,15 @@ export const AUTO_SERVICE_TEMPLATE: TemplateDefinition = {
   cleanupBeforeAppointments,
   cleanupAfterAppointments,
   validateConfig: validateAutoServiceConfig,
-  businessInfo: ({ config }) => ({ makes: readMakes(config) ?? [] }),
+  businessInfo: ({ config }) => ({ makes: readMakes(config) ?? [], fuelTypes: readFuelTypes(config) ?? [] }),
   agentTools: autoServiceAgentTools,
   extendAgentTools: {
     get_business: {
-      descriptionSuffix: ", including the car makes it services (auto service).",
+      descriptionSuffix: ", including the car makes and fuel types it services (auto service).",
     },
     create_appointment: {
       descriptionSuffix:
-        " For auto service, vehicleId and serviceId (from list_services) are required and the vehicle make must be serviced by the business.",
+        " For auto service, vehicleId and serviceId (from list_services) are required and the vehicle make and fuel type must be serviced by the business.",
       parameters: {
         vehicleId: { type: "string", description: "Vehicle id from get_vehicle/create_vehicle; required for auto service" },
       },

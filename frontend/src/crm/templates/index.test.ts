@@ -60,4 +60,13 @@ describe("template registry", () => {
       .toContainEqual({ field: "makes", message: "Duplicate make: toyota" });
     expect(validateConfigForIndustry("beauty_salon", validConfig())).toEqual([]);
   });
+
+  it("merges fuel type validation for auto_service", () => {
+    expect(validateConfigForIndustry("auto_service", {
+      ...validConfig(),
+      makes: ["Toyota"],
+      fuelTypes: ["Gasoline", "gasoline"],
+    } as BusinessConfig & { makes?: string[]; fuelTypes?: string[] }))
+      .toContainEqual({ field: "fuelTypes", message: "Duplicate fuel type: gasoline" });
+  });
 });
